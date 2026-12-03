@@ -1,0 +1,38 @@
+# SlotSync OAuth 端点与 scope
+
+> OAuth 端点形态由 RFC 6749/7009 定义、Spring Authorization Server 托管，**独立于 cp/dp 前缀，不版本化**；路径用框架默认值。scope 体系（`client:{cid}:*`）是自家定义。
+> OAuth token 与授权中间态落 MySQL 控制面库（`OAuth2AuthorizationService`，JDBC）；控制面不得依赖数据面 Redis。
+
+## 1. 角色与流
+
+- **网关兼 OAuth server**，由 Spring Boot 4 + Spring Security + Spring Authorization Server 托管：授权码/PKCE/token 端点均为框架实现，不手搓登录态。
+- **两层 client 概念**：
+  - **OAuth client**：预注册的应用（p1 写死配置：client_id/redirect_uri），public client，不支持动态注册。
+  - **cid（client namespace）**：应用传给 SDK 的唯一 id，数据寻址与授权粒度（见 §3 scope）。
+- **enduser 登录跳转 Gateway WebUI**：authorize → 未登录则跳 WebUI 登录页（授权请求上下文由 `OAuth2AuthorizationService`（JDBC，MySQL 控制面库）托管，TTL 默认 15min）→ 认证/授权确认 → 回跳 client 带 code。
+- **授权确认时同步创建新 cid**：请求的 cid 尚不存在也可授出 scope；用户在确认页勾选同意即同步创建该 cid（注册原子携带完整策略 JSON，服务端不预设初值）。WebUI 此时持会话，创建走控制面会话认证通道；SDK 拿到 token 时 cid 已存在，不持有注册权限。
+- **策略经 authorize 扩展参数传递**：SDK 将完整策略 JSON 编码为 authorize 的扩展 query 参数 `policy`（base64url(JSON)，RFC 6749 允许扩展参数，框架透传）；WebUI 确认页解析预填，用户可修改后提交，注册时携带的是**用户确认后的策略**。与 p2+ 配置预填 URL 同一套编码。
+- 授权类型：**授权码 + PKCE**（S256，必须）。无密码模式、无隐式流。
+
+## 2. 端点
+
+| Method | Path | 语义 | 要点 |
+|---|---|---|---|
+| `GET` | `/oauth2/authorize` | 授权入口（框架端点） | query：`client_id, redirect_uri, response_type=code, code_challenge, code_challenge_method=S256, state, scope`；未登录 → WebUI 登录页；已登录 → 授权确认页（按 cid 勾选）→ 302 回 `redirect_uri?code=...&state=...`；client/redirect_uri 校验失败 → `400`（不回跳） |
+| `POST` | `/oauth2/token` | 换 token / 刷新（框架端点） | `authorization_code`：`code, code_verifier, client_id, redirect_uri` → `{access_token, token_type=Bearer, expires_in, refresh_token, scope}`；`refresh_token`：同形响应；code 一次性，时效默认 5min |
+| `POST` | `/oauth2/revoke` | 吊销 token（框架端点，RFC 7009） | form 参数：`token`（必填）、`token_type_hint`（可选）→ `200`，幂等 |
+
+## 3. scope 体系：按 cid 授权
+
+- 权限点形态：`client:{cid}:read`、`client:{cid}:write`（write 蕴含 read 由服务端判定）。
+- authorize 确认页列出请求的 cid 权限点供勾选；granted scopes 记入 token。
+- **cid 下新建 slot 自动被已授 scope 覆盖**——授权粒度是 cid，不是单个 slot，无「新 slot 需重新授权」问题。
+- 数据面每请求校验目标 cid 的对应权限，不足 → `403`（`insufficient_scope`）。
+- SDK 为单 cid 实例，构造时必须传入 cid，默认申请该 cid 的读写；WebUI 自签本人全部 cid 的读写 scope token，编辑等操作时按所选 cid 构造 SDK 实例；细粒度勾选留给第三方 client 场景。
+- access token opaque，服务端存哈希（MySQL 控制面库），可单条吊销。有效期为服务端自身参数（yaml 可配）：**access token 默认 1h，refresh token 默认 30d**。**p1 refresh 不轮换**（刷新只换 access，refresh 固定至过期/吊销，框架默认行为）；后续 phase 升级为**轮换 + 重放检测**（每次刷新发新 refresh 旧作废；检测到已作废 refresh 重放 → 吊销该授权全部 token）。
+
+## 4. 错误信令
+
+OAuth 端点错误遵循 RFC 6749 `error`/`error_description` JSON 形态（`invalid_request, invalid_client, invalid_grant, unauthorized_client, unsupported_grant_type, insufficient_scope`）。
+
+revoke 端点遵循 RFC 7009：无效/已吊销 token 也返回 `200`（幂等）；不支持的 `token_type_hint` → `400 unsupported_token_type`；client 认证失败 → `401 invalid_client`。

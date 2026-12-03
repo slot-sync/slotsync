@@ -1,0 +1,13 @@
+# CI（GitHub Actions，p1）
+
+## 流水线（单 workflow，按变更路径过滤）
+
+| Job | 触发路径 | 步骤 |
+|---|---|---|
+| SDK | `sdk/slotsyncjs/**` | lint → tsc → 单测 → build（ESM 产物） |
+| 前端 | `frontend/**`（或 SDK 变更） | lint → build（Svelte 静态产物，workspace 引用 SDK）→ 上传 artifact |
+| 网关 | `backend/**`（或前端/SDK 变更） | 下载同 run 前端 artifact → 放入 `src/main/resources/static/` → Maven/Gradle build + 测试 → jar artifact |
+
+- 路径过滤决定哪些 job 跑；网关 job 依赖前端 job（同 run `needs` + artifact 传递），前端 job 依赖 SDK job。仅文档变更不触发构建。
+- 前端经 workspace 直接引用 SDK 源码/本地构建，不经 npm；**npm 发布仅对外**（tag 触发，独立 release workflow）。
+- 开发期网关可用占位静态页，前端未就绪不阻塞后端 job。

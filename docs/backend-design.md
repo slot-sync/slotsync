@@ -1,0 +1,76 @@
+# SlotSync 后端设计（Java 网关 + 双层存储）
+
+> **p1 口径**：多用户；同步 = slot 列表对账轮询（无实时推送，SSE/WS/changes feed 后置）；版本管理+配额限流全做；网关兼 OAuth server；双层存储全量双写；**p1 会话为内存会话**；**slot 列表对账是主要读负载**（多用户 × 多设备 × 轮询频率，每轮一次列表查询），限流预算相对宽裕、给轮询留额度；p1 不做压测。
+
+## 1. 架构
+
+```
+EndUser ── 登录/授权 ──► Gateway WebUI（Svelte，默认打包进网关 jar，兼 OAuth 授权页）
+   │                        │ 授权码回跳
+   ▼                        ▼
+Client A ─┐            ┌─ Redis（内网，仅数据面缓存）
+Client B ─┼─ HTTPS ─► Gateway ─┤
+Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库，不耦合）
+（OAuth 客户端）        ├─ OAuth server（Authorization Server）+ 账号
+                       ├─ 认证 / 限流 / 配额
+                       ├─ 同步语义（版本、slot 列表对账）
+                       ├─ 控制面（账号/凭证/cid 生命周期与策略/历史/用量）
+                       └─ 策略层（保留/GC/checkpoint/分层放置）
+```
+
+- **cp/dp 分离**：控制面状态（OAuth token/授权中间态/账号/策略）落 MySQL 控制面库，不碰数据面 Redis。三层 API 划分与调用边界见 `api-reference/` 总览 README。
+- **会话方案**：框架托管 session（Spring Security SessionRegistry）+ httpOnly/Secure/SameSite=Lax cookie；闲置超时默认 30d（yaml 可配）。p1 内存会话：单实例内有效，重启即失（重新登录即可，无数据损失）；后置升级 Spring Session JDBC 落控制面库（多实例/重启保活）和 Redis 缓存（记得与 dp 分离）。
+- 职责边界：协议只承载最小语义（HTTP 条件请求、列表对账）；SDK 吸收复杂度（缓存/对账/退避，将来 diff 解包与推送）；后端策略（checkpoint/稀疏化/GC/分层放置/持久化）不进 slot 读写协议。
+
+## 2. 双层存储
+
+- **MySQL 持久层 + Redis 缓存**，不直落磁盘（直落磁盘难做分布式扩展）。**MySQL 是唯一数据源，Redis 全部键均为可重建缓存**（丢失不丢数据）。
+- **p1 写路径 = 全量双写**：同步落 MySQL + 写 Redis，无异步刷盘、无丢尾窗口。频率驱动的分层放置与 write-behind 是后续 phase 的演进方向（接口预留，p1 不实现）。
+- **读路径**：Redis 命中直接返回；未命中回源 MySQL 并回填缓存。
+- **value 是 opaque bytes**：DB 层不得假设 JSON 结构，存 BLOB/TEXT，元数据用普通列，无方言 SQL。数据访问收口在 storage backend 接口后，MySQL/PG/SQLite 可互换（**p1 用 MySQL**，上生产迁移方便）。
+- **控制面库与数据库不耦合**：独立库（可不同实例）。
+
+### 2.1 存储约束（schema 实现时定，自动迁移）
+
+- **寻址约束**：数据按 (user, cid, slot) 三元组定位，跨 cid 同名 slot 互不干扰；版本号每 slot 单调递增，分配权威在持久层（Redis 仅缓存）。
+- **版本元数据约束**：存续 slot 的版本元数据不被 GC 裁剪，内容列可被 GC 置空；用户 DELETE slot/cid 级联清空。
+- **热力图聚合表**：写活动密度按 (user, cid, slot, 日期) 预聚合，版本创建时同步 +1（与双写同事务）；热力图查询只读聚合表，不扫版本元数据全表；用户 DELETE slot/cid 级联清理。
+- **控制面库内容**：账号/凭证、OAuth client 预注册表、cid 策略、用户配额上限、授权中间态与 token（Authorization Server 的 JDBC schema）；用户配额上限非 p1（p1 yaml 写死，管理员面板 phase 落库）。配额已用量是数据面派生值（数据库字节汇总，Redis 缓存不计入），可手动触发从数据全量重算。
+- **Redis 约束**：全部键均为可重建缓存（当前值/版本号/历史索引/配额用量），丢失不丢数据；限流状态由限流库托管（见 §4），不自建计数键；无推送通道，不需要 pub/sub 键。
+- schema 变更要求**自动迁移**（启动时检测并升级，不手工改表）。
+
+## 3. 保留策略（服务端执行策略，不进 slot 读写协议）
+
+- **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪；用户删除立即清空**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）；**用户 DELETE slot/cid 立即清空全部版本元数据与内容**（用户可删除性优先于历史完整）。
+- **判据**：一个版本「活得越久」越可能是对的；很快被改掉的多半有问题，长期留存价值低。
+- **p1 保留规则按策略 spec v1 执行**（字段与执行语义以 `api-reference/policy-spec-v1.md` 为准，本文不复述）：每轮扫描选中即 checkpoint，GC 对 checkpoint 内容的行为按 `expire_checkpoint` 分类。**已知脆弱点**：纯时长规则会把「错但没人改」的值焊死成 checkpoint；多端 ack 确认是后续 phase 的补救路径，p1 不做。
+- **GC 保守起步，别太激进**：默认参数取保守值（SDK 侧），稀疏化逐步放开；分级参数化可借鉴 GFS 轮转 / S3 lifecycle。
+- **扫描调度（p1 不做，后续重点讨论）**：周期归服务端 cron（服务端 yaml 配置，后续管理员面板）；策略窗口短于 cron 周期时调用时懒扫描补算，长于时直接用 cron 结果。
+- **结构（p1 不做，后续重点讨论）**：定期全量 checkpoint + 活链 diff；delta 链深度封顶（读放大随深度指数增长，git 限 pack depth 同理）。p1 只发 full，diff 链不存在。
+- **策略按 cid 配置**：完整 policy 的传入要求见策略 spec（协议级，不依赖 SDK）；服务端 GC 扫描时读对应 cid 策略执行。
+- **承诺绑定控制面（以 slot 存续为前提）**：历史列表完整；内容可读性随稀疏化递减（已回收版本读值 410）；不进 slot 读写协议。
+
+## 4. 认证 / 限流 / 配额
+
+- **认证与授权**：网关兼 OAuth server（Spring Authorization Server）。邮箱密码注册/登录，授权码+PKCE 发 token（详见 `api-reference/oauth.md`）。数据面每请求校验 bearer token + 目标 cid 的 scope（`client:{cid}:read/write`），不足 → 403。token 可单独吊销。
+- **安全套件后置**（p1 之后）：按 IP 最大重试防爆破、passkey、邮箱发信验证+重置密码、风控。p1 登录为裸邮箱密码，公网部署下为已接受的风险。
+- **限流**：经典已解问题，库托管（Bucket4j / Resilience4j 一个 filter），不手搓。user 维度；必须登录故 IP 维度不做（匿名爆破面留给 p2 安全套件）。限流预算是用户级的，**不下发给客户端**；预算应相对宽裕，给列表对账轮询留额度；客户端按自己的配置自律匹配。
+- **配额**：写路径字节数校验，单 slot 上限超限 `413`；用户总字节配额超限 `507`（cid 细分出 p1）；限流 `429` 带 `Retry-After`。**p1 配额上限 yaml 写死**（单对象/用户总量）；已用量为数据面派生值（可全量重算）。
+- **管理员面板（非 p1）**：默认用户配额上限与改特定用户上限（届时上限落控制面库）；对特定用户全量校准配额的 API——从数据库重算实际字节用量，覆盖缓存/计数漂移。
+
+## 5. 配置系统
+
+- **服务端自身参数可配置**：**p1 只支持 yaml**（json/toml 后补，解析层预留多格式接口）；默认值在实现配置解析时取合理值，不预先定初值。**cid 策略不在此列：服务端不预设初值，写入必须传入完整 policy**。
+- **合并语义**（参考 mix-space-lts/core `apps/core/src/modules/configs/configs.service.ts`，借语义不借存储形态）：
+  1. 生成默认配置；
+  2. 用户配置逐 section 浅合并覆盖默认值；
+  3. **数组整体替换，不合并**；
+  4. 读取收口在单一入口，配置变更后缓存失效重载。
+- 覆盖范围：GC 扫描 cron 周期、配额/限流阈值、OAuth client 预注册表等。cid 策略与客户端轮询间隔不在服务端配置范围。
+
+## 6. 技术栈
+
+- Java 25 + **Spring Boot 4** + Spring Security + Spring Authorization Server；虚拟线程支撑「每连接一线程」的直白写法。session/OAuth 全框架托管，不手搓登录态。
+- MySQL（持久层 + 控制面）+ Redis（仅数据面缓存），均仅监听内网。
+- 部署：见 `deployment/`。
+- 冷备份后置：定时 mysqldump（两库）+ 产物落盘/异地，保留多代；Redis 纯缓存无需备份。

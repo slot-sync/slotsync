@@ -1,0 +1,68 @@
+# SlotSync 协议 v1
+
+> 数据面协议：slot 读写/列表/删除 + cid 策略只读。路径前缀 `/dp/v1`，OAuth bearer 认证。
+
+## 1. API Reference
+
+| Method | Path | 语义 | 关键字段 |
+|---|---|---|---|
+| `PUT` | `/dp/v1/clients/{cid}/slots/{sid}` | 盲写，返回新版本 | 响应：`{version}` |
+| `GET` | `/dp/v1/clients/{cid}/slots/{sid}` | 读当前值 | `ETag: <version>`，body=value |
+| `DELETE` | `/dp/v1/clients/{cid}/slots/{sid}` | 删除，立即清空该 slot 全部数据 | `204` 无 body |
+| `GET` | `/dp/v1/clients/{cid}/slots` | slot 列表（元数据+当前版本） | 同步对账的入口；不含历史；query `start:end` 分页（左闭右开），响应 `{slots, total}`（形态见下）；缺省 `start:end` 则只返回总条目数（`slots` 为空数组） |
+| `GET` | `/dp/v1/clients/{cid}/policy` | 读 cid 策略（只读） | 需 `client:{cid}:read`；body = 策略 JSON（带 `v` 版本字段，当前 `v=1`）；策略写入不在本协议内 |
+
+错误信令：`404`（cid 不存在或已删除 → `cid_not_found`；slot 不存在或已删除 → `slot_not_found`，HTTP 状态码同为 `404`，`error` 码区分归因）、`413`（单对象超限）、`507`（用户总配额超限）、`429`（限流，带 `Retry-After`）、`401/403`（含 scope 不足）。
+
+**统一错误 body**：所有错误响应（`204` 等无 body 的除外）body 为 JSON `{"error": "<code>", "message": "<人类可读描述>"}`；`error` 为机器可读码，`message` 仅供展示、不参与程序逻辑。OAuth 端点（`/oauth2/*`）按 RFC 错误形态，不适用本约定。
+
+| 状态码 | `error` 码 |
+|---|---|
+| `401` | `invalid_token` |
+| `403` | `insufficient_scope` |
+| `404` | `cid_not_found`（cid 不存在或已删除）/ `slot_not_found`（slot 不存在或已删除） |
+| `413` | `payload_too_large` |
+| `429` | `rate_limited`（另带 `Retry-After` header） |
+| `507` | `quota_exceeded` |
+
+**列表响应与分页**：`GET /dp/v1/clients/{cid}/slots` 响应为 `{"slots": [SlotMeta], "total": <int>}`，其中 `SlotMeta = {"sid": "<string>", "version": <int>, "size": <字节数 int>, "updated_at": "<时间戳>"}`。分页 query `start:end` 为**左闭右开** `[start, end)`，按 **sid 字典序升序**取下标区间；`total` 恒为当前总条目数（不受分页影响）；缺省 `start:end` 时 `slots` 为空数组，仅 `total` 有意义。
+
+**时间戳**：协议内所有时间戳字段均为 ISO 8601 UTC 字符串（如 `2026-12-04T08:00:00Z`）。
+
+**寻址 = (user, cid, slot) 三元组**：user 由 token 决定；`{cid}` 是 client namespace（下称 cid）——应用传给 SDK 的唯一 id，每个 cid 下可建多个 slot，**跨 cid 同名 slot 互不干扰**。slot 在 cid 内首次 PUT 即创建。
+
+**认证与授权**：数据面请求带 OAuth bearer access token（`Authorization: Bearer <token>`）。**scope 按 cid 授予**（`client:{cid}:read` / `client:{cid}:write`），每请求校验目标 cid 的对应权限；该 cid 下新建 slot 自动被已授 scope 覆盖。token 的签发/刷新/吊销走 OAuth 端点（`/oauth2/*`），不在本协议内。
+
+**cid 生命周期与策略写入不在本协议内**：注册/列表/删除 cid 与策略修改均为会话认证的控制面操作，仅 WebUI 持有。本协议提供策略**只读**端点（SDK 可据此建议用户修改，不覆写用户设置）。新 cid 在首次 OAuth 授权确认时同步创建（注册原子携带完整策略），SDK 拿到 token 时 cid 已存在。
+
+**value 是 opaque bytes**：协议不假设 value 结构（不假设 JSON），body 即原始字节。
+
+**p1 无实时推送通道**：SSE（`/dp/v1/events`）与 WebSocket 均**不属于 p1**。slot 列表对账轮询是唯一同步通道；将来加 changes feed 或推送只是新增端点 + SDK 内部换实现，协议与本表不破坏。
+
+**历史版本浏览不在本协议内**：历史可读走控制面 API，SDK 不感知历史；保留承诺绑定控制面。
+
+## 2. 版本与并发
+
+- **版本号 = 每 slot 单调递增整数**，由服务端分配，同时作为 `ETag`。不用内容哈希：对账退化为整数比较，代价只是放弃内容去重，状态同步场景不值钱。
+- **写冲突 v1 = LWW，仲裁者为服务端接收顺序**，不是设备时钟。跨端时钟偏差会让 LWW 退化成「钟快的设备赢」。
+- **LWW 是 p1 实现边界，不是能力约束。已知脆弱点**：并发写静默丢更新（后到的写覆盖先到的，客户端无感知）、无冲突检测。历史模型为每 slot 线性链，无分支无合并。
+- **扩展路径**：将来加 `If-Match` CAS，老客户端不带 header = 服务端按盲写 = LWW 原样保留，非 breaking change（类似 S3 2024 年加条件写）。
+
+## 3. 同步：列表对账轮询
+
+- **同步机制 = slot 列表对账**：SDK 定时拉 `GET /dp/v1/clients/{cid}/slots`，本地缓存的 `(slot, version)` 与列表比对：版本落后的逐个 GET 新值；列表新增的拉取；本地有而列表没有的即已删除，清本地缓存。新建/修改/删除全覆盖，无需变更日志。
+- **v1 服务端只发 full value**。diff 压缩整体推迟；SDK 对应用的契约是「给我完整文件 + 版本号」，将来协议加 delta 只是 SDK 内部换一个解包函数，应用无感。
+- **changes feed 后置**：增量变更流（seq/token/保留窗口/410 语义）是纯性能优化，后补时为新增端点，SDK 内部换轮询实现，应用契约不变。**p1 已知代价**：每轮对账成本随 slot 数线性增长，slot 数 × 轮询频率受用户级限流预算约束。
+- **单对象 GET 以 `404` 表示不存在或已删除**，空值合法（`200` + 空 body）。
+- **轮询间隔由客户端自行配置，服务端不下发**：限流预算是用户级的，服务端给轮询留额度；客户端自律匹配，太密打 `429`。
+
+## 4. 删除
+
+**DELETE slot 立即清空该 slot 的全部版本元数据与内容**（用户可删除性优先于历史完整）。删除后 GET 该 slot 返回 `404`；其他端经列表对账发现删除（本地有、列表无）。
+
+## 5. 协议不变量（必须写进 spec，不能只是实现行为）
+
+1. 未被删除的 slot，其最新版本永远可读。
+2. slot 列表反映全部存续 slot 的当前版本，对账据此可完整重建本地状态（含发现删除）。
+3. 响应体的 full/delta 二元性由 SDK 吸收，应用永不感知。
+4. 保留、GC、压缩、配额的具体阈值均为**服务端执行策略**：客户端只在注册时提供初始值，用户经 WebUI 修改是用户对服务端的行为；参数值变更与策略 spec `v` 升级均不构成本协议的 breaking change。

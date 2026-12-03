@@ -19,10 +19,10 @@ flowchart TB
     subgraph gateway [Gateway — Java 25 / Spring Boot 4]
         oauth["OAuth server<br/>授权码 + PKCE"]
         guard["限流 / 配额 / scope 校验"]
-        sync["同步语义<br/>版本号 / changes feed"]
+        sync["同步语义<br/>版本号 / 列表对账"]
         policy["策略层<br/>checkpoint / GC / 保留"]
     end
-    webui["WebUI（Svelte 静态部署）<br/>管理 + 可视化 + OAuth 登录/授权页"]
+    webui["WebUI（Svelte，默认打包进网关 jar）<br/>管理 + 可视化 + OAuth 登录/授权页"]
     subgraph storage [内网存储]
         redis[("Redis<br/>缓存")]
         datadb[("MySQL 数据库<br/>持久层")]
@@ -32,7 +32,9 @@ flowchart TB
     user -- 登录/授权 --> webui
     webui -- 授权码回跳 --> sdk
     sdk -- "HTTPS /dp/v1" --> guard
-    webui -- "/cp（会话 cookie）" --> oauth
+    webui -- "/cp/v1（会话 cookie）" --> oauth
+    sdk -- "/oauth2（PKCE）" --> oauth
+    webui -- "引用 SDK 实例调 /dp/v1" --> guard
     guard --> sync
     sync --> policy
     oauth --> cpdb
@@ -41,26 +43,15 @@ flowchart TB
     policy --> datadb
 ```
 
-- **协议极简**：HTTP + ETag + changes 轮询，全部现成惯例，无自创协议。
-- **SDK 吸收复杂度**：缓存、410 自动 resync、429 退避、token 续期，应用只看到 `get / put / subscribe`。
-- **版本元数据永存**：GC 只回收内容字节，存续 slot 的历史列表永远完整；用户删除 slot 则彻底清除；保留策略按 cid（client namespace）配置，执行在服务端。
+- **协议极简**：HTTP + ETag + slot 列表对账轮询，全部现成惯例，无自创协议。
+- **SDK 吸收复杂度**：缓存、列表对账、429 退避、token 续期，应用只看到 `get / put / subscribe`。
+- **版本元数据不被 GC 裁剪**：GC 只回收内容字节，存续 slot 的历史列表完整；用户删除 slot/cid 则彻底清除；保留策略按 cid（client namespace）配置（注册时原子携带，后续仅用户经 WebUI 修改），执行在服务端。
 - **安全模型**：网关兼 OAuth server，设备级 token 可单独吊销；Redis/MySQL 仅内网，公网只暴露网关；控制面库与数据库不耦合。
 
-## 仓库结构
+## 仓库结构（monorepo）
 
-| 仓库 | 内容 | 技术栈 |
+| 目录 | 内容 | 技术栈 |
 |---|---|---|
-| `slotsync`（本仓库） | 网关 + 存储 + 控制面 | Java 25、Spring Boot 4、Spring Security、Authorization Server、MySQL ×2、Redis |
-| `slotsyncjs` | 浏览器 SDK | TypeScript |
-| `slotsync-frontend` | WebUI（管理 + 可视化 + OAuth 登录/授权页） | Svelte（静态部署，同源反代） |
-
-
-## 加入我们（组队中）
-
-这是一个 Java 程序设计课程作业项目（要求：含 Java，最好前后端应用），同时也是一个真实可用的个人工具。**小组合作，人数不定，按工作流认领**：
-
-| 工作流 | 做什么 | 适合谁 | 工作量 |
-|---|---|---|---|
-| **W1 后端核心** | 网关骨架、双层存储、读写/changes API、限流配额、保留策略 | Java 主力，喜欢存储与并发 | ~13–20h |
-| **W2 认证+控制面** | OAuth server 集成、账号体系、scope、管理/历史/策略 API | Java 最强者（框架集成是最大挑战） | ~5–7h |
-| **W3 前端** | TS SDK + Svelte WebUI（管理面 + 活动热力图） | TypeScript 主力 | ~9–12h |
+| `backend/` | 网关 + 存储 + 控制面（含协议/设计/plan 文档） | Java 25、Spring Boot 4、Spring Security、Authorization Server、MySQL ×2、Redis |
+| `sdk/slotsyncjs/` | 浏览器 SDK（npm 包发布） | TypeScript |
+| `frontend/` | WebUI（管理 + 可视化 + OAuth 登录/授权页） | Svelte（默认打包进网关 jar，同源） |
