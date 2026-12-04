@@ -1,0 +1,39 @@
+services:
+  mysql:
+    container_name: slotsync-dev-mysql
+    image: registry.cn-hangzhou.aliyuncs.com/arm64m/mariadb:11
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root-dev
+    ports:
+      - "3306:3306"
+    volumes:
+      - slotsync-dev-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-uroot", "-proot-dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  redis:
+    container_name: slotsync-dev-redis
+    image: registry.cn-hangzhou.aliyuncs.com/bcws/valkey:9.1.1-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - slotsync-dev-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  slotsync-dev-mysql-data:
+    name: slotsync-dev-mysql-data
+  slotsync-dev-redis-data:
+    name: slotsync-dev-redis-data
