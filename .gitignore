@@ -1,0 +1,10 @@
+# System
+.DS_Store
+Thumbs.db
+
+# Build
+backend/.gradle/
+backend/build/
+
+# Config
+backend/src/main/resources/application.yml

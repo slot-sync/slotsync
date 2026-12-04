@@ -1,0 +1,29 @@
+spring:
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/slotsync_dp
+    username: slotsync
+    password: slotsync-dev
+  flyway:
+    locations: classpath:db/migration/dp
+  security:
+    user:
+      name: user
+      password: password
+    oauth2:
+      authorizationserver:
+        client:
+          probe: # 第 0 步验证用，跑通后删
+            registration:
+              client-id: probe-client
+              client-authentication-methods: ["none"]
+              authorization-grant-types: ["authorization_code", "refresh_token"]
+              redirect-uris: ["http://127.0.0.1:8080/callback"]
+              scopes: ["openid", "client:probe:read"]
+            require-proof-key: true
+            require-authorization-consent: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
