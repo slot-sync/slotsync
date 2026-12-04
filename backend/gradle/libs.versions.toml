@@ -1,0 +1,20 @@
+# version catalog 维护规则（四条，J1 冲突热点，改动需四流会签）：
+#   1. 只追加：不删除、不改名已有条目（各流分支可能已引用）。
+#   2. 按字母序：新增条目插入字母序位置。
+#   3. 不重排：不调整既有条目顺序（重排 = 全文件 diff = rebase 冲突）。
+#   4. 不放逻辑：本文件只有版本坐标，任何构建逻辑写在 build.gradle.kts。
+#
+# Boot 管理的依赖（各 starter、mysql-connector-j）不写版本，由 BOM 决定；
+# 只有 BOM 外的坐标（flyway-mysql）才在此登记版本。
+
+[versions]
+# 与 Boot 4.2.0 BOM 解析到的 flyway-core 版本一致（本地缓存实测 12.11.0）
+flyway = "12.11.0"
+
+[libraries]
+flyway-mysql = { module = "org.flywaydb:flyway-mysql", version.ref = "flyway" }
+mysql-connector-j = { module = "com.mysql:mysql-connector-j" }
+spring-boot-starter-actuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }
+spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
+spring-boot-starter-security-oauth2-authorization-server = { module = "org.springframework.boot:spring-boot-starter-security-oauth2-authorization-server" }
+spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }
