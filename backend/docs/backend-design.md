@@ -28,7 +28,7 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - **p1 写路径 = 全量双写**：同步落 MySQL + 写 Redis，无异步刷盘、无丢尾窗口。频率驱动的分层放置与 write-behind 是后续 phase 的演进方向（接口预留，p1 不实现）。
 - **读路径**：Redis 命中直接返回；未命中回源 MySQL 并回填缓存。
 - **value 是 opaque bytes**：DB 层不得假设 JSON 结构，存 BLOB/TEXT，元数据用普通列，无方言 SQL。数据访问收口在 storage backend 接口后，MySQL/PG/SQLite 可互换（**p1 用 MySQL**，上生产迁移方便）。
-- **控制面库与数据库不耦合**：独立库（可不同实例）。
+- **控制面库与数据库不耦合**：指表集合/迁移/访问路径的所有权不耦合，物理可同实例。p1 单 MySQL 实例 + 两个 schema，两条连接串、两个 DataSource、两个连接池、两套迁移历史；代码不依赖同一实例，拆机只需改两条连接串并 dump 一个 schema。
 
 ### 2.1 存储约束（schema 实现时定，自动迁移）
 
