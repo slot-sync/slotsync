@@ -31,7 +31,7 @@ jobs:
       # GitHub 上直连官方源：阿里云镜像在境外 runner 上不可达。
       # 只改写本次检出内的 wrapper 配置，不回写仓库。
       - name: Use official Gradle distribution
-        run: sed -i 's#mirrors.aliyun.com/gradle/distributions#services.gradle.org/distributions#' gradle/wrapper/gradle-wrapper.properties
+        run: sed -i 's#mirrors.aliyun.com/gradle/distributions/v[0-9.]*/#services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
 
       - name: test
         run: ./gradlew test
