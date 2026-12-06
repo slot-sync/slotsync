@@ -1,5 +1,11 @@
 package top.bcw2.slotsync.config;
 
+import java.io.IOException;
+
+import jakarta.servlet.http.HttpServletResponse;
+import tools.jackson.databind.ObjectMapper;
+import top.bcw2.slotsync.common.ApiError;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
@@ -7,36 +13,36 @@ import org.springframework.core.annotation.Order;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 
-/**
- * 双链形态照抄官方 getting-started「Defining Required Components」样例（组件 bean 由 Boot 自动配置提供）：
- * https://docs.spring.io/spring-security/reference/servlet/oauth2/authorization-server/getting-started.html
- *
- * <p>为什么必须显式写 SAS 链（第 0 步实测查证点）：Boot 的 SAS 安全链自动配置
- * {@code OAuth2AuthorizationServerWebSecurityConfiguration} 标注
- * {@code @ConditionalOnDefaultServletWebSecurity} —— 容器中存在任何自定义
- * {@link SecurityFilterChain} bean 时整条自动配置链退避，SAS 协议端点
- * （authorize/token/jwks/discovery）不再被任何过滤器服务（未登录 302 → /login，登录后 404）。
- * 退避的只是安全链；yaml client 配置对应的 bean 级自动配置
- * （RegisteredClientRepository/JWKSource/AuthorizationServerSettings）不受影响。
- * 源码：https://github.com/spring-projects/spring-boot/blob/main/module/spring-boot-security-oauth2-authorization-server/src/main/java/org/springframework/boot/security/oauth2/server/authorization/autoconfigure/servlet/OAuth2AuthorizationServerWebSecurityConfiguration.java
- * 条件实现：https://github.com/spring-projects/spring-boot/blob/main/module/spring-boot-security/src/main/java/org/springframework/boot/security/autoconfigure/web/servlet/DefaultServletWebSecurityCondition.java
- *
- * <p>多链按 {@code @Order} 顺序取第一条 matcher 命中的链（FilterChainProxy），
- * 故 SAS 链必须排最前，兜底链垫底。此结构是四条链
- * （/oauth2 → /dp → /cp → 静态/actuator，工作区 AGENTS.md §4.1 D7）的雏形，
- * 后续 dp/cp 链按 order 插入中间。
- */
+/// 四条安全链，`@Order` 顺序写死：
+/// **/oauth2 → /dp（bearer + CORS）→ /cp（session，无 CORS）→ 静态/actuator 放行**。
+/// 顺序是 J1 冲突热点，改动需四流会签。多链按 order 取第一条 matcher 命中的链
+/// （FilterChainProxy），命中即止。
+///
+/// 为什么必须显式写 SAS 链（第 0 步实测查证点）：Boot 的 SAS 安全链自动配置
+/// `OAuth2AuthorizationServerWebSecurityConfiguration` 标注
+/// `@ConditionalOnDefaultServletWebSecurity` —— 容器中存在任何自定义
+/// [SecurityFilterChain] bean 时整条自动配置链退避，SAS 协议端点
+/// （authorize/token/jwks/discovery）不再被任何过滤器服务（未登录 302 → /login，登录后 404）。
+/// 退避的只是安全链；yaml client 配置对应的 bean 级自动配置
+/// （RegisteredClientRepository/JWKSource/AuthorizationServerSettings）不受影响。
+/// 双链形态照抄官方 getting-started「Defining Required Components」样例：
+///
+/// - 文档 https://docs.spring.io/spring-security/reference/servlet/oauth2/authorization-server/getting-started.html
+/// - 源码 https://github.com/spring-projects/spring-boot/blob/main/module/spring-boot-security-oauth2-authorization-server/src/main/java/org/springframework/boot/security/oauth2/server/authorization/autoconfigure/servlet/OAuth2AuthorizationServerWebSecurityConfiguration.java
+/// - 条件实现 https://github.com/spring-projects/spring-boot/blob/main/module/spring-boot-security/src/main/java/org/springframework/boot/security/autoconfigure/web/servlet/DefaultServletWebSecurityCondition.java
+///
+/// 2a 阶段 dp/cp 链为空配置（只定认证形态与 401 语义）：dp 的 JWT 校验
+/// （oauth2ResourceServer + cid scope）归 W1/W2 业务期填充；cp 的登录端点归 W2。
 @Configuration
 public class SecurityConfig {
 
-    /**
-     * SAS 协议链：只匹配 SAS 自己的端点，装全套协议过滤器（PKCE 校验、client 认证、jwks 等）。
-     * 端点清单与语义见 backend/docs/api-reference/oauth.md。
-     */
+    /// SAS 协议链：只匹配 SAS 自己的端点，装全套协议过滤器（PKCE 校验、client 认证、jwks 等）。
+    /// 端点清单与语义见 backend/docs/api-reference/oauth.md。
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE)
     SecurityFilterChain authorizationServerSecurityFilterChain(HttpSecurity http) throws Exception {
@@ -58,18 +64,56 @@ public class SecurityConfig {
         return http.build();
     }
 
-    /**
-     * 业务兜底链：接住所有未被 SAS 链匹配的请求；formLogin 提供 /login，
-     * 承接 SAS 链重定向过来的浏览器请求（p1 内存会话，yaml spring.security.user）。
-     */
+    /// 链 2：数据面 /dp/\*\*，bearer token，无状态（不建会话），无 token → 401 + 统一错误体
+    /// `invalid_token`（protocol-v1.md §1）。CORS 归本链（deployment/reverse-proxy.md：
+    /// SDK↔网关跨域由 Spring Security 处理），2a 先不开，W1 业务期按登记 origin 配置。
+    /// JWT 校验（oauth2ResourceServer）待 W1/W2 填充；2a 只定路由与 401 形态。
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 1)
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-        http.authorizeHttpRequests(a -> a
-                // 健康检查供反代/CI/脚本使用，不要求登录（第 0 步断言 ①）
-                .requestMatchers("/actuator/health").permitAll()
-                .anyRequest().authenticated())
+    SecurityFilterChain dpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+        http.securityMatcher("/dp/**")
+            .authorizeHttpRequests(a -> a.anyRequest().authenticated())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            // bearer 无 cookie，无 CSRF 面（CSRF 口径只针对 cp）
+            .csrf(c -> c.disable())
+            .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) ->
+                    writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
+                            "invalid_token", "missing or invalid bearer token")));
+        return http.build();
+    }
+
+    /// 链 3：控制面 /cp/\*\*，session 认证，仅同源 WebUI，不开 CORS。
+    /// 无会话 → 401 + 统一错误体 `unauthorized`（control-plane-v1.md §5；
+    /// cp 仅 JSON，不给浏览器重定向）。CSRF：SameSite=Lax + 仅 JSON + GET 幂等，
+    /// 显式 token 后置，2a 先 disable 显式校验。登录端点（POST /cp/v1/account/login）归 W2。
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE + 2)
+    SecurityFilterChain cpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+        http.securityMatcher("/cp/**")
+            .authorizeHttpRequests(a -> a.anyRequest().authenticated())
+            .csrf(c -> c.disable())
+            .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) ->
+                    writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
+                            "unauthorized", "session required")));
+        return http.build();
+    }
+
+    /// 链 4：其余（静态资源/actuator/登录页）放行 + formLogin（D7「静态/actuator 放行」）。
+    /// formLogin 提供 /login，承接 SAS 链重定向过来的浏览器请求（p1 内存会话，yaml spring.security.user）。
+    /// 业务路径（/dp、/cp）已全部被前三链吃掉，本链 permitAll 不产生越权面。
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE + 3)
+    SecurityFilterChain defaultSecurityFilterChain(HttpSecurity http) throws Exception {
+        http.authorizeHttpRequests(a -> a.anyRequest().permitAll())
             .formLogin(Customizer.withDefaults());
         return http.build();
+    }
+
+    private static void writeError(HttpServletResponse response, ObjectMapper objectMapper,
+            int status, String error, String message) throws IOException {
+        response.setStatus(status);
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setCharacterEncoding("UTF-8");
+        objectMapper.writeValue(response.getWriter(), new ApiError(error, message));
     }
 }
