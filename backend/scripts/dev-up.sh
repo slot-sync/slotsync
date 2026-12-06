@@ -3,6 +3,13 @@
 #   ./scripts/dev-up.sh           # 启动服务 + 幂等初始化库与账号
 #   ./scripts/dev-up.sh --reset   # 先 down -v 删除容器与数据卷，再全新启动
 set -e
+
+# GitHub Actions 上直连官方镜像；本地仍用 compose 里的阿里云镜像默认值。
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+  export SLOTSYNC_MYSQL_IMAGE="${SLOTSYNC_MYSQL_IMAGE:-mariadb:11}"
+  export SLOTSYNC_REDIS_IMAGE="${SLOTSYNC_REDIS_IMAGE:-redis:7-alpine}"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 COMPOSE=(docker compose -f "$PROJECT_DIR/docs/deployment/docker-compose.dev.yml")
