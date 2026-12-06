@@ -1,6 +1,9 @@
 pluginManagement {
     repositories {
-        maven("https://maven.aliyun.com/repository/gradle-plugin")
+        // GitHub Actions 上直连官方源
+        if (providers.environmentVariable("GITHUB_ACTIONS").orNull == null) {
+            maven("https://maven.aliyun.com/repository/gradle-plugin")
+        }
         gradlePluginPortal()
     }
 }

@@ -1,7 +1,7 @@
 services:
   mysql:
     container_name: slotsync-dev-mysql
-    image: registry.cn-hangzhou.aliyuncs.com/arm64m/mariadb:11
+    image: ${SLOTSYNC_MYSQL_IMAGE:-registry.cn-hangzhou.aliyuncs.com/arm64m/mariadb:11}
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: root-dev
@@ -18,7 +18,7 @@ services:
 
   redis:
     container_name: slotsync-dev-redis
-    image: registry.cn-hangzhou.aliyuncs.com/bcws/valkey:9.1.1-alpine
+    image: ${SLOTSYNC_REDIS_IMAGE:-registry.cn-hangzhou.aliyuncs.com/bcws/valkey:9.1.1-alpine}
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
     ports:
