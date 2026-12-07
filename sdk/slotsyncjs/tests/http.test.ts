@@ -1,0 +1,114 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CidDeletedError,
+  NetworkError,
+  RateLimitedError,
+} from '../src/errors.js';
+import { HttpClient } from '../src/http.js';
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+}
+
+function slot(value: string, version: number): Response {
+  return new Response(value, { status: 200, headers: { ETag: String(version) } });
+}
+
+function makeClient(overrides: Partial<ConstructorParameters<typeof HttpClient>[0]> = {}) {
+  return new HttpClient({
+    baseUrl: 'https://api.test',
+    cid: 'client',
+    getAccessToken: async () => 'token',
+    refreshAccessToken: async () => false,
+    ...overrides,
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('HttpClient', () => {
+  it('reads a slot value and version from ETag', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(slot('hello', 4));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await makeClient().getSlot('a');
+
+    expect(new TextDecoder().decode(result?.value)).toBe('hello');
+    expect(result?.version).toBe(4);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer token');
+  });
+
+  it('refreshes once and retries a 401 with the new token', async () => {
+    let token = 'old';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ error: 'invalid_token', message: 'expired' }, 401))
+      .mockResolvedValueOnce(slot('fresh', 2));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = makeClient({
+      getAccessToken: async () => token,
+      refreshAccessToken: async () => {
+        token = 'new';
+        return true;
+      },
+    });
+
+    const result = await client.getSlot('a');
+
+    expect(new TextDecoder().decode(result?.value)).toBe('fresh');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, secondInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(new Headers(secondInit.headers).get('Authorization')).toBe('Bearer new');
+  });
+
+  it('maps cid_not_found to CidDeletedError and emits the callback', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(json({ error: 'cid_not_found', message: 'gone' }, 404)),
+    );
+    const onCidDeleted = vi.fn();
+
+    await expect(makeClient({ onCidDeleted }).getSlot('a')).rejects.toBeInstanceOf(
+      CidDeletedError,
+    );
+    expect(onCidDeleted).toHaveBeenCalledOnce();
+  });
+
+  it('returns null for a missing slot when allowSlotNotFound is set', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(json({ error: 'slot_not_found', message: 'missing' }, 404)),
+    );
+
+    await expect(makeClient().getSlot('a')).resolves.toBeNull();
+  });
+
+  it('parses Retry-After on 429', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        json({ error: 'rate_limited', message: 'slow down' }, 429, { 'Retry-After': '7' }),
+      ),
+    );
+
+    const error = await makeClient()
+      .listSlots()
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect((error as RateLimitedError).retryAfter).toBe(7);
+  });
+
+  it('wraps fetch failures in NetworkError', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+
+    await expect(makeClient().listSlots()).rejects.toBeInstanceOf(NetworkError);
+  });
+});
