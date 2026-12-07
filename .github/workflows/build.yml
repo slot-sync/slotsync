@@ -3,14 +3,46 @@ name: build
 on:
   push:
     paths:
+      - 'sdk/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - 'backend/**'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
+      - 'sdk/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - 'backend/**'
       - '.github/workflows/build.yml'
 
 jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm --filter slotsyncjs lint
+
+      - name: Typecheck
+        run: pnpm --filter slotsyncjs typecheck
+
+      - name: Build
+        run: pnpm --filter slotsyncjs build
+
   backend:
     runs-on: ubuntu-latest
     defaults:
