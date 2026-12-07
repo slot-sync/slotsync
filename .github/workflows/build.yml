@@ -28,6 +28,10 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # GitHub Action 上直连官方源
+      - name: Use official Gradle distribution
+        run: sed -i 's#mirrors.aliyun.com/gradle/distributions/v[0-9.]*/#services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
+
       - name: test
         run: ./gradlew test
 
@@ -40,3 +44,58 @@ jobs:
         with:
           name: slotsync-backend-jar
           path: backend/build/libs/slotsync-0.0.1-SNAPSHOT.jar
+
+  smoke:
+    needs: backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: slotsync-backend-jar
+          path: backend/build/libs
+
+      - name: Initiate dev environment
+        run: bash scripts/dev-up.sh
+
+      - name: Boot jar with template config and probe health
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/slotsync-smoke"
+          cp build/libs/slotsync-0.0.1-SNAPSHOT.jar "$RUNNER_TEMP/slotsync-smoke/"
+          cp src/main/resources/application.yml.template "$RUNNER_TEMP/slotsync-smoke/application.yml"
+          cd "$RUNNER_TEMP/slotsync-smoke"
+          java -jar slotsync-0.0.1-SNAPSHOT.jar > app.log 2>&1 &
+          echo $! > app.pid
+          for _ in $(seq 1 60); do
+            if ! kill -0 "$(cat app.pid)" 2>/dev/null; then
+              echo '::error::backend exited before the health endpoint became ready'
+              exit 1
+            fi
+            if curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health; then
+              echo 'health endpoint returned 200'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo '::error::health endpoint did not return 200 within ~2 minutes'
+          exit 1
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          echo '=== application log ==='
+          cat "$RUNNER_TEMP/slotsync-smoke/app.log" || true
+          echo '=== mysql log ==='
+          docker logs slotsync-dev-mysql || true
+          echo '=== redis log ==='
+          docker logs slotsync-dev-redis || true
