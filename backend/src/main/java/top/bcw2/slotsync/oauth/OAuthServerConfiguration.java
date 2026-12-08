@@ -1,10 +1,21 @@
 package top.bcw2.slotsync.oauth;
 
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import javax.sql.DataSource;
+
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.JWKSource;
+import com.nimbusds.jose.proc.SecurityContext;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -20,6 +31,8 @@ import org.springframework.security.config.annotation.web.configurers.oauth2.ser
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationConsentService;
 import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationConsentService;
 import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
@@ -31,6 +44,7 @@ import org.springframework.security.oauth2.server.authorization.settings.ClientS
 import org.springframework.security.oauth2.server.authorization.settings.OAuth2TokenFormat;
 import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
 import org.springframework.security.oauth2.server.authorization.token.DelegatingOAuth2TokenGenerator;
+import org.springframework.security.oauth2.server.authorization.token.JwtGenerator;
 import org.springframework.security.oauth2.server.authorization.token.OAuth2AccessTokenGenerator;
 import org.springframework.security.oauth2.server.authorization.token.OAuth2TokenGenerator;
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
@@ -83,12 +97,29 @@ public class OAuthServerConfiguration {
         return new JdbcOAuth2AuthorizationConsentService(new JdbcTemplate(cpDataSource), registeredClientRepository);
     }
 
-    /// opaque token：不注册 JwtEncoder，显式用 access + refresh 两个 generator（access 为随机串，
-    /// refresh 用 {@link PublicClientRefreshTokenGenerator} 以支持 public client）。
+    /// opaque token：access/refresh 仍由前两个 generator 产出；第三个 {@link JwtGenerator}
+    /// 只负责 OIDC 的 id_token（JWT），因为 access token 格式是 {@link OAuth2TokenFormat#REFERENCE}，
+    /// JwtGenerator 对非自包含 access token 会返回 null，不影响现有 opaque 行为。
     @Bean
-    OAuth2TokenGenerator<?> tokenGenerator() {
+    OAuth2TokenGenerator<?> tokenGenerator(JwtEncoder jwtEncoder) {
         return new DelegatingOAuth2TokenGenerator(new OAuth2AccessTokenGenerator(),
-                new PublicClientRefreshTokenGenerator());
+                new PublicClientRefreshTokenGenerator(), new JwtGenerator(jwtEncoder));
+    }
+
+    /// OIDC id_token 的 RS256 签名密钥（同时通过 `/oauth2/jwks` 暴露公钥）。
+    ///
+    /// 进程内随机生成：重启后私钥与 `kid` 都会变化，id_token 随之失效，客户端需重新拉取 JWKS。
+    /// 单实例部署下这不影响授权码/refresh token（它们不依赖该密钥）。
+    @Bean
+    JWKSource<SecurityContext> jwkSource() {
+        RSAKey rsaKey = generateRsaKey();
+        JWKSet jwkSet = new JWKSet(rsaKey);
+        return (jwkSelector, securityContext) -> jwkSelector.select(jwkSet);
+    }
+
+    @Bean
+    JwtEncoder jwtEncoder(JWKSource<SecurityContext> jwkSource) {
+        return new NimbusJwtEncoder(jwkSource);
     }
 
     @Bean
@@ -161,7 +192,11 @@ public class OAuthServerConfiguration {
                         .clientAuthentication(clientAuthentication -> clientAuthentication
                                 .authenticationConverter(new PublicClientIdAuthenticationConverter())
                                 .authenticationProvider(
-                                        new PublicClientIdAuthenticationProvider(registeredClientRepository))))
+                                        new PublicClientIdAuthenticationProvider(registeredClientRepository)))
+                        // OIDC：披露 discovery（/.well-known/openid-configuration）、userinfo 与 end_session 端点。
+                        // 元数据按项目实际能力收敛，见 OidcProviderMetadata。
+                        .oidc(oidc -> oidc.providerConfigurationEndpoint(endpoint -> endpoint
+                                .providerConfigurationCustomizer(OidcProviderMetadata.INSTANCE))))
                 .authorizeHttpRequests(authorization -> authorization
                         // RFC 7009：public client 只凭 token 吊销，请求不带客户端认证。
                         .requestMatchers(PathPatternRequestMatcher.withDefaults()
@@ -176,6 +211,20 @@ public class OAuthServerConfiguration {
                         new LoginUrlAuthenticationEntryPoint("/login"),
                         new MediaTypeRequestMatcher(MediaType.TEXT_HTML)));
         return http.build();
+    }
+
+    private static RSAKey generateRsaKey() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            KeyPair keyPair = generator.generateKeyPair();
+            return new RSAKey.Builder((RSAPublicKey) keyPair.getPublic())
+                    .privateKey((RSAPrivateKey) keyPair.getPrivate())
+                    .keyID(UUID.randomUUID().toString())
+                    .build();
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("当前 JVM 不支持 RSA，无法生成 OIDC 签名密钥", ex);
+        }
     }
 
     private static RegisteredClient toRegisteredClient(OAuthProperties.Client client, OAuthProperties properties) {
