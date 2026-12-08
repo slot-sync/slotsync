@@ -5,16 +5,20 @@
 #   4. 不放逻辑：本文件只有版本坐标，任何构建逻辑写在 build.gradle.kts。
 #
 # Boot 管理的依赖（各 starter、mysql-connector-j）不写版本，由 BOM 决定；
-# 只有 BOM 外的坐标（flyway-mysql）才在此登记版本。
+# 只有 BOM 外的坐标（bucket4j-core、flyway-mysql）才在此登记版本。
 
 [versions]
+# 限流库（库托管，不手搓令牌桶）：8.10.1 为当前稳定版本
+bucket4j = "8.10.1"
 # 与 Boot 4.2.0 BOM 解析到的 flyway-core 版本一致（本地缓存实测 12.11.0）
 flyway = "12.11.0"
 
 [libraries]
+bucket4j-core = { module = "com.bucket4j:bucket4j-core", version.ref = "bucket4j" }
 flyway-mysql = { module = "org.flywaydb:flyway-mysql", version.ref = "flyway" }
 mysql-connector-j = { module = "com.mysql:mysql-connector-j" }
 spring-boot-starter-actuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }
 spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
 spring-boot-starter-security-oauth2-authorization-server = { module = "org.springframework.boot:spring-boot-starter-security-oauth2-authorization-server" }
+spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test" }
 spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }

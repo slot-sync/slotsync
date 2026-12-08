@@ -14,7 +14,7 @@ java {
 }
 
 repositories {
-    // GitHub Actions 上直连官方源
+    // GitHub Actions ä¸Šç›´è¿žå®˜æ–¹æº
     if (providers.environmentVariable("GITHUB_ACTIONS").orNull == null) {
         maven("https://maven.aliyun.com/repository/public")
     }
@@ -27,5 +27,13 @@ dependencies {
     implementation(libs.spring.boot.starter.security.oauth2.authorization.server)
     implementation(libs.spring.boot.starter.flyway)
     implementation(libs.flyway.mysql)
+    implementation(libs.bucket4j.core)
     runtimeOnly(libs.mysql.connector.j)
+
+    testImplementation(libs.spring.boot.starter.test)
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.withType<Test> {
+    useJUnitPlatform()
 }
