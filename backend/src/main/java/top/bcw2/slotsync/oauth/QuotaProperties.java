@@ -9,8 +9,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "slotsync.quota")
 public class QuotaProperties {
 
-    /// 单对象（单 slot 写入）字节上限，超限 `413`。默认 64 KiB。
-    private long maxObjectBytes = 64 * 1024;
+    /// 单对象（单 slot 写入）字节上限，超限 `413`。默认 1 MiB。
+    private long maxObjectBytes = 1024L * 1024;
 
     /// 用户总字节配额，超限 `507`。默认 64 MiB。
     private long maxUserBytes = 64L * 1024 * 1024;

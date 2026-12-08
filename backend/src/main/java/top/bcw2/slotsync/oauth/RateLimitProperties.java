@@ -11,10 +11,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "slotsync.rate-limit")
 public class RateLimitProperties {
 
-    /// 桶容量 / 每窗口补充量（默认 600 次）。
-    private long capacity = 600;
+    /// 桶容量 / 每窗口补充量（默认 120 次）。
+    private long capacity = 120;
 
-    /// 补充窗口（默认 1 分钟，即 600 次/分钟）。
+    /// 补充窗口（默认 1 分钟，即 120 次/分钟）。
     private Duration refillPeriod = Duration.ofMinutes(1);
 
     public long getCapacity() {
