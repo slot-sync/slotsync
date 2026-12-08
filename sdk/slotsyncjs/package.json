@@ -2,6 +2,11 @@
   "name": "slotsyncjs",
   "version": "0.1.0",
   "description": "Browser SDK for SlotSync: OAuth PKCE, IndexedDB cache, and list-reconciliation subscriptions.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slot-sync/slotsync.git",
+    "directory": "sdk/slotsyncjs"
+  },
   "type": "module",
   "exports": {
     ".": {
