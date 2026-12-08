@@ -8,3 +8,5 @@ backend/build/
 
 # Config
 backend/src/main/resources/application.yml
+
+.vscode
