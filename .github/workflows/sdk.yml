@@ -3,13 +3,13 @@ name: sdk
 on:
   push:
     paths:
-      - 'sdk/**'
+      - 'sdk/slotsyncjs/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/sdk.yml'
   pull_request:
     paths:
-      - 'sdk/**'
+      - 'sdk/slotsyncjs/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/sdk.yml'
