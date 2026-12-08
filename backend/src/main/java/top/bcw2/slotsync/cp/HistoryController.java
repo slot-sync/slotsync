@@ -1,4 +1,4 @@
-package top.bcw2.slotsync.policy;
+package top.bcw2.slotsync.cp;
 
 import java.util.List;
 
@@ -18,10 +18,10 @@ import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.VersionContent;
 import top.bcw2.slotsync.storage.VersionPage;
 
-/// 历史浏览 API（control-plane-v1.md §4）。
+/// 历史浏览 API（control-plane-v1.md §4）——W1 数据面提供的控制面读端点。
 ///
-/// 端点路径在控制面 `/cp/v1`，但数据（`slot_version`）归 W1；本类放在 W1 拥有的 policy 包以避免改动
-/// W2 的 cp 包，路径仍由 cp 安全链（session 认证）保护。若团队希望归入 cp 包，移动本类即可。
+/// 路径与权限走 cp 安全链（session 认证）；数据来自 W1 的 `slot_version`。
+/// 经团队确认归入 cp 包（cp 包默认归 W2，本类为 W1 的历史浏览实现）。
 @RestController
 @RequestMapping("/cp/v1/clients/{cid}/slots/{sid}/versions")
 public class HistoryController {

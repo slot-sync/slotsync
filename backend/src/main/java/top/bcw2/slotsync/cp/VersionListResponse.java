@@ -1,4 +1,4 @@
-package top.bcw2.slotsync.policy;
+package top.bcw2.slotsync.cp;
 
 import java.util.List;
 
