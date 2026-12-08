@@ -18,6 +18,9 @@ import top.bcw2.slotsync.storage.SlotMeta;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
+import top.bcw2.slotsync.storage.VersionContent;
+import top.bcw2.slotsync.storage.VersionPage;
+import top.bcw2.slotsync.storage.VersionRow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -125,6 +128,36 @@ class SlotControllerTest {
                     .limit(Math.max(0, limit))
                     .collect(Collectors.toList());
             return new SlotPage(page, total);
+        }
+
+        @Override
+        public VersionPage listVersions(String user, String cid, String sid, int offset, int limit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public VersionContent getVersion(String user, String cid, String sid, long version) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<VersionRow> listVersionRows(String user, String cid, String sid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<String> listSlotIds(String user, String cid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void markCheckpoints(List<Long> versionIds) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void reclaimContents(List<Long> versionIds) {
+            throw new UnsupportedOperationException();
         }
     }
 }

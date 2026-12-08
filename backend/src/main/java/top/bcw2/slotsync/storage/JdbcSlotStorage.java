@@ -102,4 +102,68 @@ public class JdbcSlotStorage implements SlotStorage {
                 "SELECT COUNT(*) FROM slot WHERE user_id = ? AND cid = ?", Long.class, userId, cid);
         return new SlotPage(items, total == null ? 0 : total);
     }
+
+    @Override
+    public VersionPage listVersions(String userId, String cid, String sid, int offset, int limit) {
+        List<VersionMeta> items = jdbc.query(
+                "SELECT id, created_at, size, is_checkpoint, content_reclaimed FROM slot_version "
+                        + "WHERE user_id = ? AND cid = ? AND sid = ? ORDER BY id LIMIT ? OFFSET ?",
+                (rs, rowNum) -> VersionMeta.of(
+                        rs.getLong("id"),
+                        rs.getTimestamp("created_at").toInstant(),
+                        rs.getLong("size"),
+                        rs.getBoolean("is_checkpoint"),
+                        !rs.getBoolean("content_reclaimed")),
+                userId, cid, sid, limit, offset);
+        Long total = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ?",
+                Long.class, userId, cid, sid);
+        return new VersionPage(items, total == null ? 0 : total);
+    }
+
+    @Override
+    public VersionContent getVersion(String userId, String cid, String sid, long version) {
+        List<VersionContent> rows = jdbc.query(
+                "SELECT content FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ? AND id = ?",
+                (rs, rowNum) -> {
+                    byte[] content = rs.getBytes("content");
+                    return content == null ? VersionContent.reclaimed() : VersionContent.found(content);
+                },
+                userId, cid, sid, version);
+        return rows.isEmpty() ? VersionContent.notFound() : rows.get(0);
+    }
+
+    @Override
+    public List<VersionRow> listVersionRows(String userId, String cid, String sid) {
+        return jdbc.query(
+                "SELECT id, created_at, size, is_checkpoint, content_reclaimed FROM slot_version "
+                        + "WHERE user_id = ? AND cid = ? AND sid = ? ORDER BY id",
+                (rs, rowNum) -> new VersionRow(
+                        rs.getLong("id"),
+                        rs.getTimestamp("created_at").toInstant(),
+                        rs.getLong("size"),
+                        rs.getBoolean("is_checkpoint"),
+                        rs.getBoolean("content_reclaimed")),
+                userId, cid, sid);
+    }
+
+    @Override
+    public List<String> listSlotIds(String userId, String cid) {
+        return jdbc.queryForList(
+                "SELECT sid FROM slot WHERE user_id = ? AND cid = ?", String.class, userId, cid);
+    }
+
+    @Override
+    public void markCheckpoints(List<Long> versionIds) {
+        for (Long id : versionIds) {
+            jdbc.update("UPDATE slot_version SET is_checkpoint = 1 WHERE id = ?", id);
+        }
+    }
+
+    @Override
+    public void reclaimContents(List<Long> versionIds) {
+        for (Long id : versionIds) {
+            jdbc.update("UPDATE slot_version SET content = NULL, content_reclaimed = 1 WHERE id = ?", id);
+        }
+    }
 }
