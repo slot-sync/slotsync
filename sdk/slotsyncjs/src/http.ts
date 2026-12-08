@@ -1,0 +1,221 @@
+import {
+  CidDeletedError,
+  NetworkError,
+  RateLimitedError,
+  ScopeDeniedError,
+  SlotSyncError,
+} from './errors.js';
+import type { Policy, SlotListResponse } from './types.js';
+
+export interface HttpClientOptions {
+  baseUrl: string;
+  cid: string;
+  getAccessToken: () => Promise<string | null>;
+  refreshAccessToken: () => Promise<boolean>;
+  /** Injected-token mode: never refresh; report 401 to the host app. */
+  isInjected?: boolean;
+  onScopeDenied?: (error: ScopeDeniedError) => void;
+  onCidDeleted?: (error: CidDeletedError) => void;
+  onInjectedAuthRejected?: (error: SlotSyncError) => void;
+}
+
+interface RequestOptions {
+  /** Return null for 404 slot_not_found instead of throwing. */
+  allowSlotNotFound?: boolean;
+}
+
+interface ErrorBody {
+  error?: unknown;
+  message?: unknown;
+}
+
+function encodeSegment(value: string): string {
+  return encodeURIComponent(value);
+}
+
+function parseVersion(etag: string | null): number {
+  if (!etag) return 0;
+  const normalized = etag.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+  const version = Number(normalized);
+  return Number.isFinite(version) ? version : 0;
+}
+
+function parseRetryAfter(value: string | null): number {
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const date = Date.parse(value);
+  if (!Number.isNaN(date)) return Math.max(0, (date - Date.now()) / 1000);
+  return 0;
+}
+
+async function parseErrorResponse(response: Response): Promise<SlotSyncError> {
+  let code: string | undefined;
+  let message: string | undefined;
+
+  try {
+    const body = (await response.json()) as ErrorBody;
+    if (typeof body.error === 'string') code = body.error;
+    if (typeof body.message === 'string') message = body.message;
+  } catch {
+    // Not every proxy/error page returns the unified JSON body.
+  }
+
+  const text = message ?? response.statusText ?? 'SlotSync request failed';
+
+  if (response.status === 403) {
+    return new ScopeDeniedError(text, { code: code ?? 'insufficient_scope' });
+  }
+  if (response.status === 404 && code === 'cid_not_found') {
+    return new CidDeletedError(text);
+  }
+  if (response.status === 429) {
+    return new RateLimitedError(parseRetryAfter(response.headers.get('Retry-After')), text);
+  }
+  return new SlotSyncError(text, { code, status: response.status });
+}
+
+export class HttpClient {
+  private readonly options: HttpClientOptions;
+
+  constructor(options: HttpClientOptions) {
+    this.options = options;
+  }
+
+  async getSlot(sid: string): Promise<{ value: Uint8Array; version: number } | null> {
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}`,
+      { method: 'GET' },
+      { allowSlotNotFound: true },
+    );
+    if (!response) return null;
+
+    return {
+      value: new Uint8Array(await response.arrayBuffer()),
+      version: parseVersion(response.headers.get('ETag')),
+    };
+  }
+
+  async putSlot(sid: string, value: Uint8Array): Promise<number> {
+    // Copy into a plain ArrayBuffer: TS 5.9's DOM BodyInit no longer accepts
+    // Uint8Array<ArrayBufferLike> directly.
+    const payload = new ArrayBuffer(value.byteLength);
+    new Uint8Array(payload).set(value);
+
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: payload,
+      },
+    );
+
+    if (!response) throw new SlotSyncError('Unexpected empty response from PUT.', { code: 'invalid_response' });
+
+    const body = (await response.json().catch(() => null)) as { version?: unknown } | null;
+    const version = body?.version;
+    if (typeof version !== 'number' || !Number.isInteger(version)) {
+      throw new SlotSyncError('PUT response is missing a numeric version.', { code: 'invalid_response' });
+    }
+    return version;
+  }
+
+  async deleteSlot(sid: string): Promise<void> {
+    await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}`,
+      { method: 'DELETE' },
+      // Deleting an already-deleted slot is a successful convergence.
+      { allowSlotNotFound: true },
+    );
+  }
+
+  async listSlots(range?: { start: number; end: number }): Promise<SlotListResponse> {
+    let path = `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots`;
+    if (range) {
+      const query = new URLSearchParams({ start: String(range.start), end: String(range.end) });
+      path += `?${query.toString()}`;
+    }
+
+    const response = await this.request(path, { method: 'GET' });
+    if (!response) throw new SlotSyncError('Unexpected empty list response.', { code: 'invalid_response' });
+    return (await response.json()) as SlotListResponse;
+  }
+
+  async getPolicy(): Promise<Policy> {
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/policy`,
+      { method: 'GET' },
+    );
+    if (!response) throw new SlotSyncError('Unexpected empty policy response.', { code: 'invalid_response' });
+    return (await response.json()) as Policy;
+  }
+
+  private async request(
+    path: string,
+    init: RequestInit,
+    options: RequestOptions = {},
+  ): Promise<Response | null> {
+    return this.execute(path, init, options, true);
+  }
+
+  private async execute(
+    path: string,
+    init: RequestInit,
+    options: RequestOptions,
+    retryOn401: boolean,
+  ): Promise<Response | null> {
+    const token = await this.options.getAccessToken();
+    if (!token) {
+      throw new SlotSyncError('Not authenticated. Call auth.login() first.', {
+        code: 'not_authenticated',
+        status: 401,
+      });
+    }
+
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${token}`);
+
+    let response: Response;
+    try {
+      response = await fetch(this.options.baseUrl + path, {
+        ...init,
+        headers,
+        cache: 'no-store',
+      });
+    } catch (cause) {
+      throw new NetworkError('Network request failed.', { cause });
+    }
+
+    if (response.status === 401) {
+      if (this.options.isInjected) {
+        const error = await parseErrorResponse(response);
+        this.options.onInjectedAuthRejected?.(error);
+        throw error;
+      }
+
+      if (retryOn401 && (await this.options.refreshAccessToken())) {
+        return this.execute(path, init, options, false);
+      }
+
+      throw await parseErrorResponse(response);
+    }
+
+    if (response.ok) return response;
+
+    const error = await parseErrorResponse(response);
+    if (error instanceof ScopeDeniedError) {
+      this.options.onScopeDenied?.(error);
+    } else if (error instanceof CidDeletedError) {
+      this.options.onCidDeleted?.(error);
+    } else if (
+      response.status === 404 &&
+      error.code === 'slot_not_found' &&
+      options.allowSlotNotFound
+    ) {
+      return null;
+    }
+
+    throw error;
+  }
+}

@@ -1,0 +1,51 @@
+name: sdk
+
+on:
+  push:
+    paths:
+      - 'sdk/slotsyncjs/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/sdk.yml'
+  pull_request:
+    paths:
+      - 'sdk/slotsyncjs/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/sdk.yml'
+
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm --filter slotsyncjs lint
+
+      - name: Typecheck
+        run: pnpm --filter slotsyncjs typecheck
+
+      - name: Unit tests
+        run: pnpm --filter slotsyncjs test
+
+      - name: Build
+        run: pnpm --filter slotsyncjs build
+
+      - name: Upload SDK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slotsyncjs-dist
+          path: sdk/slotsyncjs/dist

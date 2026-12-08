@@ -12,7 +12,10 @@ createSlotSync({
   cid,                 // client namespace，应用唯一 id（实例单 cid）
   policy?,             // 应用策略配置，与 SDK 内置默认值合并（section 浅合并，数组整体替换）；
                        // 合并产物经 authorize policy 扩展参数发给 WebUI 确认页，用户确认后生效
-  pollInterval?,       // SDK/应用自行配置，与 slot 数一起自律匹配服务端用户级限流预算（不下发）
+  pollInterval?,       // 对账轮询间隔（毫秒），默认 30000；与 slot 数一起自律匹配服务端用户级限流预算
+  accessToken?,        // token 注入模式（如 WebUI）：跳过 PKCE/持久化/失效清理，401 交宿主应用重签
+  refreshToken?,
+  expiresAt?,          // epoch 毫秒；与 accessToken 一起注入
 })
 ```
 
@@ -25,7 +28,8 @@ auth.status            // 'authenticated' | 'expired' | 'anonymous'
 ```
 
 - refresh 自动续期；p1 refresh 不轮换。
-- **回调路由：应用自选路径 + 预注册**——redirect_uri 由应用定（构造参数 `redirectUri`，与服务端预注册表一致），SDK 不约定硬编码路径；应用在该 URL 页面挂 SDK 消费逻辑：SDK 检测当前 URL 匹配 redirectUri 且 query 含 `code`/`state` 时消费换 token，清参数（history.replaceState）后跳回发起页（发起页经 `state` 恢复）。
+- token 存 localStorage，键含 clientId + cid；PKCE 中间态存 sessionStorage。注入模式不落持久化存储。
+- **回调路由：应用自选路径 + 预注册**——redirect_uri 由应用定（构造参数 `redirectUri`，与服务端预注册表一致），SDK 不约定硬编码路径；SDK 在构造时检测当前 URL 匹配 redirectUri 且 query 含 `code`/`state`，消费换 token，清参数（history.replaceState）后跳回发起页（发起页经 `state` 恢复）。
 - **非 p1：动态注册（RFC 7591）+ SDK 托管自动注册**——`clientId` 变可选，缺省时 SDK 首次启动调注册端点（提交 redirectUri）获取 client_id 并持久化复用；应用零改动或删一行常量，redirectUri/回调消费/数据 API 均不变。
 
 ## 3. 数据
@@ -47,6 +51,8 @@ interface SlotMeta {
 ```
 
 - 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.version` 供应用自行对账/展示。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
+- `get` 为 **stale-while-revalidate**：有缓存立即返回，同时后台 GET 刷新；刷新到的版本变化经 `subscribe` 分发。断网时缓存存在则返回缓存，无缓存抛 `NetworkError`；后台刷新失败静默保留缓存。
+- `delete` 对已不存在的 slot（`slot_not_found`）按幂等成功处理；`cid_not_found` 仍抛 `CidDeletedError`。
 
 ## 4. 订阅
 
@@ -54,6 +60,8 @@ interface SlotMeta {
 subscribe(sid, cb): Unsubscribe    // 内部列表对账轮询 + 本地分发
 ```
 
+- 生命周期：第一个 `subscribe` 启动轮询，最后一个退订停止。每次轮询分页拉全 slot 列表，按 `(sid, version)` 对账；新增/变更逐个 GET 入缓存并分发，本地有而列表无的槽位清缓存并回调 `null`。
+- 页面隐藏时轮询降频（5×）；429 按 `Retry-After` 退避，缺失时指数退避；401/403/cid 删除时停止轮询，下一次 `subscribe` 可重新拉起。
 - `subscribeAll`：**加入 API 但不在 p1**（p1 应用应用 `list()` + 逐个 subscribe 替代）。
 
 ## 5. 策略（数据面只读；修改仅限用户经 WebUI，SDK 无写入权限）
@@ -78,9 +86,10 @@ interface Policy {                 // 策略 spec v1 JSON 直映射
 ## 6. 状态事件与错误
 
 ```ts
-on('offline' | 'online' | 'scope-denied' | 'cid-deleted', cb)
+on('offline' | 'online' | 'scope-denied' | 'cid-deleted' | 'auth-expired', cb)
 ```
 
+- `auth-expired`：refresh 被 OAuth 明确拒绝时，SDK 清 token + IndexedDB 值缓存，`auth.status` 转 `anonymous` 后发出；纯网络失败不清。注入模式下 401 只发事件，不清 token/缓存，交宿主应用重签。
 - 错误形态：**typed error 类 hierarchy**——基类 `SlotSyncError`，每类一个子类，`instanceof` 分流；子类可带专属字段：
   - `ScopeDeniedError`（403 insufficient_scope，提示重新授权）
   - `CidDeletedError`（cid 已删，提示重新 OAuth 授权）

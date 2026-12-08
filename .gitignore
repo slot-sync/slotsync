@@ -3,6 +3,7 @@
 Thumbs.db
 
 # Build
+node_modules/
 backend/.gradle/
 backend/build/
 

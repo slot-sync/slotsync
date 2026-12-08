@@ -1,0 +1,9 @@
+packages:
+  - sdk/slotsyncjs
+  - frontend
+
+# pnpm 10 uses the list; pnpm 12 rewrites approvals to the map form.
+onlyBuiltDependencies:
+  - esbuild
+allowBuilds:
+  esbuild: true
