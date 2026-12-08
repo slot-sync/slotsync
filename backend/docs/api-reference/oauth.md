@@ -19,8 +19,10 @@
 | Method | Path | 语义 | 要点 |
 |---|---|---|---|
 | `GET` | `/oauth2/authorize` | 授权入口（框架端点） | query：`client_id, redirect_uri, response_type=code, code_challenge, code_challenge_method=S256, state, scope`；未登录 → WebUI 登录页；已登录 → 授权确认页（按 cid 勾选）→ 302 回 `redirect_uri?code=...&state=...`；client/redirect_uri 校验失败 → `400`（不回跳） |
-| `POST` | `/oauth2/token` | 换 token / 刷新（框架端点） | `authorization_code`：`code, code_verifier, client_id, redirect_uri` → `{access_token, token_type=Bearer, expires_in, refresh_token, scope}`；`refresh_token`：同形响应；code 一次性，时效默认 5min |
-| `POST` | `/oauth2/revoke` | 吊销 token（框架端点，RFC 7009） | form 参数：`token`（必填）、`token_type_hint`（可选）→ `200`，幂等 |
+| `GET` | `/oauth2/consent` | 授权确认页（gateway 自带，非框架端点） | 框架返回 `302 Location=/oauth2/consent?client_id=...&scope=...&state=...`；页面只渲染**请求的** scope（未请求的权限点不可提交，SAS 会拒绝提交未请求 scope）；已授过的 scope 渲染为 checked+disabled |
+| `POST` | `/oauth2/token` | 换 token / 刷新（框架端点） | public client，body 带 `client_id`（无 client secret）；`authorization_code`：`code, code_verifier, client_id, redirect_uri` → `{access_token, token_type=Bearer, expires_in, refresh_token, scope}`；`refresh_token`：同形响应；code 一次性，时效默认 5min |
+| `POST` | `/oauth2/revoke` | 吊销 token（RFC 7009） | form 参数：`token`（必填）、`token_type_hint`（可选）→ `200`，幂等；**无需 client 认证**（token 本身即凭据），`200` 空 body |
+| `POST` | `/oauth2/introspect` | opaque token 反查（资源服务器内部使用） | `token` → `{active, scope, sub, ...}`；access token 以哈希落库，按哈希反查；无效/已吊销 → `active=false` |
 
 ## 3. scope 体系：按 cid 授权
 
@@ -29,10 +31,20 @@
 - **cid 下新建 slot 自动被已授 scope 覆盖**——授权粒度是 cid，不是单个 slot，无「新 slot 需重新授权」问题。
 - 数据面每请求校验目标 cid 的对应权限，不足 → `403`（`insufficient_scope`）。
 - SDK 为单 cid 实例，构造时必须传入 cid，默认申请该 cid 的读写；WebUI 自签本人全部 cid 的读写 scope token，编辑等操作时按所选 cid 构造 SDK 实例；细粒度勾选留给第三方 client 场景。
-- access token opaque，服务端存哈希（MySQL 控制面库），可单条吊销。有效期为服务端自身参数（yaml 可配）：**access token 默认 1h，refresh token 默认 30d**。**p1 refresh 不轮换**（刷新只换 access，refresh 固定至过期/吊销，框架默认行为）；后续 phase 升级为**轮换 + 重放检测**（每次刷新发新 refresh 旧作废；检测到已作废 refresh 重放 → 吊销该授权全部 token）。
+- access token opaque，服务端存哈希（MySQL 控制面库），可单条吊销。有效期为服务端自身参数（yaml `slotsync.oauth.*` 可配）：**access token 默认 1h，refresh token 默认 30d，授权码 5min**。
+- **p1 refresh 不轮换**（刷新只换 access，refresh 固定至过期/吊销；`reuseRefreshTokens=true` 框架行为）。注意：SAS 7.2 默认不给 public client 签 refresh token，网关内置 `PublicClientRefreshTokenGenerator` 才使 public client 拿到 refresh；后续 phase 升级为**轮换 + 重放检测**（每次刷新发新 refresh 旧作废；检测到已作废 refresh 重放 → 吊销该授权全部 token）。
+- **cid 白名单在授权确认时固化**：`CidScopeValidator` 只校验 scope 语法形态（`client:{cid}:read|write`，cid 不超过 64 字符），不要求 cid 预先存在；confirm 页勾选即视为授权该 cid。
+- **数据面判定**：`/dp/v1/clients/{cid}/**` 要求 bearer token 的 granted scopes 含 `client:{cid}:read`（或 `write`，write 蕴含 read）；token 无效/已吊销 → `401 invalid_token`，scope 不足 → `403 insufficient_scope` 且 `WWW-Authenticate: Bearer error="insufficient_scope"`。
 
 ## 4. 错误信令
 
 OAuth 端点错误遵循 RFC 6749 `error`/`error_description` JSON 形态（`invalid_request, invalid_client, invalid_grant, unauthorized_client, unsupported_grant_type, insufficient_scope`）。
 
-revoke 端点遵循 RFC 7009：无效/已吊销 token 也返回 `200`（幂等）；不支持的 `token_type_hint` → `400 unsupported_token_type`；client 认证失败 → `401 invalid_client`。
+revoke 端点遵循 RFC 7009：无效/已吊销 token 也返回 `200`（幂等）；不支持的 `token_type_hint` → `400 unsupported_token_type`；**token 是唯一凭据**，不要求 client 认证（匿名可打，防爆破与风控后置）。
+
+数据面 401/403 按 RFC 6750 带 `WWW-Authenticate`；`/cp/**` 无会话 → `401 unauthorized`（JSON 错误体，不重定向），与 `protocol-v1.md` 一致。
+
+## 5. 网关侧限流与配额（与 OAuth 同包的基础设施）
+
+- **限流**：user 维度（登录后取 `SecurityContext` 用户名），Bucket4j 托管，默认 `600 次/分钟`（`slotsync.rate-limit.*`）；超限 → `429` 带 `Retry-After`。预算不下发客户端。
+- **配额**：写路径按 body 字节数校验；单对象超 `slotsync.quota.max-object-bytes` → `413`；用户累计超 `max-user-bytes` → `507`；已用量由 `UserByteUsage` 派生（W1/W2 由数据面提供实现，当前 no-op 恒 0）。
