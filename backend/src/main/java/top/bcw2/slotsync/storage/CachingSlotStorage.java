@@ -1,11 +1,13 @@
 package top.bcw2.slotsync.storage;
 
+import java.util.List;
+
 /// 全量双写 + 读回填（p1 形态）：
 ///
 /// - 写：MySQL 落库（事务）后先逐出再写 Redis，保证无陈旧命中；
 /// - 读：Redis 命中直接返回，未命中回源 MySQL 并回填；
 /// - 删：MySQL 删除后逐出缓存；
-/// - 列表不缓存（列表对账走 MySQL，p1 不引入列表缓存一致性面）。
+/// - 列表/历史不缓存（p1 不引入列表缓存一致性面）；GC 操作直通 MySQL。
 public class CachingSlotStorage implements SlotStorage {
 
     private final SlotStorage delegate;
@@ -47,5 +49,35 @@ public class CachingSlotStorage implements SlotStorage {
     @Override
     public SlotPage list(String userId, String cid, int offset, int limit) {
         return delegate.list(userId, cid, offset, limit);
+    }
+
+    @Override
+    public VersionPage listVersions(String userId, String cid, String sid, int offset, int limit) {
+        return delegate.listVersions(userId, cid, sid, offset, limit);
+    }
+
+    @Override
+    public VersionContent getVersion(String userId, String cid, String sid, long version) {
+        return delegate.getVersion(userId, cid, sid, version);
+    }
+
+    @Override
+    public List<VersionRow> listVersionRows(String userId, String cid, String sid) {
+        return delegate.listVersionRows(userId, cid, sid);
+    }
+
+    @Override
+    public List<String> listSlotIds(String userId, String cid) {
+        return delegate.listSlotIds(userId, cid);
+    }
+
+    @Override
+    public void markCheckpoints(List<Long> versionIds) {
+        delegate.markCheckpoints(versionIds);
+    }
+
+    @Override
+    public void reclaimContents(List<Long> versionIds) {
+        delegate.reclaimContents(versionIds);
     }
 }
