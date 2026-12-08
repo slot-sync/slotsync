@@ -2,19 +2,32 @@ spring:
   security:
     user:
       name: user
-      password: password
-    oauth2:
-      authorizationserver:
-        client:
-          probe: # 第 0 步验证用，跑通后删
-            registration:
-              client-id: probe-client
-              client-authentication-methods: ["none"]
-              authorization-grant-types: ["authorization_code", "refresh_token"]
-              redirect-uris: ["http://127.0.0.1:8080/callback"]
-              scopes: ["openid", "client:probe:read"]
-            require-proof-key: true
-            require-authorization-consent: false
+      password: password # p1 临时内存用户；账号注册/登录（cp/account）落地后删除
+
+slotsync:
+  oauth:
+    # 有效期为服务端参数：access 1h / refresh 30d / 授权码 5min
+    access-token-ttl: 1h
+    refresh-token-ttl: 30d
+    authorization-code-ttl: 5m
+    issuer: # 留空则端点用相对路径；生产填网关外部地址，如 https://sync.example.com
+    clients:
+      - client-id: webui
+        client-name: SlotSync WebUI
+        redirect-uris:
+          - http://127.0.0.1:5173/oauth/callback # 按实际前端回调地址修改
+        require-proof-key: true
+        require-consent: true # 打开确认页：按 cid 勾选授权；第三方 client 走细粒度 scope
+  rate-limit:
+    capacity: 600 # 用户级预算，600 次/分钟；不下发客户端
+    refill-period: 1m
+  quota:
+    max-object-bytes: 65536 # 单 slot 上限（64 KiB），超限 413
+    max-user-bytes: 67108864 # 用户总配额（64 MiB），超限 507
+  cors:
+    allowed-origins:
+      - http://127.0.0.1:5173
+      - http://localhost:5173
 
 management:
   endpoints:

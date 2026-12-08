@@ -1,0 +1,211 @@
+package top.bcw2.slotsync.oauth;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import javax.sql.DataSource;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationConsentService;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationConsentService;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
+import org.springframework.security.oauth2.server.authorization.client.InMemoryRegisteredClientRepository;
+import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
+import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
+import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
+import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
+import org.springframework.security.oauth2.server.authorization.settings.OAuth2TokenFormat;
+import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
+import org.springframework.security.oauth2.server.authorization.token.DelegatingOAuth2TokenGenerator;
+import org.springframework.security.oauth2.server.authorization.token.OAuth2AccessTokenGenerator;
+import org.springframework.security.oauth2.server.authorization.token.OAuth2TokenGenerator;
+import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+
+import top.bcw2.slotsync.config.SecurityConfig;
+
+/// OAuth server 装配：`/oauth2/*` 四个框架端点 + 确认页 + 相关 bean。
+///
+/// 链顺序见 {@link SecurityConfig}（本类的链为 order 0）：本链只匹配 SAS 端点与
+/// `GET /oauth2/consent`，认证策略沿用表单登录（未登录 → `/login`）。
+/// 数据面 `/dp/**` 的 bearer 校验与 cid scope 在 `SecurityConfig` 的链 1。
+@Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties({OAuthProperties.class, RateLimitProperties.class, QuotaProperties.class,
+        CorsProperties.class})
+public class OAuthServerConfiguration {
+
+    @Bean
+    RegisteredClientRepository registeredClientRepository(OAuthProperties properties) {
+        List<RegisteredClient> clients = properties.getClients().stream()
+                .map(client -> toRegisteredClient(client, properties))
+                .toList();
+        Set<String> ids = new HashSet<>();
+        for (RegisteredClient client : clients) {
+            if (!ids.add(client.getClientId())) {
+                throw new IllegalStateException("duplicate slotsync.oauth.clients client-id: " + client.getClientId());
+            }
+        }
+        return new InMemoryRegisteredClientRepository(clients.toArray(RegisteredClient[]::new));
+    }
+
+    /// access token 存哈希（{@link HashedJdbcOAuth2AuthorizationService}），表结构沿用 SAS 官方 DDL。
+    @Bean
+    OAuth2AuthorizationService authorizationService(@Qualifier("cpDataSource") DataSource cpDataSource,
+            RegisteredClientRepository registeredClientRepository) {
+        return new HashedJdbcOAuth2AuthorizationService(new JdbcTemplate(cpDataSource), registeredClientRepository);
+    }
+
+    @Bean
+    OAuth2AuthorizationConsentService authorizationConsentService(@Qualifier("cpDataSource") DataSource cpDataSource,
+            RegisteredClientRepository registeredClientRepository) {
+        return new JdbcOAuth2AuthorizationConsentService(new JdbcTemplate(cpDataSource), registeredClientRepository);
+    }
+
+    /// opaque token：不注册 JwtEncoder，显式用 access + refresh 两个 generator（access 为随机串，
+    /// refresh 用 {@link PublicClientRefreshTokenGenerator} 以支持 public client）。
+    @Bean
+    OAuth2TokenGenerator<?> tokenGenerator() {
+        return new DelegatingOAuth2TokenGenerator(new OAuth2AccessTokenGenerator(),
+                new PublicClientRefreshTokenGenerator());
+    }
+
+    @Bean
+    OpaqueTokenIntrospector opaqueTokenIntrospector(OAuth2AuthorizationService authorizationService) {
+        return new HashedTokenIntrospector(authorizationService);
+    }
+
+    /// `/dp/**` 的 cid scope 校验（数据面链用）。
+    @Bean
+    CidScopeAuthorizationManager cidScopeAuthorizationManager() {
+        return new CidScopeAuthorizationManager();
+    }
+
+    @Bean
+    AuthorizationServerSettings authorizationServerSettings(OAuthProperties properties) {
+        AuthorizationServerSettings.Builder builder = AuthorizationServerSettings.builder();
+        if (properties.getIssuer() != null && !properties.getIssuer().isBlank()) {
+            builder.issuer(properties.getIssuer().trim());
+        }
+        return builder.build();
+    }
+
+    @Bean
+    CorsConfigurationSource corsConfigurationSource(CorsProperties properties) {
+        CorsConfiguration configuration = new CorsConfiguration();
+        configuration.setAllowedOrigins(properties.getAllowedOrigins());
+        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "If-Match"));
+        configuration.setExposedHeaders(List.of("ETag", "Location"));
+        configuration.setAllowCredentials(true);
+        configuration.setMaxAge(3600L);
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", configuration);
+        return source;
+    }
+
+    /// 授权服务器链（order 0）。默认行为之外的三处定制：
+    /// - 确认页换成本项目的 `/oauth2/consent`（按 cid 勾选）；
+    /// - scope 校验换成 cid 形态（{@link CidScopeValidator}），仍保留官方 redirect_uri 校验；
+    /// - 补 public client 的 refresh/revoke 客户端认证（{@link PublicClientIdAuthenticationConverter}），
+    ///   并限制吊销的 `token_type_hint` 取值。
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    SecurityFilterChain authorizationServerSecurityFilterChain(HttpSecurity http,
+            RegisteredClientRepository registeredClientRepository,
+            OAuth2AuthorizationService authorizationService,
+            OAuth2AuthorizationConsentService authorizationConsentService,
+            OAuth2TokenGenerator<?> tokenGenerator,
+            AuthorizationServerSettings authorizationServerSettings,
+            CorsConfigurationSource corsConfigurationSource) throws Exception {
+        OAuth2AuthorizationServerConfigurer configurer = new OAuth2AuthorizationServerConfigurer();
+        RequestMatcher endpoints = configurer.getEndpointsMatcher();
+        RequestMatcher consentPage =
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/oauth2/consent");
+        http.securityMatcher(new OrRequestMatcher(endpoints, consentPage))
+                .with(configurer, server -> server
+                        .registeredClientRepository(registeredClientRepository)
+                        .authorizationService(authorizationService)
+                        .authorizationConsentService(authorizationConsentService)
+                        .authorizationServerSettings(authorizationServerSettings)
+                        .tokenGenerator(tokenGenerator)
+                        .authorizationEndpoint(endpoint -> endpoint
+                                .consentPage("/oauth2/consent")
+                                .authorizationCodeRequestAuthenticationValidator(CidScopeValidator.INSTANCE))
+                        .tokenRevocationEndpoint(revocation -> revocation
+                                .revocationRequestConverter(new RevocationHintConverter())
+                                .revocationRequestConverter(new PublicClientRevocationAuthenticationConverter())
+                                .authenticationProvider(
+                                        new PublicClientRevocationAuthenticationProvider(authorizationService)))
+                        .clientAuthentication(clientAuthentication -> clientAuthentication
+                                .authenticationConverter(new PublicClientIdAuthenticationConverter())
+                                .authenticationProvider(
+                                        new PublicClientIdAuthenticationProvider(registeredClientRepository))))
+                .authorizeHttpRequests(authorization -> authorization
+                        // RFC 7009：public client 只凭 token 吊销，请求不带客户端认证。
+                        .requestMatchers(PathPatternRequestMatcher.withDefaults()
+                                .matcher(HttpMethod.POST, "/oauth2/revoke"))
+                        .permitAll()
+                        .anyRequest().authenticated())
+                .cors(cors -> cors.configurationSource(corsConfigurationSource))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(
+                        PathPatternRequestMatcher.withDefaults().matcher("/oauth2/**")))
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+                .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
+                        new LoginUrlAuthenticationEntryPoint("/login"),
+                        new MediaTypeRequestMatcher(MediaType.TEXT_HTML)));
+        return http.build();
+    }
+
+    private static RegisteredClient toRegisteredClient(OAuthProperties.Client client, OAuthProperties properties) {
+        if (client.getClientId() == null || client.getClientId().isBlank()) {
+            throw new IllegalStateException("slotsync.oauth.clients[].client-id must not be blank");
+        }
+        if (client.getRedirectUris() == null || client.getRedirectUris().isEmpty()) {
+            throw new IllegalStateException(
+                    "slotsync.oauth.clients " + client.getClientId() + " must declare redirect-uris");
+        }
+        RegisteredClient.Builder builder = RegisteredClient.withId(client.getClientId())
+                .clientId(client.getClientId())
+                .clientName(client.getClientName() == null || client.getClientName().isBlank()
+                        ? client.getClientId() : client.getClientName())
+                .clientAuthenticationMethod(ClientAuthenticationMethod.NONE)
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
+                .clientSettings(ClientSettings.builder()
+                        .requireProofKey(client.isRequireProofKey())
+                        .requireAuthorizationConsent(client.isRequireConsent())
+                        .build())
+                .tokenSettings(TokenSettings.builder()
+                        .accessTokenFormat(OAuth2TokenFormat.REFERENCE)
+                        .accessTokenTimeToLive(properties.getAccessTokenTtl())
+                        .refreshTokenTimeToLive(properties.getRefreshTokenTtl())
+                        .authorizationCodeTimeToLive(properties.getAuthorizationCodeTtl())
+                        // p1：刷新不轮换，refresh token 原值复用到过期/吊销。
+                        .reuseRefreshTokens(true)
+                        .build());
+        client.getRedirectUris().forEach(builder::redirectUri);
+        return builder.build();
+    }
+}
