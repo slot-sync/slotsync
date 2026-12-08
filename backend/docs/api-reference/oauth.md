@@ -23,6 +23,17 @@
 | `POST` | `/oauth2/token` | 换 token / 刷新（框架端点） | public client，body 带 `client_id`（无 client secret）；`authorization_code`：`code, code_verifier, client_id, redirect_uri` → `{access_token, token_type=Bearer, expires_in, refresh_token, scope}`；`refresh_token`：同形响应；code 一次性，时效默认 5min |
 | `POST` | `/oauth2/revoke` | 吊销 token（RFC 7009） | form 参数：`token`（必填）、`token_type_hint`（可选）→ `200`，幂等；**无需 client 认证**（token 本身即凭据），`200` 空 body |
 | `POST` | `/oauth2/introspect` | opaque token 反查（资源服务器内部使用） | `token` → `{active, scope, sub, ...}`；access token 以哈希落库，按哈希反查；无效/已吊销 → `active=false` |
+| `GET` | `/.well-known/openid-configuration` | OIDC Provider 元数据（框架端点） | 无需登录；绝对 URL 由 issuer 推导。只声明实际能力：`grant_types_supported=[authorization_code, refresh_token]`、`token_endpoint_auth_methods_supported=[none]`、`scopes_supported=[openid]`、`code_challenge_methods_supported=[S256]` |
+| `GET` | `/oauth2/jwks` | id_token 验签公钥（框架端点） | JWK Set（RS256）。签名密钥进程内生成，**重启后 `kid`/公钥变化**，客户端应按 `kid` 重新拉取 |
+| `GET` | `/userinfo` | OIDC UserInfo（框架端点） | `Authorization: Bearer <access_token>`；要求 token 的 granted scopes 含 `openid` 且授权记录里存在 id_token，否则 `401 invalid_token` |
+| `GET` | `/connect/logout` | OIDC RP-Initiated Logout（框架端点） | 可选 `id_token_hint`、`post_logout_redirect_uri`（需在 client 注册，当前未配置）、`state`；结束会话后 302 |
+
+OIDC 与现有 OAuth 流的关系：
+
+- `scope=openid` 与 cid scope 可同时申请（如 `openid client:foo:read`）。`openid` 是标准 OIDC scope，不参与 cid 权限判定；`CidScopeValidator` 同时接受两种形态。
+- `scope=openid` 且只有它时按 OIDC 规则**不弹确认页**，登录后直接回跳发 code；与 cid scope 同时申请时仍走 `/oauth2/consent`，确认页只列 cid 权限点，SAS 在用户允许后自动把 `openid` 并入授权。
+- 授权码换 token 时若授权 scope 含 `openid`，响应额外带 `id_token`（RS256 JWT，含 `iss/sub/aud/exp/iat/nonce/sid/auth_time/azp`）；access token 仍是 opaque，refresh 流不变。
+- discovery 只声明 `openid`，因为 cid 权限点是按请求动态申请的，无法枚举；授权端点对未知 cid 的接受规则见 §3。
 
 ## 3. scope 体系：按 cid 授权
 
