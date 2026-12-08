@@ -1,0 +1,105 @@
+package top.bcw2.slotsync.storage;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/// MySQL 实现（方言 SQL 收口于此）。
+///
+/// 版本号 = `slot_version.id`（数据库自增 id）。写路径：先 `INSERT ... ON DUPLICATE KEY` 确保 slot 行
+/// 存在并加锁（串行化同 slot 并发写），再插入版本行取回自增 id，最后把 slot 指向该 id。
+/// 自增 id 按服务端接收顺序分配，即 LWW 的「服务端接收顺序」仲裁。
+public class JdbcSlotStorage implements SlotStorage {
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+
+    public JdbcSlotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate) {
+        this.jdbc = dpJdbcTemplate;
+        this.tx = dpTransactionTemplate;
+    }
+
+    @Override
+    public long put(String userId, String cid, String sid, byte[] content) {
+        Instant now = Instant.now();
+        Timestamp ts = Timestamp.from(now);
+        int size = content.length;
+        return tx.execute(status -> {
+            // 1) 确保 slot 行存在并持有行锁（首次插入 version=0 占位；已存在则 no-op 更新加锁）
+            jdbc.update(
+                    "INSERT INTO slot (user_id, cid, sid, version, size, created_at, updated_at) "
+                            + "VALUES (?, ?, ?, 0, 0, ?, ?) "
+                            + "ON DUPLICATE KEY UPDATE user_id = user_id",
+                    userId, cid, sid, ts, ts);
+            // 2) 插入版本行，取回数据库自增 id 作为新版本号/ETag
+            KeyHolder keyHolder = new GeneratedKeyHolder();
+            jdbc.update(con -> {
+                PreparedStatement ps = con.prepareStatement(
+                        "INSERT INTO slot_version (user_id, cid, sid, content, size, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        Statement.RETURN_GENERATED_KEYS);
+                ps.setString(1, userId);
+                ps.setString(2, cid);
+                ps.setString(3, sid);
+                ps.setBytes(4, content);
+                ps.setLong(5, size);
+                ps.setTimestamp(6, ts);
+                return ps;
+            }, keyHolder);
+            long version = keyHolder.getKey().longValue();
+            // 3) 把 slot 指向新版本
+            jdbc.update(
+                    "UPDATE slot SET version = ?, size = ?, updated_at = ? WHERE user_id = ? AND cid = ? AND sid = ?",
+                    version, size, ts, userId, cid, sid);
+            // 4) 写活动按 (user,cid,sid,日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
+            jdbc.update(
+                    "INSERT INTO slot_heat (user_id, cid, sid, day, hits) VALUES (?, ?, ?, ?, 1) "
+                            + "ON DUPLICATE KEY UPDATE hits = hits + 1",
+                    userId, cid, sid, LocalDate.now());
+            return version;
+        });
+    }
+
+    @Override
+    public SlotValue get(String userId, String cid, String sid) {
+        List<SlotValue> rows = jdbc.query(
+                "SELECT v.id, v.content FROM slot s JOIN slot_version v ON v.id = s.version "
+                        + "WHERE s.user_id = ? AND s.cid = ? AND s.sid = ?",
+                (rs, rowNum) -> new SlotValue(rs.getLong("id"), rs.getBytes("content")),
+                userId, cid, sid);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    @Override
+    public boolean delete(String userId, String cid, String sid) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            int removed = jdbc.update("DELETE FROM slot WHERE user_id = ? AND cid = ? AND sid = ?", userId, cid, sid);
+            jdbc.update("DELETE FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ?", userId, cid, sid);
+            jdbc.update("DELETE FROM slot_heat WHERE user_id = ? AND cid = ? AND sid = ?", userId, cid, sid);
+            return removed > 0;
+        }));
+    }
+
+    @Override
+    public SlotPage list(String userId, String cid, int offset, int limit) {
+        List<SlotMeta> items = jdbc.query(
+                "SELECT sid, version, size, updated_at FROM slot WHERE user_id = ? AND cid = ? "
+                        + "ORDER BY sid LIMIT ? OFFSET ?",
+                (rs, rowNum) -> SlotMeta.of(
+                        rs.getString("sid"),
+                        rs.getLong("version"),
+                        rs.getLong("size"),
+                        rs.getTimestamp("updated_at").toInstant()),
+                userId, cid, limit, offset);
+        Long total = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM slot WHERE user_id = ? AND cid = ?", Long.class, userId, cid);
+        return new SlotPage(items, total == null ? 0 : total);
+    }
+}

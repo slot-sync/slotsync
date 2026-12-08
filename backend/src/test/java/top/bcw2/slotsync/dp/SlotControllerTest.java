@@ -1,0 +1,130 @@
+package top.bcw2.slotsync.dp;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import top.bcw2.slotsync.storage.SlotMeta;
+import top.bcw2.slotsync.storage.SlotPage;
+import top.bcw2.slotsync.storage.SlotStorage;
+import top.bcw2.slotsync.storage.SlotValue;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SlotControllerTest {
+
+    private SlotController controller;
+    private FakeStorage storage;
+
+    @BeforeEach
+    void setUp() {
+        storage = new FakeStorage();
+        controller = new SlotController(storage, new MockCidChecker());
+        SecurityContextHolder.getContext()
+                .setAuthentication(new UsernamePasswordAuthenticationToken("u", "", List.of()));
+    }
+
+    @Test
+    void getMissingSlotReturns404() {
+        ResponseEntity<?> response = controller.get("c1", "missing");
+        assertEquals(404, response.getStatusCode().value());
+    }
+
+    @Test
+    void oversizedPutReturns413() {
+        byte[] big = new byte[1_048_577];
+        ResponseEntity<?> response = controller.put("c1", "s1", big);
+        assertEquals(413, response.getStatusCode().value());
+    }
+
+    @Test
+    void invalidRangeReturns400() {
+        ResponseEntity<?> response = controller.list("c1", 5, 2);
+        assertEquals(400, response.getStatusCode().value());
+    }
+
+    @Test
+    void listWithoutRangeReturnsTotalOnly() {
+        controller.put("c1", "a", "x".getBytes(StandardCharsets.UTF_8));
+        controller.put("c1", "b", "yy".getBytes(StandardCharsets.UTF_8));
+        ResponseEntity<?> response = controller.list("c1", null, null);
+        assertEquals(200, response.getStatusCode().value());
+        SlotListResponse body = assertInstanceOf(SlotListResponse.class, response.getBody());
+        assertTrue(body.items().isEmpty());
+        assertEquals(2L, body.total());
+    }
+
+    @Test
+    void listWithRangeReturnsSortedPage() {
+        controller.put("c1", "b", "x".getBytes(StandardCharsets.UTF_8));
+        controller.put("c1", "a", "x".getBytes(StandardCharsets.UTF_8));
+        controller.put("c1", "c", "x".getBytes(StandardCharsets.UTF_8));
+        ResponseEntity<?> response = controller.list("c1", 0, 2);
+        SlotListResponse body = assertInstanceOf(SlotListResponse.class, response.getBody());
+        List<String> sids = body.items().stream().map(SlotMeta::sid).collect(Collectors.toList());
+        assertEquals(List.of("a", "b"), sids);
+        assertEquals(3L, body.total());
+    }
+
+    /// 纯内存假实现（测试不依赖 MySQL）。
+    static final class FakeStorage implements SlotStorage {
+
+        private final Map<String, SlotValue> map = new HashMap<>();
+        private long nextId = 0;
+
+        private static String key(String user, String cid, String sid) {
+            return user + "\u0000" + cid + "\u0000" + sid;
+        }
+
+        @Override
+        public long put(String user, String cid, String sid, byte[] content) {
+            long id = ++nextId;
+            map.put(key(user, cid, sid), new SlotValue(id, content));
+            return id;
+        }
+
+        @Override
+        public SlotValue get(String user, String cid, String sid) {
+            return map.get(key(user, cid, sid));
+        }
+
+        @Override
+        public boolean delete(String user, String cid, String sid) {
+            return map.remove(key(user, cid, sid)) != null;
+        }
+
+        @Override
+        public SlotPage list(String user, String cid, int offset, int limit) {
+            String prefix = user + "\u0000" + cid + "\u0000";
+            List<SlotMeta> all = new ArrayList<>();
+            for (Map.Entry<String, SlotValue> e : map.entrySet()) {
+                if (!e.getKey().startsWith(prefix)) {
+                    continue;
+                }
+                String sid = e.getKey().substring(prefix.length());
+                all.add(SlotMeta.of(sid, e.getValue().version(),
+                        e.getValue().content() == null ? 0 : e.getValue().content().length,
+                        java.time.Instant.EPOCH));
+            }
+            all.sort(Comparator.comparing(SlotMeta::sid));
+            long total = all.size();
+            List<SlotMeta> page = all.stream()
+                    .skip(Math.max(0, offset))
+                    .limit(Math.max(0, limit))
+                    .collect(Collectors.toList());
+            return new SlotPage(page, total);
+        }
+    }
+}

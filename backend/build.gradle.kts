@@ -14,7 +14,7 @@ java {
 }
 
 repositories {
-    // GitHub Actions ä¸Šç›´è¿žå®˜æ–¹æº
+    // GitHub Actions 上直连官方源
     if (providers.environmentVariable("GITHUB_ACTIONS").orNull == null) {
         maven("https://maven.aliyun.com/repository/public")
     }
@@ -24,6 +24,7 @@ repositories {
 dependencies {
     implementation(libs.spring.boot.starter.webmvc)
     implementation(libs.spring.boot.starter.actuator)
+    implementation(libs.spring.boot.starter.data.redis)
     implementation(libs.spring.boot.starter.security.oauth2.authorization.server)
     implementation(libs.spring.boot.starter.flyway)
     implementation(libs.flyway.mysql)
