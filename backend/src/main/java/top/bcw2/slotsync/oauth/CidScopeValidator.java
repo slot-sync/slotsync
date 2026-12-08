@@ -4,6 +4,7 @@ import java.util.Set;
 
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
+import org.springframework.security.oauth2.core.oidc.OidcScopes;
 // import org.springframework.security.oauth2.core.endpoint.OAuth2ParameterNames;
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationContext;
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationException;
@@ -32,7 +33,8 @@ public final class CidScopeValidator implements java.util.function.Consumer<OAut
             throw invalidScope("OAuth 2.0 Parameter: scope", authentication);
         }
         for (String scope : scopes) {
-            if (!CidScopes.isValid(scope)) {
+            // openid 是 OIDC 的标准 scope，与按 cid 动态申请的权限点并存。
+            if (!CidScopes.isValid(scope) && !OidcScopes.OPENID.equals(scope)) {
                 throw invalidScope("Unsupported scope: " + scope, authentication);
             }
         }
