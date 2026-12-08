@@ -1,0 +1,121 @@
+package top.bcw2.slotsync.dp;
+
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import top.bcw2.slotsync.common.ApiError;
+import top.bcw2.slotsync.storage.SlotPage;
+import top.bcw2.slotsync.storage.SlotStorage;
+import top.bcw2.slotsync.storage.SlotValue;
+
+/// 数据面 slot 读写（protocol-v1.md §1）。
+///
+/// 寻址 = (user, cid, sid)；user 由认证链给出（W1-A 阶段为 stub 固定用户，J2 换真 token）。
+/// value 为 opaque bytes。版本号 = `slot_version.id`（数据库自增 id），即 ETag。
+/// cid 存在性经 [CidChecker]（W1-A 为 mock，全部放行）。
+@RestController
+@RequestMapping("/dp/v1/clients/{cid}/slots")
+public class SlotController {
+
+    /// 单 slot 内容上限（2b 配置注入前的 literal）。
+    private static final int MAX_SLOT_BYTES = 1_048_576;
+
+    private final SlotStorage storage;
+    private final CidChecker cidChecker;
+
+    public SlotController(SlotStorage storage, CidChecker cidChecker) {
+        this.storage = storage;
+        this.cidChecker = cidChecker;
+    }
+
+    private static String currentUser() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth == null ? "anonymous" : auth.getName();
+    }
+
+    private static ResponseEntity<ApiError> cidNotFound() {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(new ApiError("cid_not_found", "client namespace does not exist"));
+    }
+
+    /// 盲写，返回新版本号。
+    @PutMapping("/{sid}")
+    public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
+            @RequestBody(required = false) byte[] body) {
+        String user = currentUser();
+        if (!cidChecker.exists(user, cid)) {
+            return cidNotFound();
+        }
+        byte[] content = body == null ? new byte[0] : body;
+        if (content.length > MAX_SLOT_BYTES) {
+            return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                    .body(new ApiError("payload_too_large", "slot content exceeds " + MAX_SLOT_BYTES + " bytes"));
+        }
+        long version = storage.put(user, cid, sid, content);
+        return ResponseEntity.ok(java.util.Map.of("version", version));
+    }
+
+    /// 读当前值；`ETag` = 版本号。
+    @GetMapping("/{sid}")
+    public ResponseEntity<?> get(@PathVariable String cid, @PathVariable String sid) {
+        String user = currentUser();
+        if (!cidChecker.exists(user, cid)) {
+            return cidNotFound();
+        }
+        SlotValue value = storage.get(user, cid, sid);
+        if (value == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(new ApiError("slot_not_found", "slot does not exist"));
+        }
+        return ResponseEntity.ok()
+                .header("ETag", String.valueOf(value.version()))
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .body(value.content() == null ? new byte[0] : value.content());
+    }
+
+    /// 删除该 slot 全部数据（幂等：无论是否存在均 204）。
+    @DeleteMapping("/{sid}")
+    public ResponseEntity<?> delete(@PathVariable String cid, @PathVariable String sid) {
+        String user = currentUser();
+        if (!cidChecker.exists(user, cid)) {
+            return cidNotFound();
+        }
+        storage.delete(user, cid, sid);
+        return ResponseEntity.noContent().build();
+    }
+
+    /// 列表：`?start=&end=` 左闭右开；缺省两者时 `slots` 为空、只回 total。
+    @GetMapping
+    public ResponseEntity<?> list(@PathVariable String cid,
+            @RequestParam(value = "start", required = false) Integer start,
+            @RequestParam(value = "end", required = false) Integer end) {
+        String user = currentUser();
+        if (!cidChecker.exists(user, cid)) {
+            return cidNotFound();
+        }
+        if (start == null && end == null) {
+            SlotPage page = storage.list(user, cid, 0, 0);
+            return ResponseEntity.ok(new SlotListResponse(List.of(), page.total()));
+        }
+        int from = start == null ? 0 : start;
+        int to = end == null ? Integer.MAX_VALUE : end;
+        if (from < 0 || to < from) {
+            return ResponseEntity.badRequest().body(new ApiError("invalid_request", "invalid start:end range"));
+        }
+        SlotPage page = storage.list(user, cid, from, to - from);
+        return ResponseEntity.ok(new SlotListResponse(page.items(), page.total()));
+    }
+}
