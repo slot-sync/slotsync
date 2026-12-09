@@ -32,6 +32,9 @@ public interface SlotStorage {
     /// 该 cid 下全部存续 slot 的 sid（保留引擎遍历用）。
     List<String> listSlotIds(String userId, String cid);
 
+    /// 该用户仍有 slot 数据的 cid（账号级删除后清理残留用；数据已空的 cid 不在其中）。
+    List<String> listCids(String userId);
+
     /// 该用户该 cid 下**保留内容**的字节合计（所有未回收版本；内容被回收后只留元数据，不占字节）。
     ///
     /// 配额口径：只算「每个 slot 的最新版本」会漏掉历史版本占用的字节——那等于给

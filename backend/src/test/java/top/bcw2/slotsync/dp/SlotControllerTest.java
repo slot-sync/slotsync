@@ -164,6 +164,11 @@ class SlotControllerTest {
         }
 
         @Override
+        public List<String> listCids(String user) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public long totalBytes(String user, String cid) {
             throw new UnsupportedOperationException();
         }

@@ -111,6 +111,11 @@ class RetentionEngineTest {
         }
 
         @Override
+        public List<String> listCids(String user) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void markCheckpoints(List<Long> versionIds) {
             checkpointed.addAll(versionIds);
         }

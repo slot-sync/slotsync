@@ -50,6 +50,14 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - **策略按 cid 配置**：完整 policy 的传入要求见策略 spec（协议级，不依赖 SDK）；服务端 GC 扫描时读对应 cid 策略执行。
 - **承诺绑定控制面（以 slot 存续为前提）**：历史列表完整；内容可读性随稀疏化递减（已回收版本读值 410）；不进 slot 读写协议。
 
+### 3.1 删除回收（墓碑 GC，与 §3 的保留 GC 不是一回事）
+
+- §3 讲的是**保留策略 GC**：对存续 slot 做稀疏化（只回收内容字节），p1 不做调度。
+- 删除回收 GC 消费控制面写的**删除墓碑**（`deletion_tombstone`，粒度 `(user, cid)`）：控制面删 cid / 注销账号时同事务写墓碑，GC 按周期把数据面残留删干净。顺序是**先清数据 → 复核残留 → 干净才删墓碑**——反过来（先删墓碑再清）会让清理窗口里的写入漏网，也没有线索留到下一轮。
+- 周期是服务端 yaml 参数（`slotsync.gc.tombstone-interval-ms`，默认 10 分钟）：控制面承诺的「最长一个 GC 周期内回收」指的就是它。
+- 账号级墓碑记为 `cid=''`（MySQL 唯一索引对 NULL 不去重），清理时覆盖该用户**所有** cid 的残留——注销账号不是只删一个 cid。
+- 墓碑只管**已经落库的数据**；写进来的那一侧由数据面写入前查控制面 `client_namespace` 拦掉（命名空间已删 → 404），两边合起来才做到「迟到写入不产生 orphan」。
+
 ## 4. 认证 / 限流 / 配额
 
 - **认证与授权**：网关兼 OAuth server（Spring Authorization Server）。邮箱密码注册/登录，授权码+PKCE 发 token（详见 `api-reference/oauth.md`）。数据面每请求校验 bearer token + 目标 cid 的 scope（`client:{cid}:read/write`），不足 → 403。token 可单独吊销。

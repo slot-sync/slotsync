@@ -153,6 +153,12 @@ public class JdbcSlotStorage implements SlotStorage {
                 "SELECT sid FROM slot WHERE user_id = ? AND cid = ?", String.class, userId, cid);
     }
 
+    @Override
+    public List<String> listCids(String userId) {
+        return jdbc.queryForList(
+                "SELECT DISTINCT cid FROM slot WHERE user_id = ? ORDER BY cid ASC", String.class, userId);
+    }
+
     /// 保留字节 = `slot_version` 里**未回收**版本的 size 之和。
     ///
     /// 为什么不是 `slot.size`（当前值大小）：`slot.size` 只记最新版本，历史版本的内容

@@ -38,6 +38,10 @@ slotsync:
   quota:
     max-object-bytes: 65536 # 单 slot 上限（64 KiB），超限 413
     max-user-bytes: 67108864 # 用户总配额（64 MiB），超限 507
+  gc:
+    # 删除墓碑的 GC 周期：控制面删除 cid/账号后，数据面残留最长一个周期内被回收。
+    tombstone-interval-ms: 600000
+    tombstone-initial-delay-ms: 60000 # 启动后先等一会儿再跑，避开启动高峰
   cors:
     allowed-origins:
       - http://127.0.0.1:5173
