@@ -6,16 +6,17 @@ import java.util.List;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 
 class ConsentPageRendererTest {
 
-    private final ConsentPageRenderer renderer = new ConsentPageRenderer("/oauth2/authorize");
+    private final ConsentPageRenderer renderer = new ConsentPageRenderer("/oauth2/consent");
 
     @Test
     void rendersCheckboxPerCidAndScope() {
         String html = renderer.render("webui", "SlotSync WebUI",
                 List.of("client:alice:read", "client:alice:write", "client:bob:read"),
-                Set.of(), "alice@example.com", "state-1");
+                Set.of(), "alice@example.com", "state-1", null);
 
         assertThat(html)
                 .contains("value=\"client:alice:read\"")
@@ -25,15 +26,27 @@ class ConsentPageRendererTest {
                 .contains("<h2>bob</h2>")
                 .contains("name=\"client_id\" value=\"webui\"")
                 .contains("name=\"state\" value=\"state-1\"")
-                .contains("action=\"/oauth2/authorize\"")
+                .contains("action=\"/oauth2/consent\"")
                 .contains("name=\"cancel\"");
+    }
+
+    @Test
+    void prefillsPolicyJsonEscaped() {
+        String policy = "{\"v\":1,\"retention\":{\"window\":\"7d\"}}";
+        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
+                Set.of(), "alice@example.com", "state-1", policy);
+
+        assertThat(html)
+                .contains("name=\"policy\"")
+                .contains("&quot;v&quot;:1")
+                .doesNotContain(policy);
     }
 
     @Test
     void previouslyGrantedWriteIsCheckedAndDisabled() {
         String html = renderer.render("webui", "SlotSync WebUI",
                 List.of("client:alice:read", "client:alice:write"), Set.of("client:alice:write"),
-                "alice@example.com", "state-2");
+                "alice@example.com", "state-2", null);
 
         assertThat(html).contains("name=\"scope\" value=\"client:alice:write\" checked disabled");
         assertThat(html).contains("name=\"scope\" value=\"client:alice:read\" checked>");
@@ -42,7 +55,7 @@ class ConsentPageRendererTest {
     @Test
     void doesNotSubmitScopesThatWereNotRequested() {
         String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:write"),
-                Set.of(), "alice@example.com", "state-4");
+                Set.of(), "alice@example.com", "state-4", null);
 
         // write 蕴含 read：read 只做展示，不带 name，不参与提交（SAS 会拒绝未请求的 scope）。
         assertThat(html).contains("name=\"scope\" value=\"client:alice:write\" checked>");
@@ -53,7 +66,7 @@ class ConsentPageRendererTest {
     @Test
     void onlyRequestedWriteChecksWriteCheckbox() {
         String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
-                Set.of(), "alice@example.com", "state-3");
+                Set.of(), "alice@example.com", "state-3", null);
 
         assertThat(html).contains("value=\"client:alice:read\" checked");
         assertThat(html).doesNotContain("value=\"client:alice:write\" checked");

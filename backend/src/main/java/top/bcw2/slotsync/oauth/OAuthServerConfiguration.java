@@ -172,8 +172,7 @@ public class OAuthServerConfiguration {
             CorsConfigurationSource corsConfigurationSource) throws Exception {
         OAuth2AuthorizationServerConfigurer configurer = new OAuth2AuthorizationServerConfigurer();
         RequestMatcher endpoints = configurer.getEndpointsMatcher();
-        RequestMatcher consentPage =
-                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/oauth2/consent");
+        RequestMatcher consentPage = PathPatternRequestMatcher.withDefaults().matcher("/oauth2/consent");
         http.securityMatcher(new OrRequestMatcher(endpoints, consentPage))
                 .with(configurer, server -> server
                         .registeredClientRepository(registeredClientRepository)

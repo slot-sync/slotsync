@@ -8,12 +8,13 @@ import org.springframework.web.util.HtmlUtils;
 
 /// 授权确认页渲染（服务端直出 HTML，不引模板引擎）。
 ///
-/// 表单提交到授权端点 `/oauth2/authorize`（与 SAS `DefaultConsentPage` 同款协议）：
-/// 隐藏 `client_id`、`state`，勾选的权限点以 `scope` 参数重复提交；
-/// 「拒绝」提交不带 scope（附 `cancel=1`），SAS 按 `access_denied` 回跳。
+/// 表单提交到本项目自己的 `POST /oauth2/consent`：由 {@link ConsentPageController}
+/// 校验用户勾选的 cid、按需用页面上的策略 JSON 原子创建新 cid，再代浏览器
+/// POST 到 SAS `/oauth2/authorize` 完成确认。策略 JSON 是 authorize 扩展参数
+/// `policy`（base64url）解码后的原文，WebUI/SDK 预填；用户可修改。
 ///
 /// 按 cid 分组勾选：`client:{cid}:read` / `client:{cid}:write` 各一个复选框，
-/// 本页让 `write` 勾选时同步只读勾选 read（提交集合仍由 SAS 与业务语义解释，
+/// `write` 勾选时同步只读勾选 read（提交集合仍由 SAS 与业务语义解释，
 /// `write` 蕴含 `read` 由 {@link CidScopes#grants} 判定，不要求两个值同时出现在 token 里）。
 public final class ConsentPageRenderer {
 
@@ -24,8 +25,9 @@ public final class ConsentPageRenderer {
     }
 
     public String render(String clientId, String clientName, Collection<String> requestedScopes,
-            Set<String> previouslyGranted, String username, String state) {
+            Set<String> previouslyGranted, String username, String state, String policyJson) {
         Map<String, Set<String>> grouped = CidScopes.groupByCid(requestedScopes);
+        String policy = policyJson == null ? "" : policyJson;
         StringBuilder html = new StringBuilder(4096);
         html.append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n")
                 .append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
@@ -37,6 +39,10 @@ public final class ConsentPageRenderer {
                 .append(".cid{border:1px solid #e3e6ea;border-radius:8px;padding:12px 16px;margin-bottom:12px}")
                 .append(".cid h2{font-size:14px;margin:0 0 8px;font-family:ui-monospace,monospace}")
                 .append("label{display:flex;gap:8px;align-items:center;margin:6px 0;font-size:14px}")
+                .append("label.policy{display:block;margin-top:24px}")
+                .append("label.policy span{display:block;margin-bottom:8px;color:#57606a}")
+                .append("textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:13px;")
+                .append("border:1px solid #d0d7de;border-radius:8px;padding:10px;resize:vertical}")
                 .append(".actions{display:flex;gap:12px;margin-top:24px}")
                 .append("button{font-size:14px;padding:10px 20px;border-radius:8px;border:1px solid transparent;cursor:pointer}")
                 .append("button.primary{background:#1f6feb;color:#fff}button.secondary{background:#fff;border-color:#d0d7de;color:#1f2328}")
@@ -70,7 +76,12 @@ public final class ConsentPageRenderer {
             }
             html.append("</section>\n");
         }
-        html.append("<div class=\"actions\">\n")
+        html.append("<label class=\"policy\" for=\"policy\"><span>数据策略 JSON（仅新建 cid 时使用；已有 cid 忽略。可在提交前修改）</span>")
+                .append("<textarea id=\"policy\" name=\"policy\" rows=\"12\" spellcheck=\"false\"")
+                .append(" placeholder=\"{}  // 完整策略 JSON，例如 {&quot;v&quot;:1,...}\">")
+                .append(HtmlUtils.htmlEscape(policy))
+                .append("</textarea></label>\n")
+                .append("<div class=\"actions\">\n")
                 .append("<button class=\"primary\" type=\"submit\">允许所选权限</button>\n")
                 .append("<button class=\"secondary\" type=\"submit\" name=\"cancel\" value=\"1\">拒绝</button>\n")
                 .append("</div>\n</form>\n</main>\n</body>\n</html>\n");
