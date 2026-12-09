@@ -56,4 +56,9 @@ public class ClientRepository {
     public boolean delete(String userId, String cid) {
         return this.jdbc.update("DELETE FROM client_namespace WHERE user_id = ? AND cid = ?", userId, cid) > 0;
     }
+
+    /// 删掉该用户的全部 cid 命名空间与策略（注销账号的级联动作）。
+    public int deleteAll(String userId) {
+        return this.jdbc.update("DELETE FROM client_namespace WHERE user_id = ?", userId);
+    }
 }

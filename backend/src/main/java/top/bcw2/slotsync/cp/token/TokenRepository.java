@@ -15,6 +15,9 @@ import org.springframework.stereotype.Repository;
 /// SAS 把 authorization code / access token / refresh token 存在同一行
 /// `oauth2_authorization`：吊销一行即同时作废这三种凭据。
 /// 不读 token 明文列（access token 已哈希，refresh 明文只供框架回查）。
+///
+/// 本类同时负责 SAS 的授权确认表 `oauth2_authorization_consent` 与本项目的
+/// `token_usage`（token 最后使用时间）的级联清理。
 @Repository
 public class TokenRepository {
 
@@ -57,14 +60,27 @@ public class TokenRepository {
     }
 
     /// 吊销单条授权；不存在或不属于该用户 → false。
+    ///
+    /// 连带删掉该授权的 `token_usage` 行：没有授权就没有「最后一次使用」。
     public boolean delete(String userId, String id) {
+        this.jdbc.update("DELETE FROM token_usage WHERE authorization_id = ?", id);
         return this.jdbc.update("DELETE FROM oauth2_authorization WHERE principal_name = ? AND id = ?",
                 userId, id) > 0;
     }
 
     /// 吊销该用户全部授权（改密/注销账号/删 cid 的级联动作）。
     public int deleteAll(String userId) {
+        this.jdbc.update("DELETE FROM token_usage WHERE authorization_id IN "
+                + "(SELECT id FROM oauth2_authorization WHERE principal_name = ?)", userId);
         return this.jdbc.update("DELETE FROM oauth2_authorization WHERE principal_name = ?", userId);
+    }
+
+    /// 删掉该用户的全部授权确认记录（注销账号的级联动作）。
+    ///
+    /// 确认记录按 (registered_client_id, principal_name) 存；账号注销后这些行既没人能读，
+    /// 也没有任何东西会来清理它们。
+    public int deleteConsents(String userId) {
+        return this.jdbc.update("DELETE FROM oauth2_authorization_consent WHERE principal_name = ?", userId);
     }
 
     private static List<String> splitScopes(String scopes) {
