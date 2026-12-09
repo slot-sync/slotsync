@@ -62,6 +62,16 @@ class SlotControllerTest {
     }
 
     @Test
+    void malformedCidIsTreatedAsMissing() {
+        // mock 的 CidChecker 全部放行，但形态非法的 cid 一律按不存在处理，
+        // 否则会在非法 cid 命名的命名空间里留下数据。
+        assertEquals(404, controller.get("client:c1:read", "s1").getStatusCode().value());
+        assertEquals(404, controller.put("a b", "s1", new byte[0]).getStatusCode().value());
+        assertEquals(404, controller.delete("bad!cid", "s1").getStatusCode().value());
+        assertEquals(404, controller.list("bad!cid", null, null).getStatusCode().value());
+    }
+
+    @Test
     void listWithoutRangeReturnsTotalOnly() {
         controller.put("c1", "a", "x".getBytes(StandardCharsets.UTF_8));
         controller.put("c1", "b", "yy".getBytes(StandardCharsets.UTF_8));

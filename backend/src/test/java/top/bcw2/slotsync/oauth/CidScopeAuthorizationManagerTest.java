@@ -56,4 +56,19 @@ class CidScopeAuthorizationManagerTest {
         assertThat(decide(this.manager, "GET", "/dp/v1/clients/alice", "client:alice:read").isGranted()).isTrue();
         assertThat(decide(this.manager, "PUT", "/dp/v1/clients/alice", "client:alice:read").isGranted()).isFalse();
     }
+
+    @Test
+    void malformedCidIsDeniedInsteadOfFallingThroughToANonCidRoute() {
+        // cid 形态非法时必须拒绝：放行等于跳过 scope 判定（fail-open）。
+        assertThat(decide(this.manager, "GET", "/dp/v1/clients/client:alice:read/slots/demo", "client:alice:read")
+                .isGranted()).isFalse();
+        assertThat(decide(this.manager, "PUT", "/dp/v1/clients/a b/slots/demo", "client:a b:write").isGranted())
+                .isFalse();
+        assertThat(decide(this.manager, "GET", "/dp/v1/clients/bad!cid", "client:bad!cid:read").isGranted()).isFalse();
+    }
+
+    @Test
+    void nonCidRouteIsAllowedWithAnyValidToken() {
+        assertThat(decide(this.manager, "GET", "/dp/v1/me", "client:alice:read").isGranted()).isTrue();
+    }
 }

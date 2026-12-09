@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import top.bcw2.slotsync.common.ApiError;
+import top.bcw2.slotsync.oauth.CidScopes;
 import top.bcw2.slotsync.oauth.QuotaProperties;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
@@ -52,12 +53,21 @@ public class SlotController {
                 .body(new ApiError("cid_not_found", "client namespace does not exist"));
     }
 
+    /// cid 既要形态合法，也要在本用户下存在。
+    ///
+    /// 形态非法（不在 `[A-Za-z0-9._-]{1,128}` 内）的 cid 一律按「不存在」处理：
+    /// 控制面创建的 cid 必然合法，非法 cid 不可能存在——这样非法 cid 不会在数据面
+    /// 留下命名空间（连同 mock 的 CidChecker 全部放行也不会）。
+    private boolean cidExists(String user, String cid) {
+        return CidScopes.isCid(cid) && this.cidChecker.exists(user, cid);
+    }
+
     /// 盲写，返回新版本号。
     @PutMapping("/{sid}")
     public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
             @RequestBody(required = false) byte[] body) {
         String user = currentUser();
-        if (!cidChecker.exists(user, cid)) {
+        if (!cidExists(user, cid)) {
             return cidNotFound();
         }
         byte[] content = body == null ? new byte[0] : body;
@@ -74,7 +84,7 @@ public class SlotController {
     @GetMapping("/{sid}")
     public ResponseEntity<?> get(@PathVariable String cid, @PathVariable String sid) {
         String user = currentUser();
-        if (!cidChecker.exists(user, cid)) {
+        if (!cidExists(user, cid)) {
             return cidNotFound();
         }
         SlotValue value = storage.get(user, cid, sid);
@@ -92,7 +102,7 @@ public class SlotController {
     @DeleteMapping("/{sid}")
     public ResponseEntity<?> delete(@PathVariable String cid, @PathVariable String sid) {
         String user = currentUser();
-        if (!cidChecker.exists(user, cid)) {
+        if (!cidExists(user, cid)) {
             return cidNotFound();
         }
         storage.delete(user, cid, sid);
@@ -105,7 +115,7 @@ public class SlotController {
             @RequestParam(value = "start", required = false) Integer start,
             @RequestParam(value = "end", required = false) Integer end) {
         String user = currentUser();
-        if (!cidChecker.exists(user, cid)) {
+        if (!cidExists(user, cid)) {
             return cidNotFound();
         }
         if (start == null && end == null) {
