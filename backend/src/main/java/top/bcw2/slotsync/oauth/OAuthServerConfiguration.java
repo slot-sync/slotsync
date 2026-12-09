@@ -203,13 +203,26 @@ public class OAuthServerConfiguration {
                         .permitAll()
                         .anyRequest().authenticated())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
-                .csrf(csrf -> csrf.ignoringRequestMatchers(
-                        PathPatternRequestMatcher.withDefaults().matcher("/oauth2/**")))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(csrfExemptEndpoints()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
                         new LoginUrlAuthenticationEntryPoint("/login"),
                         new MediaTypeRequestMatcher(MediaType.TEXT_HTML)));
         return http.build();
+    }
+
+    /// 免 CSRF 校验的端点：凭据放在请求体/请求头，浏览器不会自动附带，CSRF 对它们没有意义
+    /// （token/revoke/introspect 用 client 凭据，userinfo 用 Bearer，logout 用 id_token_hint）。
+    ///
+    /// 确认页 `POST /oauth2/consent` 与授权端点 `POST /oauth2/authorize` **不在此列**：
+    /// 它们由浏览器表单提交，必须带 CSRF 令牌，否则第三方页面可以诱导用户授权/创建 cid。
+    private static RequestMatcher csrfExemptEndpoints() {
+        return new OrRequestMatcher(
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/token"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/revoke"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/introspect"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/userinfo"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/connect/logout"));
     }
 
     private static RSAKey generateRsaKey() {

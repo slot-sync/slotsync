@@ -24,8 +24,9 @@ public final class ConsentPageRenderer {
         this.actionUrl = actionUrl;
     }
 
+    /// @param csrfToken 回填到表单的 CSRF 令牌（null 表示本次渲染没有令牌，提交会被拒）
     public String render(String clientId, String clientName, Collection<String> requestedScopes,
-            Set<String> previouslyGranted, String username, String state, String policyJson) {
+            Set<String> previouslyGranted, String username, String state, String policyJson, String csrfToken) {
         Map<String, Set<String>> grouped = CidScopes.groupByCid(requestedScopes);
         String policy = policyJson == null ? "" : policyJson;
         StringBuilder html = new StringBuilder(4096);
@@ -53,6 +54,7 @@ public final class ConsentPageRenderer {
                 .append(HtmlUtils.htmlEscape(username))
                 .append("</strong> 的以下客户端数据。数据权限按客户端（cid）授予，勾选后该 cid 下所有 slot 自动生效，后续新建的 slot 同样被覆盖。</p>\n")
                 .append("<form method=\"post\" action=\"").append(HtmlUtils.htmlEscape(this.actionUrl)).append("\">\n")
+                .append(csrfInput(csrfToken))
                 .append("<input type=\"hidden\" name=\"client_id\" value=\"").append(HtmlUtils.htmlEscape(clientId)).append("\">\n")
                 .append("<input type=\"hidden\" name=\"state\" value=\"").append(HtmlUtils.htmlEscape(state)).append("\">\n");
         for (Map.Entry<String, Set<String>> entry : grouped.entrySet()) {
@@ -86,6 +88,15 @@ public final class ConsentPageRenderer {
                 .append("<button class=\"secondary\" type=\"submit\" name=\"cancel\" value=\"1\">拒绝</button>\n")
                 .append("</div>\n</form>\n</main>\n</body>\n</html>\n");
         return html.toString();
+    }
+
+    /// CSRF 隐藏域：令牌为空时不渲染（提交会被 Spring Security 拒绝，fail closed）。
+    static String csrfInput(String csrfToken) {
+        if (csrfToken == null || csrfToken.isBlank()) {
+            return "";
+        }
+        return "<input type=\"hidden\" name=\"" + CsrfTokens.PARAMETER_NAME + "\" value=\""
+                + HtmlUtils.htmlEscape(csrfToken) + "\">\n";
     }
 
     /// {@code submitted=false} 的复选框不带 {@code name}，仅作「已授予/随 write 隐含」展示：

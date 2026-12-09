@@ -10,13 +10,15 @@ import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequ
 
 class ConsentPageRendererTest {
 
+    private static final String CSRF_TOKEN = "csrf-token-1";
+
     private final ConsentPageRenderer renderer = new ConsentPageRenderer("/oauth2/consent");
 
     @Test
     void rendersCheckboxPerCidAndScope() {
         String html = renderer.render("webui", "SlotSync WebUI",
                 List.of("client:alice:read", "client:alice:write", "client:bob:read"),
-                Set.of(), "alice@example.com", "state-1", null);
+                Set.of(), "alice@example.com", "state-1", null, CSRF_TOKEN);
 
         assertThat(html)
                 .contains("value=\"client:alice:read\"")
@@ -34,7 +36,7 @@ class ConsentPageRendererTest {
     void prefillsPolicyJsonEscaped() {
         String policy = "{\"v\":1,\"retention\":{\"window\":\"7d\"}}";
         String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
-                Set.of(), "alice@example.com", "state-1", policy);
+                Set.of(), "alice@example.com", "state-1", policy, CSRF_TOKEN);
 
         assertThat(html)
                 .contains("name=\"policy\"")
@@ -46,7 +48,7 @@ class ConsentPageRendererTest {
     void previouslyGrantedWriteIsCheckedAndDisabled() {
         String html = renderer.render("webui", "SlotSync WebUI",
                 List.of("client:alice:read", "client:alice:write"), Set.of("client:alice:write"),
-                "alice@example.com", "state-2", null);
+                "alice@example.com", "state-2", null, CSRF_TOKEN);
 
         assertThat(html).contains("name=\"scope\" value=\"client:alice:write\" checked disabled");
         assertThat(html).contains("name=\"scope\" value=\"client:alice:read\" checked>");
@@ -55,7 +57,7 @@ class ConsentPageRendererTest {
     @Test
     void doesNotSubmitScopesThatWereNotRequested() {
         String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:write"),
-                Set.of(), "alice@example.com", "state-4", null);
+                Set.of(), "alice@example.com", "state-4", null, CSRF_TOKEN);
 
         // write 蕴含 read：read 只做展示，不带 name，不参与提交（SAS 会拒绝未请求的 scope）。
         assertThat(html).contains("name=\"scope\" value=\"client:alice:write\" checked>");
@@ -66,7 +68,7 @@ class ConsentPageRendererTest {
     @Test
     void onlyRequestedWriteChecksWriteCheckbox() {
         String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
-                Set.of(), "alice@example.com", "state-3", null);
+                Set.of(), "alice@example.com", "state-3", null, CSRF_TOKEN);
 
         assertThat(html).contains("value=\"client:alice:read\" checked");
         assertThat(html).doesNotContain("value=\"client:alice:write\" checked");
@@ -78,5 +80,21 @@ class ConsentPageRendererTest {
         String html = ConsentPageRenderer.errorPage("<script>alert(1)</script>");
         assertThat(html).doesNotContain("<script>alert(1)</script>");
         assertThat(html).contains("&lt;script&gt;");
+    }
+
+    @Test
+    void rendersCsrfHiddenField() {
+        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
+                Set.of(), "alice@example.com", "state-1", null, CSRF_TOKEN);
+
+        assertThat(html).contains("<input type=\"hidden\" name=\"_csrf\" value=\"csrf-token-1\">");
+    }
+
+    @Test
+    void omitsCsrfFieldWhenTokenMissing() {
+        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
+                Set.of(), "alice@example.com", "state-1", null, null);
+
+        assertThat(html).doesNotContain("name=\"_csrf\"");
     }
 }

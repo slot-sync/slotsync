@@ -110,7 +110,7 @@ public class ConsentPageController {
         String clientName = StringUtils.hasText(registeredClient.getClientName())
                 ? registeredClient.getClientName() : registeredClient.getClientId();
         String page = this.renderer.render(registeredClient.getClientId(), clientName, requested, previouslyGranted,
-                authentication.getName(), state, decodePolicy(authorizationRequest));
+                authentication.getName(), state, decodePolicy(authorizationRequest), CsrfTokens.resolve(request));
         return html(HttpStatus.OK, page);
     }
 
@@ -167,7 +167,7 @@ public class ConsentPageController {
         if (failure != null) {
             return html(HttpStatus.BAD_REQUEST, ConsentPageRenderer.errorPage(failure));
         }
-        return html(HttpStatus.OK, authorizeSubmitPage(clientId, state, approved));
+        return html(HttpStatus.OK, authorizeSubmitPage(clientId, state, approved, CsrfTokens.resolve(request)));
     }
 
     /// 为勾选里尚不存在的 cid 用策略创建；返回错误信息，成功返回 null。
@@ -210,12 +210,14 @@ public class ConsentPageController {
                 .build();
     }
 
-    private String authorizeSubmitPage(String clientId, String state, Set<String> scopes) {
+    /// 自动提交到授权端点的表单：带上同一个 CSRF 令牌，浏览器 POST 回去时才能通过校验。
+    private String authorizeSubmitPage(String clientId, String state, Set<String> scopes, String csrfToken) {
         StringBuilder html = new StringBuilder(2048);
         html.append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n")
                 .append("<title>正在完成授权 · SlotSync</title>\n</head>\n<body>\n")
                 .append("<form id=\"consent-submit\" method=\"post\" action=\"")
                 .append(HtmlUtils.htmlEscape(this.authorizationEndpoint)).append("\">\n")
+                .append(ConsentPageRenderer.csrfInput(csrfToken))
                 .append("<input type=\"hidden\" name=\"client_id\" value=\"")
                 .append(HtmlUtils.htmlEscape(clientId)).append("\">\n")
                 .append("<input type=\"hidden\" name=\"state\" value=\"")
