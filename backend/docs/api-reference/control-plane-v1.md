@@ -82,9 +82,9 @@
 | --- | --- |
 | `GET /cp/v1/tokens` | `{"tokens": [{"id", "created_at", "last_used_at", "label", "scopes"}], "total"}`；`label` 为设备标识（可为 null），`scopes` 为 granted scope 字符串数组；`last_used_at` 为最近一次访问数据面的时间（从未使用为 null）；不含明文 token |
 | `GET /cp/v1/sessions` | `{"sessions": [{"id", "created_at", "last_used_at", "user_agent"}], "total"}` |
-| `GET /cp/v1/clients` | `{"clients": [{"cid", "slot_count", "total_bytes"}], "total"}` |
+| `GET /cp/v1/clients` | `{"clients": [{"cid", "slot_count", "total_bytes"}], "total"}`；`total_bytes` = 该 cid 下**保留内容**的字节合计（所有未回收版本，含历史版本），与 `used_bytes` 同口径 |
 | `GET /cp/v1/clients/{cid}/slots` | `{"slots": [SlotMeta], "total"}`；`SlotMeta = {"sid", "version", "size", "updated_at"}` |
 | `GET /cp/v1/clients/{cid}/slots/{sid}/versions` | `{"versions": [{"version", "created_at", "size", "is_checkpoint", "content_available"}], "total"}` |
-| `GET /cp/v1/usage` | `{"used_bytes", "quota_bytes"}` |
+| `GET /cp/v1/usage` | `{"used_bytes", "quota_bytes"}`；`used_bytes` = 该用户保留内容的字节合计（所有未回收版本，含历史版本），与 `GET /cp/v1/clients` 的 `total_bytes` 同口径 |
 
 **分页**：全部列表端点（tokens/sessions/clients/slot 列表/版本列表）用左闭右开区间 `[start, end)`；tokens/sessions/clients/slot 列表的 query 形态为 `start:end`（同时接受 `?start=&end=`），**版本列表只接受 `?start=&end=`**（历史形态，早于 `start:end` 约定）；排序：tokens/sessions 按**创建时间升序**（同时间按 id 升序）、clients 按 **cid 字典序升序**、slot 列表按 **sid 字典序升序**、版本列表按**版本号升序**；`total` 恒为当前总条目数（不受分页影响）；缺省分页参数时只返回总条目数（数组为空）；区间非法（缺冒号、非整数、`start > end`、`start < 0`）→ `400 invalid_request`。

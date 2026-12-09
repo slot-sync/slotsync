@@ -71,6 +71,17 @@ public class CachingSlotStorage implements SlotStorage {
         return delegate.listSlotIds(userId, cid);
     }
 
+    /// 聚合值不缓存：直接回源 MySQL 算，避免缓存与库内实际字节漂移。
+    @Override
+    public long totalBytes(String userId, String cid) {
+        return delegate.totalBytes(userId, cid);
+    }
+
+    @Override
+    public long totalBytes(String userId) {
+        return delegate.totalBytes(userId);
+    }
+
     @Override
     public void markCheckpoints(List<Long> versionIds) {
         delegate.markCheckpoints(versionIds);

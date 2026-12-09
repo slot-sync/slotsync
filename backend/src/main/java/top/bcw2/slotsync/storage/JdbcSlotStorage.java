@@ -153,6 +153,28 @@ public class JdbcSlotStorage implements SlotStorage {
                 "SELECT sid FROM slot WHERE user_id = ? AND cid = ?", String.class, userId, cid);
     }
 
+    /// 保留字节 = `slot_version` 里**未回收**版本的 size 之和。
+    ///
+    /// 为什么不是 `slot.size`（当前值大小）：`slot.size` 只记最新版本，历史版本的内容
+    /// 照样占着库里的字节；只算它就等于给「反复写新版本」开了配额后门。
+    /// 为什么排除 `content_reclaimed = 1`：那行的内容已被 GC 置空，只剩元数据，不占字节。
+    @Override
+    public long totalBytes(String userId, String cid) {
+        Long sum = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(size), 0) FROM slot_version "
+                        + "WHERE user_id = ? AND cid = ? AND content_reclaimed = 0",
+                Long.class, userId, cid);
+        return sum == null ? 0L : sum;
+    }
+
+    @Override
+    public long totalBytes(String userId) {
+        Long sum = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(size), 0) FROM slot_version WHERE user_id = ? AND content_reclaimed = 0",
+                Long.class, userId);
+        return sum == null ? 0L : sum;
+    }
+
     @Override
     public void markCheckpoints(List<Long> versionIds) {
         for (Long id : versionIds) {

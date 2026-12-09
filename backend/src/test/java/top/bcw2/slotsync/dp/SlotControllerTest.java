@@ -164,6 +164,16 @@ class SlotControllerTest {
         }
 
         @Override
+        public long totalBytes(String user, String cid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long totalBytes(String user) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void markCheckpoints(List<Long> versionIds) {
             throw new UnsupportedOperationException();
         }

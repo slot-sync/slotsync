@@ -17,7 +17,6 @@ import top.bcw2.slotsync.oauth.CidScopes;
 import top.bcw2.slotsync.policy.CidPolicy;
 import top.bcw2.slotsync.policy.PolicySpecV1;
 import top.bcw2.slotsync.policy.PolicyValidationException;
-import top.bcw2.slotsync.storage.SlotMeta;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 
@@ -27,8 +26,6 @@ import top.bcw2.slotsync.storage.SlotStorage;
 /// 写 cid 级墓碑，事务提交后再失效会话（HttpSession 不参与数据库事务）。
 @Service
 public class ClientService {
-
-    private static final int STATS_PAGE = 1000;
 
     private final ClientRepository clients;
 
@@ -125,21 +122,14 @@ public class ClientService {
         return this.storage.list(userId, cid, offset, limit);
     }
 
+    /// cid 概览：slot 数 + 保留字节（与用户用量同口径，见 `SlotStorage#totalBytes`）。
+    ///
+    /// 原来这里把 slot 按 1000 条一页翻完再累加 `slot.size`：既按「当前值」算字节
+    /// （漏掉历史版本占用的字节），又要随 slot 数线性翻页。现在两条聚合查询搞定——
+    /// 条数取 `list` 返回的 total，字节取 `totalBytes`（库里真正存着的字节）。
     private ClientStats stats(String userId, String cid) {
-        long total = 0;
-        long bytes = 0;
-        int offset = 0;
-        while (true) {
-            SlotPage page = this.storage.list(userId, cid, offset, STATS_PAGE);
-            total = page.total();
-            for (SlotMeta slot : page.items()) {
-                bytes += slot.size();
-            }
-            offset += STATS_PAGE;
-            if (offset >= total) {
-                break;
-            }
-        }
+        long total = this.storage.list(userId, cid, 0, 0).total();
+        long bytes = this.storage.totalBytes(userId, cid);
         return new ClientStats(cid, total, bytes);
     }
 

@@ -1,29 +1,31 @@
 package top.bcw2.slotsync.cp.usage;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
+
+import top.bcw2.slotsync.storage.SlotStorage;
 
 class SlotBytesUsageTest {
 
     @Test
-    void sumsSlotSizesForUser() {
-        JdbcTemplate jdbc = mock(JdbcTemplate.class);
-        when(jdbc.queryForObject(anyString(), eq(Long.class), eq("alice"))).thenReturn(42L);
+    void delegatesToTheStorageAggregate() {
+        SlotStorage storage = mock(SlotStorage.class);
+        when(storage.totalBytes("alice")).thenReturn(42L);
 
-        assertThat(new SlotBytesUsage(jdbc).usedBytes("alice")).isEqualTo(42L);
+        assertThat(new SlotBytesUsage(storage).usedBytes("alice")).isEqualTo(42L);
     }
 
+    /// 用量必须走「用户总用量」聚合（保留内容字节，含历史版本），不是「最新版本大小之和」。
     @Test
-    void treatsEmptyAggregateAsZero() {
-        JdbcTemplate jdbc = mock(JdbcTemplate.class);
-        when(jdbc.queryForObject(anyString(), eq(Long.class), eq("bob"))).thenReturn(null);
+    void asksForTheUserTotal() {
+        SlotStorage storage = mock(SlotStorage.class);
 
-        assertThat(new SlotBytesUsage(jdbc).usedBytes("bob")).isZero();
+        new SlotBytesUsage(storage).usedBytes("bob");
+
+        verify(storage).totalBytes("bob");
     }
 }

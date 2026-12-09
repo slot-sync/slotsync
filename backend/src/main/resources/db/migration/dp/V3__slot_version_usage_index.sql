@@ -1,0 +1,14 @@
+-- 配额用量聚合的覆盖索引。
+--
+-- 用量口径 = `slot_version` 里**未回收**版本的 size 之和（见 `SlotStorage#totalBytes`）。
+-- 这条聚合在数据面每次写入的配额判定里都会跑一次（QuotaFilter 先查已用量，再和本次
+-- body 比），所以必须走索引，而且要能 index-only scan：索引里带上
+-- (content_reclaimed, size)，MySQL 不必回表读行。
+--
+-- 前缀 (user_id, cid) 同时覆盖两种聚合：
+-- - 用户总用量：WHERE user_id = ? AND content_reclaimed = 0
+-- - 单 cid 字节：WHERE user_id = ? AND cid = ? AND content_reclaimed = 0
+--
+-- 不动 V2 的 idx_slot_version (user_id, cid, sid, id)：那条服务版本列表/GC 遍历，
+-- 键序不同，两条都留着。
+CREATE INDEX idx_slot_version_usage ON slot_version (user_id, cid, content_reclaimed, size);

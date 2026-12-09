@@ -32,6 +32,16 @@ public interface SlotStorage {
     /// 该 cid 下全部存续 slot 的 sid（保留引擎遍历用）。
     List<String> listSlotIds(String userId, String cid);
 
+    /// 该用户该 cid 下**保留内容**的字节合计（所有未回收版本；内容被回收后只留元数据，不占字节）。
+    ///
+    /// 配额口径：只算「每个 slot 的最新版本」会漏掉历史版本占用的字节——那等于给
+    /// 「反复写新版本」开了配额后门，所以口径统一为「库里真正存着的字节」。
+    /// 用户总用量 = 该用户所有 cid 的保留字节之和（见 {@link #totalBytes(String)}）。
+    long totalBytes(String userId, String cid);
+
+    /// 该用户全部 cid 的保留字节合计 = 用户总用量（`GET /cp/v1/usage` 的 `used_bytes`）。
+    long totalBytes(String userId);
+
     /// 晋升为 checkpoint（单调，一旦为 true 永久为 true）。
     void markCheckpoints(List<Long> versionIds);
 

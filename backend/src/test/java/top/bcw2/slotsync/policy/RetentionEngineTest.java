@@ -149,5 +149,15 @@ class RetentionEngineTest {
         public VersionContent getVersion(String user, String cid, String sid, long version) {
             throw new UnsupportedOperationException();
         }
+
+        @Override
+        public long totalBytes(String user, String cid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long totalBytes(String user) {
+            throw new UnsupportedOperationException();
+        }
     }
 }
