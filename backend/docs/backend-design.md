@@ -19,7 +19,7 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 ```
 
 - **cp/dp 分离**：控制面状态（OAuth token/授权中间态/账号/策略）落 MySQL 控制面库，不碰数据面 Redis。三层 API 划分与调用边界见 `api-reference/` 总览 README。
-- **会话方案**：框架托管 session（Spring Security SessionRegistry）+ httpOnly/Secure/SameSite=Lax cookie；闲置超时默认 30d（yaml 可配：`server.servlet.session.timeout`）。cookie 的 `Secure` 默认开启，本地明文 HTTP 调试需显式关掉（`SLOTSYNC_SESSION_COOKIE_SECURE=false`），否则浏览器不回传会话 cookie。p1 内存会话：单实例内有效，重启即失（重新登录即可，无数据损失）；后置升级 Spring Session JDBC 落控制面库（多实例/重启保活）和 Redis 缓存（记得与 dp 分离）。
+- **会话方案**：框架 `HttpSession`（Tomcat 内存会话）+ httpOnly/Secure/SameSite=Lax cookie；闲置超时默认 30d（yaml 可配：`server.servlet.session.timeout`）。cookie 的 `Secure` 默认开启，本地明文 HTTP 调试需显式关掉（`SLOTSYNC_SESSION_COOKIE_SECURE=false`），否则浏览器不回传会话 cookie。控制面自己维护进程内**会话台账**（`cp/session/SessionService`：创建时间/最后使用/UA + 按用户踢出），台账注册成 Servlet 监听器（`config/SessionListenerConfig`）才收得到销毁/换 id 事件——Spring 不会自动注册 `HttpSessionListener` Bean，漏注册就会攒下已失效的会话。p1 内存会话：单实例内有效，重启即失（重新登录即可，无数据损失）；后置升级 Spring Session JDBC 落控制面库（多实例/重启保活）和 Redis 缓存（记得与 dp 分离）。
 - 职责边界：协议只承载最小语义（HTTP 条件请求、列表对账）；SDK 吸收复杂度（缓存/对账/退避，将来 diff 解包与推送）；后端策略（checkpoint/稀疏化/GC/分层放置/持久化）不进 slot 读写协议。
 
 ## 2. 双层存储

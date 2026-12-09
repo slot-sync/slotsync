@@ -27,7 +27,7 @@
 | --- | --- | --- | --- |
 | `GET` | `/cp/v1/tokens` | 列出本人活跃 token/设备 | 元数据（创建时间/最后使用/标识/granted scopes），不含明文；`last_used_at` = 该 token 最近一次用于访问数据面的时间，从未使用过为 `null`；分页（`start:end`，按创建时间升序） |
 | `DELETE` | `/cp/v1/tokens/{id}` | 吊销指定 token | 单设备踢出 |
-| `GET` | `/cp/v1/sessions` | 列出本人活跃 WebUI 会话 | 创建时间/最后使用/UA 标识；框架 SessionRegistry 托管，p1 内存会话单实例内有效；分页（`start:end`，按创建时间升序） |
+| `GET` | `/cp/v1/sessions` | 列出本人活跃 WebUI 会话 | 创建时间/最后使用/UA 标识；进程内会话台账（`cp/session/SessionService`）+ Servlet 监听器同步失效/换 id，p1 内存会话单实例内有效；分页（`start:end`，按创建时间升序） |
 | `DELETE` | `/cp/v1/sessions/{id}` | 踢出指定 WebUI 会话 | 与 token 吊销平行的独立端点组，两套凭证不混管 |
 | `POST` | `/cp/v1/clients` | 注册 cid | `{cid, policy}`，**原子创建**（cid 与策略同事务落库）；policy 为完整策略 JSON（全部字段必传，非法 → `400` 且不创建）；**客户端指定策略的唯一窗口**；cid 冲突 `409` |
 | `GET` | `/cp/v1/clients` | 列出本人 cid | cid 列表 + 各自 slot 数/字节数，分页（`start:end`，按 cid 字典序升序） |
