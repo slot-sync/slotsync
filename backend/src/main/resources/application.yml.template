@@ -1,3 +1,16 @@
+server:
+  servlet:
+    session:
+      # 闲置超时：spec（control-plane-v1.md §1 / backend-design.md §2）要求 30d；
+      # Boot 默认 30m 会把用户频繁登出，与 spec 不符。
+      timeout: 30d
+      cookie:
+        http-only: true # spec：会话 cookie 必须 httpOnly
+        # spec：必须 Secure（默认 true）。本地用明文 HTTP 调试时设
+        # SLOTSYNC_SESSION_COOKIE_SECURE=false，否则浏览器不回传会话 cookie。
+        secure: ${SLOTSYNC_SESSION_COOKIE_SECURE:true}
+        same-site: lax # spec：SameSite=Lax
+
 spring:
   data:
     redis:
