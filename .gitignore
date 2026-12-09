@@ -12,3 +12,4 @@ backend/bin/
 backend/src/main/resources/application.yml
 
 .vscode
+backend/logs
