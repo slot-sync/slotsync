@@ -64,8 +64,7 @@ public class ClientService {
         if (!CidScopes.isCid(cid)) {
             throw ApiException.invalid("invalid cid");
         }
-        CidPolicy policy = parsePolicy(policyJson);
-        String canonical = this.objectMapper.writeValueAsString(policy);
+        String canonical = canonicalPolicy(policyJson);
         try {
             this.tx.executeWithoutResult(status -> this.clients.insert(userId, cid, canonical));
         } catch (DuplicateKeyException ex) {
@@ -97,8 +96,7 @@ public class ClientService {
     }
 
     public void updatePolicy(String userId, String cid, String policyJson) {
-        CidPolicy policy = parsePolicy(policyJson);
-        String canonical = this.objectMapper.writeValueAsString(policy);
+        String canonical = canonicalPolicy(policyJson);
         if (!this.clients.updatePolicy(userId, cid, canonical)) {
             throw ApiException.notFound("cid does not exist");
         }
@@ -150,6 +148,23 @@ public class ClientService {
             return this.policySpec.parse(policyJson);
         } catch (PolicyValidationException ex) {
             throw ApiException.invalid(ex.getMessage());
+        }
+    }
+
+    /// 校验后**原样落库**（policy-spec-v1.md §1）。
+    ///
+    /// 解析结果只用于校验，不用于落库：record 的属性名与 spec v1 的 JSON 字段名不同
+    /// （`min_age` → `minAgeMicros`、`rank` → 大写枚举、`window` → `amount`/`unit`），
+    /// 把 record 再序列化会写出**非 spec 形态**的 JSON——库里存的策略既不是 spec v1
+    /// 形态，也不能再原样 PUT 回去（读出来再 PUT 会因缺 `min_age` 被判非法）。
+    /// 这里改为存回用户提交的那份 JSON（只做一次解析-再序列化归一化空白，
+    /// 字段名与取值原样保留，未知字段也保留）。
+    private String canonicalPolicy(String policyJson) {
+        parsePolicy(policyJson);
+        try {
+            return this.objectMapper.writeValueAsString(this.objectMapper.readTree(policyJson));
+        } catch (RuntimeException ex) {
+            throw ApiException.invalid("invalid policy JSON: " + ex.getMessage());
         }
     }
 
