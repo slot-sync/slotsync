@@ -58,4 +58,4 @@ revoke 端点遵循 RFC 7009：无效/已吊销 token 也返回 `200`（幂等�
 ## 5. 网关侧限流与配额（与 OAuth 同包的基础设施）
 
 - **限流**：user 维度（登录后取 `SecurityContext` 用户名），Bucket4j 托管，默认 `600 次/分钟`（`slotsync.rate-limit.*`）；超限 → `429` 带 `Retry-After`。预算不下发客户端。
-- **配额**：写路径按 body 字节数校验；单对象超 `slotsync.quota.max-object-bytes` → `413`；用户累计超 `max-user-bytes` → `507`；已用量由 `UserByteUsage` 派生（W1/W2 由数据面提供实现，当前 no-op 恒 0）。
+- **配额**：写路径按 body 字节数校验；单对象超 `slotsync.quota.max-object-bytes` → `413`；用户累计超 `max-user-bytes` → `507`；已用量由 `UserByteUsage` 派生（`SlotBytesUsage` 实时对 dp 库 `slot.size` 求和，可全量重算，与控制面 `GET /cp/v1/usage` 同口径）。

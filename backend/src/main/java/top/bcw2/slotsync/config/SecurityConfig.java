@@ -5,6 +5,8 @@ import tools.jackson.databind.ObjectMapper;
 import top.bcw2.slotsync.common.ApiError;
 import top.bcw2.slotsync.oauth.CidScopeAuthorizationManager;
 import top.bcw2.slotsync.oauth.OAuthErrorWriter;
+import top.bcw2.slotsync.oauth.QuotaFilter;
+import top.bcw2.slotsync.oauth.RateLimitFilter;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -19,6 +21,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 
@@ -51,10 +54,16 @@ public class SecurityConfig {
     @Order(Ordered.HIGHEST_PRECEDENCE + 1)
     SecurityFilterChain dpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
             OpaqueTokenIntrospector opaqueTokenIntrospector,
-            CidScopeAuthorizationManager cidScopeAuthorizationManager) throws Exception {
+            CidScopeAuthorizationManager cidScopeAuthorizationManager,
+            RateLimitFilter rateLimitFilter,
+            QuotaFilter quotaFilter) throws Exception {
         http.securityMatcher("/dp/**")
             .cors(Customizer.withDefaults())
             .authorizeHttpRequests(a -> a.anyRequest().access(cidScopeAuthorizationManager))
+            // 限流/配额必须挂在链内：链外的 servlet filter 拿不到已认证的 SecurityContext。
+            // 放在授权之后，未认证(401)/scope 不足(403)的请求不消耗用户预算。
+            .addFilterAfter(rateLimitFilter, AuthorizationFilter.class)
+            .addFilterAfter(quotaFilter, RateLimitFilter.class)
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             // bearer 无 cookie，无 CSRF 面（CSRF 口径只针对 cp）
             .csrf(c -> c.disable())
@@ -76,7 +85,7 @@ public class SecurityConfig {
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 2)
     SecurityFilterChain cpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
-            SessionService sessions) throws Exception {
+            SessionService sessions, RateLimitFilter rateLimitFilter) throws Exception {
         http.securityMatcher("/cp/**")
             .authorizeHttpRequests(a -> a
                     .requestMatchers(PathPatternRequestMatcher.withDefaults()
@@ -87,6 +96,8 @@ public class SecurityConfig {
                     .permitAll()
                     .anyRequest().authenticated())
             .addFilterAfter(new SessionTouchFilter(sessions), SecurityContextHolderFilter.class)
+            // 控制面同样按 user 维度限流（WebUI 轮询与列表对账共享用户预算）。
+            .addFilterAfter(rateLimitFilter, AuthorizationFilter.class)
             .csrf(c -> c.disable())
             .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) ->
                     writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,

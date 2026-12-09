@@ -3,9 +3,7 @@ package top.bcw2.slotsync.cp.client;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -44,22 +42,19 @@ public class ClientService {
 
     private final SlotStorage storage;
 
-    private final JdbcTemplate dpJdbcTemplate;
-
     private final PolicySpecV1 policySpec;
 
     private final ObjectMapper objectMapper;
 
     public ClientService(ClientRepository clients, TokenRepository tokens, TombstoneRepository tombstones,
             SessionService sessions, TransactionTemplate cpTransactionTemplate, SlotStorage storage,
-            @Qualifier("dpJdbcTemplate") JdbcTemplate dpJdbcTemplate, ObjectMapper objectMapper) {
+            ObjectMapper objectMapper) {
         this.clients = clients;
         this.tokens = tokens;
         this.tombstones = tombstones;
         this.sessions = sessions;
         this.tx = cpTransactionTemplate;
         this.storage = storage;
-        this.dpJdbcTemplate = dpJdbcTemplate;
         this.policySpec = new PolicySpecV1(objectMapper);
         this.objectMapper = objectMapper;
     }
@@ -130,12 +125,6 @@ public class ClientService {
             throw ApiException.notFound("cid does not exist");
         }
         return this.storage.list(userId, cid, offset, limit);
-    }
-
-    public long usedBytes(String userId) {
-        Long sum = this.dpJdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(size), 0) FROM slot WHERE user_id = ?", Long.class, userId);
-        return sum == null ? 0L : sum;
     }
 
     private ClientStats stats(String userId, String cid) {

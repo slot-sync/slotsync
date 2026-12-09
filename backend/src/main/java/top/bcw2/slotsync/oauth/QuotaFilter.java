@@ -19,7 +19,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 ///
 /// 以 `Content-Length` 与实际写入字节数中可信的那个判定；chunked（长度未知）请求放行，
 /// 由数据面在写入过程中按需截断/拒绝（p1 上限 64KiB，客户端 SDK 始终发送定长 JSON）。
-/// 已用量取自 {@link UserByteUsage}（数据面落地前为 0）。
+/// 已用量取自 {@link UserByteUsage}（{@code SlotBytesUsage} 实时 `SUM(slot.size)` 派生）。
 public class QuotaFilter extends OncePerRequestFilter {
 
     private static final Set<String> WRITE_METHODS = Set.of("POST", "PUT", "PATCH");
