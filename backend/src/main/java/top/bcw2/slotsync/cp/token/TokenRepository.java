@@ -25,18 +25,25 @@ public class TokenRepository {
     }
 
     /// 该用户当前仍可用的授权（refresh 未过期，或没有 refresh 时 access 未过期）。
+    ///
+    /// `last_used_at` 来自 `token_usage`（access token 最后一次被 introspect 成功的时间，
+    /// 由 `oauth/TokenUsageRecorder` 写入）：从未用过则为 null。
+    /// 不用签发时间冒充——签发时间等于创建时间，对「这个 token 还在用吗」没有信息量。
     public List<TokenRow> listActive(String userId, Instant now) {
         List<TokenRow> rows = this.jdbc.query(
-                "SELECT id, authorized_scopes, access_token_issued_at, access_token_expires_at, "
-                        + "refresh_token_issued_at, refresh_token_expires_at "
-                        + "FROM oauth2_authorization WHERE principal_name = ?",
+                "SELECT a.id, a.authorized_scopes, a.access_token_issued_at, a.access_token_expires_at, "
+                        + "a.refresh_token_issued_at, a.refresh_token_expires_at, u.last_used_at "
+                        + "FROM oauth2_authorization a "
+                        + "LEFT JOIN token_usage u ON u.authorization_id = a.id "
+                        + "WHERE a.principal_name = ?",
                 (rs, rowNum) -> new TokenRow(
                         rs.getString("id"),
                         splitScopes(rs.getString("authorized_scopes")),
                         timestamp(rs.getTimestamp("access_token_issued_at")),
                         timestamp(rs.getTimestamp("access_token_expires_at")),
                         timestamp(rs.getTimestamp("refresh_token_issued_at")),
-                        timestamp(rs.getTimestamp("refresh_token_expires_at"))),
+                        timestamp(rs.getTimestamp("refresh_token_expires_at")),
+                        timestamp(rs.getTimestamp("last_used_at"))),
                 userId);
         List<TokenRow> active = new ArrayList<>();
         for (TokenRow row : rows) {
@@ -73,7 +80,7 @@ public class TokenRepository {
 
     /// `oauth2_authorization` 一行的可展示视图。
     public record TokenRow(String id, List<String> scopes, Instant accessIssuedAt, Instant accessExpiresAt,
-            Instant refreshIssuedAt, Instant refreshExpiresAt) {
+            Instant refreshIssuedAt, Instant refreshExpiresAt, Instant lastUsedAt) {
 
         public Instant createdAt() {
             Instant earliest = null;
@@ -83,16 +90,6 @@ public class TokenRepository {
                 }
             }
             return earliest;
-        }
-
-        public Instant lastUsedAt() {
-            Instant latest = null;
-            for (Instant candidate : new Instant[] { accessIssuedAt, refreshIssuedAt }) {
-                if (candidate != null && (latest == null || candidate.isAfter(latest))) {
-                    latest = candidate;
-                }
-            }
-            return latest;
         }
 
         boolean isActive(Instant now) {

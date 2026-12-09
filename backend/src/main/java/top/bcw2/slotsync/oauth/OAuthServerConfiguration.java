@@ -123,8 +123,9 @@ public class OAuthServerConfiguration {
     }
 
     @Bean
-    OpaqueTokenIntrospector opaqueTokenIntrospector(OAuth2AuthorizationService authorizationService) {
-        return new HashedTokenIntrospector(authorizationService);
+    OpaqueTokenIntrospector opaqueTokenIntrospector(OAuth2AuthorizationService authorizationService,
+            TokenUsageRecorder tokenUsageRecorder) {
+        return new HashedTokenIntrospector(authorizationService, tokenUsageRecorder);
     }
 
     /// `/dp/**` 的 cid scope 校验（数据面链用）。

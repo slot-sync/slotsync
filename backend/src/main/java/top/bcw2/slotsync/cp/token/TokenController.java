@@ -57,8 +57,13 @@ public class TokenController {
     }
 
     private static TokenView view(TokenRepository.TokenRow row) {
-        return new TokenView(row.id(), Timestamps.format(row.createdAt()), Timestamps.format(row.lastUsedAt()),
+        return new TokenView(row.id(), format(row.createdAt()), format(row.lastUsedAt()),
                 null, row.scopes());
+    }
+
+    /// 时间戳字段缺值时为 null（例如 token 从未被使用过 → last_used_at 为 null）。
+    private static String format(Instant instant) {
+        return instant == null ? null : Timestamps.format(instant);
     }
 
     /// `GET /cp/v1/tokens` 条目：`{id, created_at, last_used_at, label, scopes}`。
