@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -34,6 +35,13 @@ public class TokenUsageRecorder {
     private final Duration writeInterval;
     private final Map<String, Long> lastWrittenAt = new ConcurrentHashMap<>();
 
+    /// 容器用的构造器。
+    ///
+    /// 必须显式标注 `@Autowired`：本类有两个构造器，而 Spring 只有在
+    /// 「唯一构造器」或「被 `@Autowired` 标注的构造器」这两种情况下才会自动挑选；
+    /// 两个都没标时它会退回无参构造器，于是启动直接失败：
+    /// `No default constructor found`（`TokenUsageRecorder` 是 `@Component`）。
+    @Autowired
     public TokenUsageRecorder(@Qualifier("cpJdbcTemplate") JdbcTemplate jdbc) {
         this(jdbc, DEFAULT_WRITE_INTERVAL);
     }
