@@ -4,10 +4,6 @@ spring:
       host: 127.0.0.1
       port: 6379
       timeout: 2s
-  security:
-    user:
-      name: user
-      password: password # p1 临时内存用户；账号注册/登录（cp/account）落地后删除
 
 slotsync:
   oauth:

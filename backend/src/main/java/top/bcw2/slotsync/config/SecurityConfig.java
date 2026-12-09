@@ -10,12 +10,21 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+
+import top.bcw2.slotsync.cp.session.SessionService;
+import top.bcw2.slotsync.cp.session.SessionTouchFilter;
+import top.bcw2.slotsync.cp.session.SessionTrackingSuccessHandler;
 
 /// 安全链顺序固定（`@Order` 写死，改动需四流会签）：
 /// **/oauth2 → /dp（bearer + CORS）→ /cp（session，无 CORS）→ 静态/actuator 放行**。
@@ -62,13 +71,22 @@ public class SecurityConfig {
 
     /// 链 2：控制面 `/cp/**`，session 认证，仅同源 WebUI，不开 CORS。
     /// 无会话 → 401 + 统一错误体 `unauthorized`（control-plane-v1.md §5；
-    /// cp 仅 JSON，不给浏览器重定向）。CSRF：SameSite=Lax + 仅 JSON + GET 幂等，
-    /// 显式 token 后置，先 disable 显式校验。登录端点（POST /cp/v1/account/*）归 W2。
+    /// cp 仅 JSON，不给浏览器重定向）。注册/登录是唯一的匿名入口。
+    /// CSRF：SameSite=Lax + 仅 JSON + GET 幂等；显式 token 后置，先 disable 显式校验。
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 2)
-    SecurityFilterChain cpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+    SecurityFilterChain cpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
+            SessionService sessions) throws Exception {
         http.securityMatcher("/cp/**")
-            .authorizeHttpRequests(a -> a.anyRequest().authenticated())
+            .authorizeHttpRequests(a -> a
+                    .requestMatchers(PathPatternRequestMatcher.withDefaults()
+                            .matcher(HttpMethod.POST, "/cp/v1/account/register"))
+                    .permitAll()
+                    .requestMatchers(PathPatternRequestMatcher.withDefaults()
+                            .matcher(HttpMethod.POST, "/cp/v1/account/login"))
+                    .permitAll()
+                    .anyRequest().authenticated())
+            .addFilterAfter(new SessionTouchFilter(sessions), SecurityContextHolderFilter.class)
             .csrf(c -> c.disable())
             .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) ->
                     writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
@@ -77,14 +95,21 @@ public class SecurityConfig {
     }
 
     /// 链 3：其余（静态资源/actuator/登录页）放行 + formLogin（D7「静态/actuator 放行」）。
-    /// formLogin 提供 /login，承接 SAS 链重定向过来的浏览器请求（p1 内存会话，yaml spring.security.user）。
+    /// formLogin 提供 /login，承接 SAS 链重定向过来的浏览器请求；认证来源是
+    /// {@link top.bcw2.slotsync.cp.account.AccountUserDetailsService}（邮箱密码，principal=user_id）。
     /// 业务路径（/dp、/cp、/oauth2）已全部被前面几链吃掉，本链 permitAll 不产生越权面。
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 3)
-    SecurityFilterChain defaultSecurityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain defaultSecurityFilterChain(HttpSecurity http, SessionService sessions) throws Exception {
         http.authorizeHttpRequests(a -> a.anyRequest().permitAll())
-            .formLogin(Customizer.withDefaults());
+            .formLogin(form -> form.successHandler(new SessionTrackingSuccessHandler(sessions)));
         return http.build();
+    }
+
+    /// 账号密码哈希：bcrypt（control-plane-v1.md §2）。
+    @Bean
+    PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
     }
 
     private static void writeError(HttpServletResponse response, ObjectMapper objectMapper,
