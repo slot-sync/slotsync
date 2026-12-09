@@ -11,7 +11,7 @@
 ## 2. 账号
 
 | Method | Path | 语义 | 请求/响应要点 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `POST` | `/cp/v1/account/register` | 邮箱密码注册 | `{email, password}` → `201 {user_id}`；密码 argon2/bcrypt 哈希；邮箱冲突 `409` |
 | `POST` | `/cp/v1/account/login` | 登录（建立框架 session） | `{email, password}` → Set-Cookie（httpOnly）；失败 `401` |
 | `POST` | `/cp/v1/account/logout` | 注销会话 | 框架 session 失效 |
@@ -24,7 +24,7 @@
 ## 3. 管理（WebUI 全权限，会话认证）
 
 | Method | Path | 语义 | 要点 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `GET` | `/cp/v1/tokens` | 列出本人活跃 token/设备 | 元数据（创建时间/最后使用/标识/granted scopes），不含明文；分页（`start:end`，按创建时间升序） |
 | `DELETE` | `/cp/v1/tokens/{id}` | 吊销指定 token | 单设备踢出 |
 | `GET` | `/cp/v1/sessions` | 列出本人活跃 WebUI 会话 | 创建时间/最后使用/UA 标识；框架 SessionRegistry 托管，p1 内存会话单实例内有效；分页（`start:end`，按创建时间升序） |
@@ -38,7 +38,6 @@
 | `GET` | `/cp/v1/usage` | 配额用量 | user 总量（已用/上限）；用量查询仅控制面，不进数据面协议 |
 
 > **控制面删除语义（账号/cid）**：写墓碑 + 吊销全部 OAuth token + 失效全部会话在**同一事务**内完成（凭证即时失效 + 不可见）；dp 数据由 GC cron 异步回收，**最长一个 GC 周期**。墓碑粒度 (user, cid|NULL)，账号级为 (user, NULL)；墓碑保留到净化确认（GC 删完复核残留，有残留留到下轮再收，才删墓碑），兜住迟到写入，不产生 orphan。**不承诺列表/用量立刻收敛**：已删条目在回收前可能仍出现在列表与用量中，GC 后自然消失。
-
 > slot 值读写/删除走数据面协议；控制面管账号、凭证、cid 生命周期与策略、slot 元数据与用量。
 > **token 管理 = 已签发 access token 的生命周期管理**（设备标识/granted scopes/吊销），是 D1「设备级凭证可吊销」的落点。**会话管理（`/cp/v1/sessions`）是平行端点组**：两套凭证存储与吊销机制不同，不混入同一列表。
 > **cid 生命周期与策略写入归控制面（会话认证，仅 WebUI）**：SDK 不持有注册/策略写入/列表/删除 cid 的权限；策略对 SDK 仅提供数据面只读端点。新 cid 两条创建路径：OAuth 授权确认时同步创建（WebUI 持会话，经本组注册端点）；或用户显式注册。
@@ -48,7 +47,7 @@
 ## 4. 历史浏览（保留承诺在此，不在数据面协议）
 
 | Method | Path | 语义 | 要点 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions` | 版本列表 | `[{version, created_at, size, is_checkpoint, content_available}]`，分页；**存续 slot 的元数据不被 GC 裁剪，列表完整**；slot 已删除 → `404` |
 | `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions/{version}` | 按版本读值 | body=value（opaque bytes）；内容已回收 → `410`（元数据仍在）；版本不存在 → `404` |
 
@@ -63,7 +62,7 @@
 **统一错误 body**：所有错误响应（无 body 的除外）body 为 JSON `{"error": "<code>", "message": "<人类可读描述>"}`；`error` 为机器可读码，`message` 仅供展示、不参与程序逻辑。
 
 | 状态码 | `error` 码 |
-|---|---|
+| --- | --- |
 | `400` | `invalid_request` |
 | `401` | `unauthorized` |
 | `403` | `forbidden` |
@@ -78,7 +77,7 @@
 所有时间戳字段均为 ISO 8601 UTC 字符串（如 `2026-12-04T08:00:00Z`）；字节数/计数字段均为整数。
 
 | 端点 | 响应 JSON |
-|---|---|
+| --- | --- |
 | `GET /cp/v1/tokens` | `{"tokens": [{"id", "created_at", "last_used_at", "label", "scopes"}], "total"}`；`label` 为设备标识（可为 null），`scopes` 为 granted scope 字符串数组；不含明文 token |
 | `GET /cp/v1/sessions` | `{"sessions": [{"id", "created_at", "last_used_at", "user_agent"}], "total"}` |
 | `GET /cp/v1/clients` | `{"clients": [{"cid", "slot_count", "total_bytes"}], "total"}` |

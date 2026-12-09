@@ -6,6 +6,7 @@ Thumbs.db
 node_modules/
 backend/.gradle/
 backend/build/
+backend/bin/
 
 # Config
 backend/src/main/resources/application.yml
