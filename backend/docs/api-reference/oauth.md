@@ -22,7 +22,7 @@
 | `GET` | `/oauth2/consent` | 授权确认页（gateway 自带，非框架端点） | 框架返回 `302 Location=/oauth2/consent?client_id=...&scope=...&state=...`；页面只渲染**请求的** scope（未请求的权限点不可提交，SAS 会拒绝提交未请求 scope）；已授过的 scope 渲染为 checked+disabled。**页面与确认提交都带 CSRF 令牌**（隐藏字段 `_csrf`），缺令牌 → `403` |
 | `POST` | `/oauth2/token` | 换 token / 刷新（框架端点） | public client，body 带 `client_id`（无 client secret）；`authorization_code`：`code, code_verifier, client_id, redirect_uri` → `{access_token, token_type=Bearer, expires_in, refresh_token, scope}`；`refresh_token`：同形响应；code 一次性，时效默认 5min |
 | `POST` | `/oauth2/revoke` | 吊销 token（RFC 7009） | form 参数：`token`（必填）、`token_type_hint`（可选）→ `200`，幂等；**无需 client 认证**（token 本身即凭据），`200` 空 body |
-| `POST` | `/oauth2/introspect` | opaque token 反查（资源服务器内部使用） | `token` → `{active, scope, sub, ...}`；access token 以哈希落库，按哈希反查；无效/已吊销 → `active=false` |
+| `POST` | `/oauth2/introspect` | opaque token 反查（资源服务器内部使用） | `token` → `{active, scope, sub, ...}`；access token 以哈希落库，按哈希反查（哈希列有索引，反查走索引，不扫全表）；无效/已吊销 → `active=false` |
 | `GET` | `/.well-known/openid-configuration` | OIDC Provider 元数据（框架端点） | 无需登录；绝对 URL 由 issuer 推导。只声明实际能力：`grant_types_supported=[authorization_code, refresh_token]`、`token_endpoint_auth_methods_supported=[none]`、`scopes_supported=[openid]`、`code_challenge_methods_supported=[S256]` |
 | `GET` | `/oauth2/jwks` | id_token 验签公钥（框架端点） | JWK Set（RS256）。签名密钥进程内生成，**重启后 `kid`/公钥变化**，客户端应按 `kid` 重新拉取 |
 | `GET` | `/userinfo` | OIDC UserInfo（框架端点） | `Authorization: Bearer <access_token>`；要求 token 的 granted scopes 含 `openid` 且授权记录里存在 id_token，否则 `401 invalid_token` |

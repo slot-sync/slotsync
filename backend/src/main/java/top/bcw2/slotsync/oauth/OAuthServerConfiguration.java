@@ -21,6 +21,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
@@ -85,13 +86,19 @@ public class OAuthServerConfiguration {
     }
 
     /// access token 存哈希（{@link HashedJdbcOAuth2AuthorizationService}），表结构沿用 SAS 官方 DDL。
+    ///
+    /// `@DependsOn("cpFlyway")`：SAS 的 JDBC 实现**在构造时**读一次表结构并缓存列类型
+    /// （决定参数按 String 还是 BLOB 绑定），所以控制面库必须先跑完迁移再建这个 bean，
+    /// 否则框架可能按迁移前的列类型绑定参数。迁移改过 token 列的类型，这条依赖是必须的。
     @Bean
+    @DependsOn("cpFlyway")
     OAuth2AuthorizationService authorizationService(@Qualifier("cpDataSource") DataSource cpDataSource,
             RegisteredClientRepository registeredClientRepository) {
         return new HashedJdbcOAuth2AuthorizationService(new JdbcTemplate(cpDataSource), registeredClientRepository);
     }
 
     @Bean
+    @DependsOn("cpFlyway")
     OAuth2AuthorizationConsentService authorizationConsentService(@Qualifier("cpDataSource") DataSource cpDataSource,
             RegisteredClientRepository registeredClientRepository) {
         return new JdbcOAuth2AuthorizationConsentService(new JdbcTemplate(cpDataSource), registeredClientRepository);
