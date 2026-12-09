@@ -27,7 +27,7 @@ import top.bcw2.slotsync.storage.SlotValue;
 ///
 /// 寻址 = (user, cid, sid)；user 由认证链给出（W1-A 阶段为 stub 固定用户，J2 换真 token）。
 /// value 为 opaque bytes。版本号 = `slot_version.id`（数据库自增 id），即 ETag。
-/// cid 存在性经 [CidChecker]（W1-A 为 mock，全部放行）。
+/// cid 存在性经 [CidChecker]（接控制面的 `client_namespace`：cid 已删 → 404）。
 @RestController
 @RequestMapping("/dp/v1/clients/{cid}/slots")
 public class SlotController {
@@ -57,7 +57,10 @@ public class SlotController {
     ///
     /// 形态非法（不在 `[A-Za-z0-9._-]{1,128}` 内）的 cid 一律按「不存在」处理：
     /// 控制面创建的 cid 必然合法，非法 cid 不可能存在——这样非法 cid 不会在数据面
-    /// 留下命名空间（连同 mock 的 CidChecker 全部放行也不会）。
+    /// 留下命名空间。
+    ///
+    /// 存在性查控制面 `client_namespace`（[NamespaceCidChecker]）：cid 被删之后，
+    /// 迟到的写入在这里被拦成 404，不会落进已删除的命名空间。
     private boolean cidExists(String user, String cid) {
         return CidScopes.isCid(cid) && this.cidChecker.exists(user, cid);
     }
