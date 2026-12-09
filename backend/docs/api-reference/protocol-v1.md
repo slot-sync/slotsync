@@ -12,7 +12,7 @@
 | `GET` | `/dp/v1/clients/{cid}/slots` | slot 列表（元数据+当前版本） | 同步对账的入口；不含历史；query `start:end` 分页（左闭右开），响应 `{slots, total}`（形态见下）；缺省 `start:end` 则只返回总条目数（`slots` 为空数组） |
 | `GET` | `/dp/v1/clients/{cid}/policy` | 读 cid 策略（只读） | 需 `client:{cid}:read`；body = 策略 JSON（带 `v` 版本字段，当前 `v=1`）；策略写入不在本协议内 |
 
-错误信令：`404`（cid 不存在或已删除 → `cid_not_found`；slot 不存在或已删除 → `slot_not_found`，HTTP 状态码同为 `404`，`error` 码区分归因）、`413`（单对象超限）、`507`（用户总配额超限）、`429`（限流，带 `Retry-After`）、`401/403`（含 scope 不足）。
+错误信令：`404`（cid 不存在或已删除 → `cid_not_found`；**cid 形态非法**（不在 `[A-Za-z0-9._-]{1,128}` 内）同样按 `cid_not_found` 处理，不落到非法命名的命名空间；slot 不存在或已删除 → `slot_not_found`，HTTP 状态码同为 `404`，`error` 码区分归因）、`413`（单对象超限）、`507`（用户总配额超限）、`429`（限流，带 `Retry-After`）、`401/403`（含 scope 不足）。
 
 **统一错误 body**：所有错误响应（`204` 等无 body 的除外）body 为 JSON `{"error": "<code>", "message": "<人类可读描述>"}`；`error` 为机器可读码，`message` 仅供展示、不参与程序逻辑。OAuth 端点（`/oauth2/*`）按 RFC 错误形态，不适用本约定。
 
