@@ -14,6 +14,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import top.bcw2.slotsync.oauth.QuotaProperties;
 import top.bcw2.slotsync.storage.SlotMeta;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
@@ -34,7 +35,9 @@ class SlotControllerTest {
     @BeforeEach
     void setUp() {
         storage = new FakeStorage();
-        controller = new SlotController(storage, new MockCidChecker());
+        QuotaProperties quotaProperties = new QuotaProperties();
+        quotaProperties.setMaxObjectBytes(1_048_576);
+        controller = new SlotController(storage, new MockCidChecker(), quotaProperties);
         SecurityContextHolder.getContext()
                 .setAuthentication(new UsernamePasswordAuthenticationToken("u", "", List.of()));
     }

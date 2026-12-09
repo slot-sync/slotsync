@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import top.bcw2.slotsync.common.ApiError;
+import top.bcw2.slotsync.oauth.QuotaProperties;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
@@ -30,15 +31,15 @@ import top.bcw2.slotsync.storage.SlotValue;
 @RequestMapping("/dp/v1/clients/{cid}/slots")
 public class SlotController {
 
-    /// 单 slot 内容上限（2b 配置注入前的 literal）。
-    private static final int MAX_SLOT_BYTES = 1_048_576;
-
+    /// 单 slot 内容上限（与配额过滤器的 `slotsync.quota.max-object-bytes` 同一来源）。
     private final SlotStorage storage;
     private final CidChecker cidChecker;
+    private final QuotaProperties quotaProperties;
 
-    public SlotController(SlotStorage storage, CidChecker cidChecker) {
+    public SlotController(SlotStorage storage, CidChecker cidChecker, QuotaProperties quotaProperties) {
         this.storage = storage;
         this.cidChecker = cidChecker;
+        this.quotaProperties = quotaProperties;
     }
 
     private static String currentUser() {
@@ -60,9 +61,10 @@ public class SlotController {
             return cidNotFound();
         }
         byte[] content = body == null ? new byte[0] : body;
-        if (content.length > MAX_SLOT_BYTES) {
+        long maxSlotBytes = this.quotaProperties.getMaxObjectBytes();
+        if (content.length > maxSlotBytes) {
             return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
-                    .body(new ApiError("payload_too_large", "slot content exceeds " + MAX_SLOT_BYTES + " bytes"));
+                    .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }
         long version = storage.put(user, cid, sid, content);
         return ResponseEntity.ok(java.util.Map.of("version", version));
