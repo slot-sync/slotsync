@@ -36,6 +36,7 @@
 | `GET` | `/cp/v1/clients/{cid}/policy` | 读 cid 策略 | body = 策略 JSON（带 `v` 版本字段，当前 `v=1`：回看窗口/存活门槛/top 数量/排序依据） |
 | `PUT` | `/cp/v1/clients/{cid}/policy` | 改 cid 策略（仅用户经 WebUI） | body 同上，**全部字段必传**（服务端不预设初值，默认值在 SDK 配置合并）；`v` 缺失或未知、字段非法 → `400`；服务端 GC 按此执行 |
 | `GET` | `/cp/v1/usage` | 配额用量 | user 总量（已用/上限）；用量查询仅控制面，不进数据面协议 |
+| `GET` | `/cp/v1/heatmap` | 同步活动热力图 | `?start=&end=&cid=` 均可选；响应 `{"days": [{"date": "YYYY-MM-DD", "count": N}]}`；缺省最近 84 天（12 周）、该用户全部 cid；只读热力图聚合表 `slot_heat`，不扫版本元数据 |
 
 > **控制面删除语义（账号/cid）**：写墓碑 + 吊销全部 OAuth token + 失效全部会话在**同一事务**内完成（凭证即时失效 + 不可见）；dp 数据由 GC cron 异步回收，**最长一个 GC 周期**（GC 周期 = 服务端参数 `slotsync.gc.tombstone-interval-ms`，默认 10 分钟）。墓碑粒度 (user, cid)，账号级墓碑记为 `cid=''`（MySQL 唯一索引对 NULL 不去重，故不用 NULL 表示账号级）；墓碑保留到净化确认（GC 删完复核残留，有残留留到下轮再收，才删墓碑），兜住迟到写入，不产生 orphan。**写侧的迟到拦截靠命名空间行**：控制面删 cid 时同事务删掉 `client_namespace` 行，数据面写入前查该表，cid 不存在 → `404 cid_not_found`（墓碑只管已经落库的数据，且净化确认后就被 GC 删掉，拦不住之后才落下的写入）。**不承诺列表/用量立刻收敛**：已删条目在回收前可能仍出现在列表与用量中，GC 后自然消失。
 > slot 值读写/删除走数据面协议；控制面管账号、凭证、cid 生命周期与策略、slot 元数据与用量。
@@ -86,5 +87,6 @@
 | `GET /cp/v1/clients/{cid}/slots` | `{"slots": [SlotMeta], "total"}`；`SlotMeta = {"sid", "version", "size", "updated_at"}` |
 | `GET /cp/v1/clients/{cid}/slots/{sid}/versions` | `{"versions": [{"version", "created_at", "size", "is_checkpoint", "content_available"}], "total"}` |
 | `GET /cp/v1/usage` | `{"used_bytes", "quota_bytes"}`；`used_bytes` = 该用户保留内容的字节合计（所有未回收版本，含历史版本），与 `GET /cp/v1/clients` 的 `total_bytes` 同口径 |
+| `GET /cp/v1/heatmap` | `{"days": [{"date": "YYYY-MM-DD", "count": N}]}`；按天汇总活动次数（`slot_heat.hits` 聚合，`cid` 缺省为全部 cid），区间缺省最近 84 天 |
 
 **分页**：全部列表端点（tokens/sessions/clients/slot 列表/版本列表）用左闭右开区间 `[start, end)`；tokens/sessions/clients/slot 列表的 query 形态为 `start:end`（同时接受 `?start=&end=`），**版本列表只接受 `?start=&end=`**（历史形态，早于 `start:end` 约定）；排序：tokens/sessions 按**创建时间升序**（同时间按 id 升序）、clients 按 **cid 字典序升序**、slot 列表按 **sid 字典序升序**、版本列表按**版本号升序**；`total` 恒为当前总条目数（不受分页影响）；缺省分页参数时只返回总条目数（数组为空）；区间非法（缺冒号、非整数、`start > end`、`start < 0`）→ `400 invalid_request`。
