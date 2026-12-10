@@ -1,0 +1,70 @@
+# frontend — SlotSync WebUI
+
+> **登录/注册页兼作 OAuth 授权页**：同一个单页应用承担两件事——enduser 的登录/注册，以及 OAuth 授权端点跳过来的 cid 授权确认。
+> 设计背景见 `frontend/docs/webui-design.md`；后端契约见 `backend/docs/api-reference/oauth.md`。
+
+## 1. 组成
+
+| 路径 | 作用 |
+|---|---|
+| `src/App.svelte` | 按 `location.pathname` 分派：`/oauth2/consent` → 授权视图，其余 → 登录/注册视图 |
+| `src/views/AuthView.svelte` | 登录/注册表单；有 `continue` 时先展示"某应用正在申请什么权限" |
+| `src/views/ConsentView.svelte` | 按 cid 勾选授权点、预览/改写策略、批准或拒绝 |
+| `src/lib/api.ts` | `requestJson` / `ApiError`：统一错误体 `{error, message}`、同源 cookie |
+| `src/lib/account.ts` | `/cp/v1/account/*` 调用与密码策略预校验 |
+| `src/lib/consent.ts` | `/oauth2/consent` 的上下文、决定提交与回跳表单 |
+| `src/lib/scopes.ts` | `client:{cid}:read|write` 的解析与拼装 |
+| `src/lib/target.ts` | `continue` 目标的安全校验（只允许站内绝对路径）、authorize 参数解码 |
+| `src/lib/policy.ts` | 策略 JSON 校验（规则对齐后端 `policy/PolicySpecV1`）、默认策略 |
+| `tests/` | vitest 单测（跳转目标、scope 解析、策略校验） |
+
+## 2. 命令
+
+```bash
+pnpm install                      # 仓库根目录装工作区依赖（SDK + 本应用）
+pnpm --filter slotsync-webui dev  # 本地开发服务器（/login、/register、/oauth2/consent 三个入口）
+pnpm --filter slotsync-webui test # vitest 单测
+pnpm --filter slotsync-webui lint # eslint
+pnpm --filter slotsync-webui check# svelte-check 类型检查
+pnpm --filter slotsync-webui build # 产物在 frontend/dist
+```
+
+## 3. 与后端的约定
+
+| 场景 | 调用 | 说明 |
+|---|---|---|
+| 注册 | `POST /cp/v1/account/register` | body `{email, password}` → `201 {user_id}`；随后自动登录 |
+| 登录 | `POST /cp/v1/account/login` | body `{email, password}` → `200 {user_id}`；会话是 httpOnly cookie |
+| 登出 | `POST /cp/v1/account/logout` | `204` |
+| 当前用户 | `GET /cp/v1/account/me` | `{user_id, email, created_at}` |
+| 授权上下文 | `GET /oauth2/consent?client_id=…&state=…` | `Accept: application/json` → 确认上下文（含 `csrf_token`、`policy`、`permissions[]`） |
+| 批准 | `POST /oauth2/consent`（JSON） | `{decision:"approve", client_id, state, scopes, policy}` → `{action, method, fields}`，用隐藏表单 POST 回 `/oauth2/authorize` |
+| 拒绝 | `POST /oauth2/consent`（JSON） | `{decision:"deny", client_id, state}` → `{redirect}`，前端跳该地址 |
+
+- **未登录**：授权上下文返回 `401` → 前端跳 `/login?continue=<当前地址>`；后端导航 `/oauth2/consent` 未登录时也会 `302` 到同一入口。
+- **CSRF**：确认上下文里的 `csrf_token` 是掩码令牌，批准时既可放在 `X-CSRF-TOKEN` 头，也可随回跳表单的 `_csrf` 字段提交。
+- **策略**：上下文里的 `policy` 是 authorize 扩展参数解码后的 JSON，用户改完再提交；注册新 cid 时携带的是**用户确认后的策略**。
+
+## 4. 产物如何进 jar
+
+```bash
+pnpm --filter slotsync-webui build   # → frontend/dist
+cd backend && ./gradlew bootJar      # → backend/build/libs/slotsync-0.0.1-SNAPSHOT.jar
+```
+
+`backend/build.gradle.kts` 的 `copyFrontendDist` 任务把 `frontend/dist` 拷进 jar 的 `static/`，运行时由 `webui/WebUiShell` 作为 SPA 外壳下发到 `/`、`/login`、`/register` 与 `/oauth2/consent`。
+后端 job 在 CI 里不装 Node 工具链，前端由独立 job 构建后把产物放回 `frontend/dist`（见 `backend/docs/deployment/ci.md`）。
+
+## 5. 没有前端产物时
+
+后端仍可独立部署，功能不缺：
+
+| 路径 | 退化形态 |
+|---|---|
+| `/login` | 服务端直出的表单登录页（`POST /login`，带 CSRF 令牌；表单登录成功后按 RequestCache 回原授权请求） |
+| `/register` | 提示页（注册接口 `POST /cp/v1/account/register` 仍可用，注册后回 `/login` 登录） |
+| `/oauth2/consent` | 服务端直出的确认页（同样的 cid 勾选与策略预填，提交走 `POST /oauth2/consent` 表单） |
+
+> 开发模式（`pnpm --filter slotsync-webui dev`）下 `/oauth2/consent` 同路径既是 SPA 页面又是 JSON 接口：
+> `vite.config.ts` 按 `Accept` 分流——文档导航（`text/html`）回落到 `index.html`，XHR（`application/json`）代理到后端。
+

@@ -106,14 +106,19 @@ public class SecurityConfig {
     }
 
     /// 链 3：其余（静态资源/actuator/登录页）放行 + formLogin（D7「静态/actuator 放行」）。
-    /// formLogin 提供 /login，承接 SAS 链重定向过来的浏览器请求；认证来源是
+    /// formLogin 承接 SAS 链重定向过来的浏览器请求；认证来源是
     /// {@link top.bcw2.slotsync.cp.account.AccountUserDetailsService}（邮箱密码，principal=user_id）。
     /// 业务路径（/dp、/cp、/oauth2）已全部被前面几链吃掉，本链 permitAll 不产生越权面。
+    ///
+    /// `loginPage("/login")`：登录页由 WebUI 自己出（前端 SPA；没有前端产物时是服务端直出的
+    /// 兜底表单），不用框架默认生成的那张页面。formLogin 的处理地址仍是 POST /login。
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 3)
     SecurityFilterChain defaultSecurityFilterChain(HttpSecurity http, SessionService sessions) throws Exception {
         http.authorizeHttpRequests(a -> a.anyRequest().permitAll())
-            .formLogin(form -> form.successHandler(new SessionTrackingSuccessHandler(sessions)));
+            .formLogin(form -> form
+                    .loginPage("/login")
+                    .successHandler(new SessionTrackingSuccessHandler(sessions)));
         return http.build();
     }
 

@@ -1,14 +1,13 @@
 package top.bcw2.slotsync.oauth;
 
-import java.util.Collection;
-import java.util.Map;
+import java.util.List;
 import java.util.Set;
 
 import org.springframework.web.util.HtmlUtils;
 
 /// 授权确认页渲染（服务端直出 HTML，不引模板引擎）。
 ///
-/// 表单提交到本项目自己的 `POST /oauth2/consent`：由 {@link ConsentPageController}
+/// 表单提交到本项目自己的 `POST /oauth2/consent`：由 {@link ConsentController}
 /// 校验用户勾选的 cid、按需用页面上的策略 JSON 原子创建新 cid，再代浏览器
 /// POST 到 SAS `/oauth2/authorize` 完成确认。策略 JSON 是 authorize 扩展参数
 /// `policy`（base64url）解码后的原文，WebUI/SDK 预填；用户可修改。
@@ -16,6 +15,8 @@ import org.springframework.web.util.HtmlUtils;
 /// 按 cid 分组勾选：`client:{cid}:read` / `client:{cid}:write` 各一个复选框，
 /// `write` 勾选时同步只读勾选 read（提交集合仍由 SAS 与业务语义解释，
 /// `write` 蕴含 `read` 由 {@link CidScopes#grants} 判定，不要求两个值同时出现在 token 里）。
+///
+/// 这是 WebUI 不可用时的回退页面；WebUI 已构建时由前端渲染同一份语义。
 public final class ConsentPageRenderer {
 
     private final String actionUrl;
@@ -24,10 +25,10 @@ public final class ConsentPageRenderer {
         this.actionUrl = actionUrl;
     }
 
+    /// @param permissions 请求里出现的 cid 权限点（含历史已授权标记）
     /// @param csrfToken 回填到表单的 CSRF 令牌（null 表示本次渲染没有令牌，提交会被拒）
-    public String render(String clientId, String clientName, Collection<String> requestedScopes,
+    public String render(String clientId, String clientName, List<ConsentService.CidPermission> permissions,
             Set<String> previouslyGranted, String username, String state, String policyJson, String csrfToken) {
-        Map<String, Set<String>> grouped = CidScopes.groupByCid(requestedScopes);
         String policy = policyJson == null ? "" : policyJson;
         StringBuilder html = new StringBuilder(4096);
         html.append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n")
@@ -57,24 +58,19 @@ public final class ConsentPageRenderer {
                 .append(csrfInput(csrfToken))
                 .append("<input type=\"hidden\" name=\"client_id\" value=\"").append(HtmlUtils.htmlEscape(clientId)).append("\">\n")
                 .append("<input type=\"hidden\" name=\"state\" value=\"").append(HtmlUtils.htmlEscape(state)).append("\">\n");
-        for (Map.Entry<String, Set<String>> entry : grouped.entrySet()) {
-            String cid = entry.getKey();
-            Set<String> requested = entry.getValue();
-            boolean requestedRead = requested.contains("read");
-            boolean requestedWrite = requested.contains("write");
-            boolean grantedRead = previouslyGranted.contains(CidScopes.read(cid));
-            boolean grantedWrite = previouslyGranted.contains(CidScopes.write(cid));
+        for (ConsentService.CidPermission permission : permissions) {
+            String cid = permission.cid();
             html.append("<section class=\"cid\">\n<h2>").append(HtmlUtils.htmlEscape(cid)).append("</h2>\n");
-            if (requestedRead) {
-                html.append(checkbox(cid, false, true, true, grantedRead));
-            } else if (grantedRead) {
+            if (permission.read()) {
+                html.append(checkbox(cid, false, true, true, false));
+            } else if (permission.grantedRead()) {
                 html.append(checkbox(cid, false, false, true, true));
-            } else if (requestedWrite) {
+            } else if (permission.write()) {
                 // write 蕴含 read：read 未单独请求时不提交，避免 SAS 认为提交了未请求的 scope。
                 html.append(checkbox(cid, false, false, true, true));
             }
-            if (requestedWrite || grantedWrite) {
-                html.append(checkbox(cid, true, requestedWrite, requestedWrite, grantedWrite));
+            if (permission.write() || permission.grantedWrite()) {
+                html.append(checkbox(cid, true, permission.write(), permission.write(), permission.grantedWrite()));
             }
             html.append("</section>\n");
         }

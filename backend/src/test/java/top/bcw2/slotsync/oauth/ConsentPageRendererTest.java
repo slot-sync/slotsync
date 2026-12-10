@@ -6,8 +6,11 @@ import java.util.List;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 
+/// 服务端直出的确认页（没有前端产物时的回退页面）渲染契约。
+///
+/// 页面语义与前端授权页一致：按 cid 分组勾选 `client:{cid}:read|write`，
+/// 未在请求里出现的 scope 不带 `name`（不参与提交），CSRF 令牌回填到隐藏域。
 class ConsentPageRendererTest {
 
     private static final String CSRF_TOKEN = "csrf-token-1";
@@ -17,7 +20,7 @@ class ConsentPageRendererTest {
     @Test
     void rendersCheckboxPerCidAndScope() {
         String html = renderer.render("webui", "SlotSync WebUI",
-                List.of("client:alice:read", "client:alice:write", "client:bob:read"),
+                List.of(permission("alice", true, true, false, false), permission("bob", true, false, false, false)),
                 Set.of(), "alice@example.com", "state-1", null, CSRF_TOKEN);
 
         assertThat(html)
@@ -35,7 +38,7 @@ class ConsentPageRendererTest {
     @Test
     void prefillsPolicyJsonEscaped() {
         String policy = "{\"v\":1,\"retention\":{\"window\":\"7d\"}}";
-        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
+        String html = renderer.render("webui", "SlotSync WebUI", List.of(permission("alice", true, false, false, false)),
                 Set.of(), "alice@example.com", "state-1", policy, CSRF_TOKEN);
 
         assertThat(html)
@@ -47,7 +50,7 @@ class ConsentPageRendererTest {
     @Test
     void previouslyGrantedWriteIsCheckedAndDisabled() {
         String html = renderer.render("webui", "SlotSync WebUI",
-                List.of("client:alice:read", "client:alice:write"), Set.of("client:alice:write"),
+                List.of(permission("alice", true, true, false, true)), Set.of("client:alice:write"),
                 "alice@example.com", "state-2", null, CSRF_TOKEN);
 
         assertThat(html).contains("name=\"scope\" value=\"client:alice:write\" checked disabled");
@@ -56,7 +59,7 @@ class ConsentPageRendererTest {
 
     @Test
     void doesNotSubmitScopesThatWereNotRequested() {
-        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:write"),
+        String html = renderer.render("webui", "SlotSync WebUI", List.of(permission("alice", false, true, false, false)),
                 Set.of(), "alice@example.com", "state-4", null, CSRF_TOKEN);
 
         // write 蕴含 read：read 只做展示，不带 name，不参与提交（SAS 会拒绝未请求的 scope）。
@@ -67,7 +70,7 @@ class ConsentPageRendererTest {
 
     @Test
     void onlyRequestedWriteChecksWriteCheckbox() {
-        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
+        String html = renderer.render("webui", "SlotSync WebUI", List.of(permission("alice", true, false, false, false)),
                 Set.of(), "alice@example.com", "state-3", null, CSRF_TOKEN);
 
         assertThat(html).contains("value=\"client:alice:read\" checked");
@@ -84,7 +87,7 @@ class ConsentPageRendererTest {
 
     @Test
     void rendersCsrfHiddenField() {
-        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
+        String html = renderer.render("webui", "SlotSync WebUI", List.of(permission("alice", true, false, false, false)),
                 Set.of(), "alice@example.com", "state-1", null, CSRF_TOKEN);
 
         assertThat(html).contains("<input type=\"hidden\" name=\"_csrf\" value=\"csrf-token-1\">");
@@ -92,9 +95,14 @@ class ConsentPageRendererTest {
 
     @Test
     void omitsCsrfFieldWhenTokenMissing() {
-        String html = renderer.render("webui", "SlotSync WebUI", List.of("client:alice:read"),
+        String html = renderer.render("webui", "SlotSync WebUI", List.of(permission("alice", true, false, false, false)),
                 Set.of(), "alice@example.com", "state-1", null, null);
 
         assertThat(html).doesNotContain("name=\"_csrf\"");
+    }
+
+    private static ConsentService.CidPermission permission(String cid, boolean read, boolean write,
+            boolean grantedRead, boolean grantedWrite) {
+        return new ConsentService.CidPermission(cid, read, write, grantedRead, grantedWrite);
     }
 }

@@ -14,16 +14,16 @@ import org.springframework.security.web.csrf.CsrfToken;
 ///
 /// 属性值的具体类型随 Spring Security 版本可能是 `CsrfToken` 本身，也可能是延迟加载的
 /// `Supplier`，这里两种都兼容。
-final class CsrfTokens {
+public final class CsrfTokens {
 
     /// 表单回填用的参数名（与 `CsrfToken#getParameterName()` 一致）。
-    static final String PARAMETER_NAME = "_csrf";
+    public static final String PARAMETER_NAME = "_csrf";
 
     private CsrfTokens() {
     }
 
     /// 取当前请求的 CSRF 令牌；取不到返回 null（调用方按「缺令牌」处理，fail closed）。
-    static String resolve(HttpServletRequest request) {
+    public static String resolve(HttpServletRequest request) {
         CsrfToken token = asToken(request.getAttribute(CsrfToken.class.getName()));
         return token == null ? null : token.getToken();
     }

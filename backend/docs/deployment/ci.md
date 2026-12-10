@@ -5,10 +5,12 @@
 | Workflow | Job | 触发路径 | 步骤 |
 |---|---|---|---|
 | `sdk.yml` | SDK | `sdk/slotsyncjs/**`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`sdk.yml` 自身 | lint → tsc → 单测 → build（ESM 产物）→ 上传 `slotsyncjs-dist` |
-| `build.yml` | 网关 | `backend/**`、`build.yml` 自身 | Gradle test → bootJar → 上传 jar |
+| `build.yml` | 前端 | `backend/**`、`frontend/**`、`sdk/slotsyncjs/**`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`build.yml` 自身 | pnpm install → lint → vitest → build（Svelte 静态产物，workspace 引用 SDK）→ 上传 `slotsync-webui-dist` |
+| `build.yml` | 网关 | 同前端（`needs: frontend`） | 下载前端产物到 `frontend/dist` → Gradle test → bootJar（前端产物拷进 jar 的 `static/`）→ 上传 jar |
 | `build.yml` | 冒烟 | 同网关 | 下载 jar → `scripts/dev-up.sh` 起 MySQL/Redis → 复制 `application.yml.template` 启动 jar → 轮询 `/actuator/health` 至 200（~2 分钟超时）；失败 dump jar 与容器日志 |
-| 待建 | 前端 | `frontend/**`（或 SDK 变更） | lint → build（Svelte 静态产物，workspace 引用 SDK）→ 上传 artifact |
 
 - **SDK 与网关是独立 workflow，各自路径过滤**：backend 变更不跑 SDK，SDK 变更不跑网关；workflow 自身变更只触发对应流水线。
 - 前端经 workspace 直接引用 SDK 源码/本地构建，不经 npm；**npm 发布仅对外**（tag 触发，独立 release workflow）。
+- **前端与网关在同一条 `build.yml` 里串起来**：前端 job 产出静态产物，网关 job 下载后打进 jar；网关 job 不装 Node 工具链，前端构建失败在它自己的 job 里暴露。
+- 本地 `./gradlew build` 时，PATH 上有 pnpm 且工作区 `node_modules` 已安装就会先跑 `buildFrontend` 再 `copyFrontendDist`；都没有时后端仍可独立构建，WebUI 退化为服务端兜底页。
 - 开发期网关可用占位静态页，前端未就绪不阻塞后端 job。仅文档变更不触发构建。

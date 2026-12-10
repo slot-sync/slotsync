@@ -1,6 +1,7 @@
 # frontend — WebUI 设计
 
 > 数据面协议见 `backend/docs/api-reference/protocol-v1.md`，控制面 API 见 `backend/docs/api-reference/control-plane-v1.md`。
+> 当前已落地的部分（登录/注册页 + OAuth 授权确认页）见 `frontend/README.md`；本文其余功能面仍是 p1 计划。
 
 ## 1. 定位（p1 已定）
 

@@ -38,3 +38,59 @@ dependencies {
 tasks.withType<Test> {
     useJUnitPlatform()
 }
+
+/// 仓库根目录（Gradle 根工程就是 backend/）。
+val repoRoot = rootDir.parentFile
+
+/// 前端单页应用产物目录（`pnpm --filter slotsync-webui build` 的输出）。
+val frontendDist = repoRoot.resolve("frontend/dist")
+
+/// 前端产物在 jar 里的落点：classpath:/static/（Spring Boot 默认静态资源位置）。
+val frontendStatic = layout.buildDirectory.dir("generated/frontend-static")
+
+/// PATH 上是否有 pnpm（Windows 的可执行文件是 pnpm.cmd，Unix 是 pnpm）。
+fun pnpmOnPath(): Boolean {
+    val path = System.getenv("PATH") ?: return false
+    val names = listOf("pnpm", "pnpm.cmd", "pnpm.exe", "pnpm.bat")
+    return path.split(File.pathSeparatorChar).any { dir ->
+        names.any { name -> File(dir, name).isFile }
+    }
+}
+
+/// 能不能就地构建前端：pnpm 在 PATH 上，且工作区依赖已经装过（repoRoot/node_modules）。
+///
+/// CI 里前端由独立的 frontend job 构建，产物放回 frontend/dist 再交给后端打包，
+/// 后端 job 不装 Node 依赖，因此这里必须跳过，不能让后端构建依赖前端工具链。
+fun frontendBuildable(): Boolean = pnpmOnPath() && repoRoot.resolve("node_modules").isDirectory
+
+/// 可选任务：构建前端（需要 Node ≥ 22 与 pnpm）。
+///
+/// PATH 上没有 pnpm 时跳过：CI 里前端由独立的 frontend job 构建并把产物放回 frontend/dist，
+/// 本地没有 pnpm 时后端也能独立构建（WebUI 走服务端兜底页）。
+val buildFrontend = tasks.register<Exec>("buildFrontend") {
+    group = "build"
+    description = "构建前端单页应用（需要 pnpm）"
+    workingDir = repoRoot
+    commandLine("pnpm", "--filter", "slotsync-webui", "build")
+    onlyIf { frontendBuildable() }
+}
+
+/// 把前端产物拷进 jar；产物不存在时跳过（后端可以独立构建与部署，WebUI 走服务端兜底页）。
+val copyFrontendDist = tasks.register<Copy>("copyFrontendDist") {
+    group = "build"
+    description = "把 frontend/dist 复制到 jar 的 static/ 下"
+    dependsOn(buildFrontend)
+    from(frontendDist) {
+        include("index.html")
+        include("assets/**")
+    }
+    into(frontendStatic)
+    onlyIf { frontendDist.isDirectory }
+}
+
+tasks.named<ProcessResources>("processResources") {
+    dependsOn(copyFrontendDist)
+    from(frontendStatic) {
+        into("static")
+    }
+}

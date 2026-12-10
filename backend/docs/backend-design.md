@@ -62,6 +62,7 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 ## 4. 认证 / 限流 / 配额
 
 - **认证与授权**：网关兼 OAuth server（Spring Authorization Server）。邮箱密码注册/登录，授权码+PKCE 发 token（详见 `api-reference/oauth.md`）。数据面每请求校验 bearer token + 目标 cid 的 scope（`client:{cid}:read/write`），不足 → 403。token 可单独吊销。
+- **登录/注册页与授权页合一**：同一个前端应用（`frontend/`）同时提供登录/注册与 OAuth 授权确认页，产物打进网关 jar 的 `static/`；没有前端产物时后端退化为服务端直出的确认页与提示页（详见 `api-reference/oauth.md` §4）。
 - **安全套件后置**（p1 之后）：按 IP 最大重试防爆破、passkey、邮箱发信验证+重置密码、风控。p1 登录为裸邮箱密码，公网部署下为已接受的风险。
 - **限流**：经典已解问题，库托管（Bucket4j / Resilience4j 一个 filter），不手搓。user 维度；必须登录故 IP 维度不做（匿名爆破面留给 p2 安全套件）。限流预算是用户级的，**不下发给客户端**；预算应相对宽裕，给列表对账轮询留额度；客户端按自己的配置自律匹配。
 - **配额**：写路径字节数校验（按**实际接收到的字节数**计，chunked 传输同样计入，不信任 `Content-Length`），单 slot 上限超限 `413`；用户总字节配额超限 `507`（cid 细分出 p1）；限流 `429` 带 `Retry-After`。**p1 配额上限 yaml 写死**（单对象/用户总量）；已用量为数据面派生值（可全量重算）。配额判定只发生在数据面写路径（`/dp/v1/clients/**`），控制面端点不产生 `413`/`507`。
