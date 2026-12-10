@@ -42,6 +42,9 @@ slotsync:
     # 删除墓碑的 GC 周期：控制面删除 cid/账号后，数据面残留最长一个周期内被回收。
     tombstone-interval-ms: 600000
     tombstone-initial-delay-ms: 60000 # 启动后先等一会儿再跑，避开启动高峰
+    # 保留策略稀疏化周期（checkpoint 晋升 + 内容回收）
+    retention-interval-ms: 3600000
+    retention-initial-delay-ms: 120000
   cors:
     allowed-origins:
       - http://127.0.0.1:5173
