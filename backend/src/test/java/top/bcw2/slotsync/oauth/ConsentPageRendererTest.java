@@ -79,6 +79,28 @@ class ConsentPageRendererTest {
     }
 
     @Test
+    void marksRegisteredCidsAndExplainsWhichPolicyApplies() {
+        String html = renderer.render("webui", "SlotSync WebUI",
+                List.of(permission("alice", true, false, false, false, false),
+                        permission("bob", true, false, false, false, true)),
+                Set.of(), "alice@example.com", "state-1", null, CSRF_TOKEN);
+
+        assertThat(html).contains("<h2>bob<span class=\"tag\">已登记 · 沿用已保存的策略</span></h2>");
+        assertThat(html).contains("<h2>alice</h2>");
+        assertThat(html).contains("本次将新建 cid：alice，按上面的策略创建。");
+        assertThat(html).contains("已登记的 cid：bob 沿用已保存的策略");
+    }
+
+    @Test
+    void saysNoCidIsCreatedWhenEveryCidIsRegistered() {
+        String html = renderer.render("webui", "SlotSync WebUI",
+                List.of(permission("bob", true, false, false, false, true)),
+                Set.of(), "alice@example.com", "state-1", null, CSRF_TOKEN);
+
+        assertThat(html).contains("本次授权不新建 cid，沿用各 cid 已保存的策略");
+    }
+
+    @Test
     void escapesUntrustedValues() {
         String html = ConsentPageRenderer.errorPage("<script>alert(1)</script>");
         assertThat(html).doesNotContain("<script>alert(1)</script>");
@@ -103,6 +125,11 @@ class ConsentPageRendererTest {
 
     private static ConsentService.CidPermission permission(String cid, boolean read, boolean write,
             boolean grantedRead, boolean grantedWrite) {
-        return new ConsentService.CidPermission(cid, read, write, grantedRead, grantedWrite);
+        return permission(cid, read, write, grantedRead, grantedWrite, false);
+    }
+
+    private static ConsentService.CidPermission permission(String cid, boolean read, boolean write,
+            boolean grantedRead, boolean grantedWrite, boolean existing) {
+        return new ConsentService.CidPermission(cid, read, write, grantedRead, grantedWrite, existing);
     }
 }

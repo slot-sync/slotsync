@@ -13,11 +13,10 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
-import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
 
 /// 确认页的 CSRF 闭环：页面里渲染的令牌必须能被**真实的** `CsrfFilter` 校验通过。
 ///
-/// 用生产同款 `CsrfFilter` + `HttpSessionCsrfTokenRepository` + `XorCsrfTokenRequestAttributeHandler`
+/// 用生产同款 `CsrfFilter` + `HttpSessionCsrfTokenRepository` + `CsrfTokens.requestHandler()`
 /// （Spring Security 7 的默认配置）跑，避免"自己渲染自己解析"的假闭环；
 /// 缺令牌的提交必须在到达业务之前就被挡掉。
 class ConsentCsrfTest {
@@ -27,7 +26,7 @@ class ConsentCsrfTest {
     private final ConsentPageRenderer renderer = new ConsentPageRenderer("/oauth2/consent");
 
     ConsentCsrfTest() {
-        this.filter.setRequestHandler(new XorCsrfTokenRequestAttributeHandler());
+        this.filter.setRequestHandler(CsrfTokens.requestHandler());
     }
 
     @Test
@@ -38,7 +37,7 @@ class ConsentCsrfTest {
         this.filter.doFilter(get, new MockHttpServletResponse(), (request, response) -> {
             token[0] = CsrfTokens.resolve((HttpServletRequest) request);
             String html = this.renderer.render("webui", "SlotSync WebUI",
-                    List.of(new ConsentService.CidPermission("alice", true, false, false, false)),
+                    List.of(new ConsentService.CidPermission("alice", true, false, false, false, false)),
                     Set.of(), "alice@example.com", "state-1", null, token[0]);
             assertThat(html).contains("name=\"_csrf\" value=\"" + token[0] + "\"");
         });

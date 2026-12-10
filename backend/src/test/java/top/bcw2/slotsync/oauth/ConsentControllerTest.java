@@ -61,8 +61,10 @@ class ConsentControllerTest {
                 .andExpect(jsonPath("$.permissions[0].cid").value("alice"))
                 .andExpect(jsonPath("$.permissions[0].read").value(true))
                 .andExpect(jsonPath("$.permissions[0].write").value(false))
+                .andExpect(jsonPath("$.permissions[0].existing").value(false))
                 .andExpect(jsonPath("$.permissions[1].cid").value("bob"))
-                .andExpect(jsonPath("$.permissions[1].write").value(true));
+                .andExpect(jsonPath("$.permissions[1].write").value(true))
+                .andExpect(jsonPath("$.permissions[1].existing").value(true));
     }
 
     @Test
@@ -96,7 +98,8 @@ class ConsentControllerTest {
     @Test
     void approveReturnsTheAuthorizeFormFields() throws Exception {
         when(this.consents.approve(eq("webui"), eq("state-1"), any(), eq("{\"v\":1}"), eq("u1")))
-                .thenReturn(Set.of("client:alice:read", "openid"));
+                .thenReturn(new ConsentService.Approval(Set.of("client:alice:read", "openid"),
+                        List.of("alice"), List.of()));
 
         this.mvc.perform(post("/oauth2/consent").contentType(MediaType.APPLICATION_JSON)
                 .content("""
@@ -114,7 +117,11 @@ class ConsentControllerTest {
                 .andExpect(jsonPath("$.fields.state").value("state-1"))
                 .andExpect(jsonPath("$.fields.scope",
                         org.hamcrest.Matchers.containsInAnyOrder("client:alice:read", "openid")))
-                .andExpect(jsonPath("$.fields._csrf").value("csrf-token"));
+                .andExpect(jsonPath("$.fields._csrf").value("csrf-token"))
+                .andExpect(jsonPath("$.created_cids",
+                        org.hamcrest.Matchers.contains("alice")))
+                .andExpect(jsonPath("$.existing_cids",
+                        org.hamcrest.Matchers.empty()));
     }
 
     @Test
@@ -156,8 +163,8 @@ class ConsentControllerTest {
 
     private static ConsentService.Pending pending() {
         return new ConsentService.Pending("webui", "SlotSync WebUI", "u1", "state-1",
-                List.of(new ConsentService.CidPermission("alice", true, false, false, false),
-                        new ConsentService.CidPermission("bob", true, true, true, false)),
+                List.of(new ConsentService.CidPermission("alice", true, false, false, false, false),
+                        new ConsentService.CidPermission("bob", true, true, true, false, true)),
                 Set.of("client:alice:read"), "{\"v\":1}", "http://127.0.0.1:5173/cb");
     }
 }

@@ -2,6 +2,7 @@ package top.bcw2.slotsync.oauth;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -31,8 +32,12 @@ import top.bcw2.slotsync.cp.client.ClientService;
 ///
 /// 确认动作要按 authorize 扩展参数 `policy`（base64url(JSON)）**原子创建尚不存在的 cid**：
 /// - {@link #pending}：按 `state` 取回 SAS 暂存的授权请求，整理出 cid 权限点与策略预填内容；
-/// - {@link #approve}：校验勾选 ⊆ 请求 scope，用页面策略创建缺失 cid（已存在忽略）；
+/// - {@link #approve}：校验勾选 ⊆ 请求 scope（多勾选直接报错），用页面策略创建缺失 cid；
 /// - {@link #deny}：删掉暂存授权后回 `redirect_uri?error=access_denied&state=...`。
+///
+/// 页面上的策略只对**新建**的 cid 生效：已登记的 cid 沿用它自己已保存的策略
+/// （授权页改策略会波及别的使用者，改策略请走 `PUT /cp/v1/clients/{cid}/policy`），
+/// 哪些 cid 新建、哪些沿用由 {@link Approval} 如实带回给页面。
 ///
 /// 三步都不直接碰 SAS 的授权端点：批准后由调用方把 scope 集合交回
 /// `/oauth2/authorize`（服务端页面自动提交表单，WebUI 用 JSON 拿到同样的表单字段）。
@@ -86,8 +91,21 @@ public class ConsentService {
     /// @param write 请求里是否出现 `client:{cid}:write`
     /// @param grantedRead 历史是否已授予读权限
     /// @param grantedWrite 历史是否已授予写权限
+    /// @param existing 该 cid 是否已在用户自己的客户端登记里（已登记的 cid 沿用已保存的策略）
     public record CidPermission(String cid, boolean read, boolean write, boolean grantedRead,
-            boolean grantedWrite) {
+            boolean grantedWrite, boolean existing) {
+    }
+
+    /// 批准结果。
+    ///
+    /// @param scopes 要交回 SAS 授权端点的 scope 集合（含 OIDC 的 `openid`）
+    /// @param createdCids 本次按页面策略**新建**的 cid
+    /// @param existingCids 沿用已保存策略（没有新建）的 cid
+    public record Approval(Set<String> scopes, List<String> createdCids, List<String> existingCids) {
+    }
+
+    /// 新建/沿用策略的 cid 划分（内部用）。
+    private record CidOutcome(List<String> created, List<String> existing) {
     }
 
     /// 取出待确认的授权上下文；参数或授权请求不合法时抛 {@link ConsentException}。
@@ -116,15 +134,20 @@ public class ConsentService {
                 previous == null ? Set.of() : new LinkedHashSet<>(previous.getScopes());
         String clientName = StringUtils.hasText(registeredClient.getClientName())
                 ? registeredClient.getClientName() : registeredClient.getClientId();
-        List<CidPermission> permissions = permissions(requested, previouslyGranted);
+        List<CidPermission> permissions = permissions(requested, previouslyGranted, existingCids(username, requested));
         return new Pending(registeredClient.getClientId(), clientName, username, state, permissions,
                 previouslyGranted, decodePolicy(authorizationRequest), authorizationRequest.getRedirectUri());
     }
 
     /// 用户批准：校验勾选 ⊆ 请求 scope，按需用策略原子创建缺失 cid。
     ///
-    /// @return 最终要交回 SAS 授权端点的 scope 集合（含 OIDC 的 `openid`）
-    public Set<String> approve(String clientId, String state, Collection<String> scopes, String policy,
+    /// 勾选里出现**请求中没有**的 scope 一律报错（不静默丢弃）：确认页只授予
+    /// 请求方要过的 cid 权限点，多授予等于越权。
+    ///
+    /// @param scopes 用户勾选的权限点
+    /// @param policy 用户确认后的策略 JSON（只对**新建** cid 生效；已登记的 cid 沿用已保存的策略）
+    /// @return 批准结果：交回 SAS 的 scope 集合 + 新建/沿用策略的 cid
+    public Approval approve(String clientId, String state, Collection<String> scopes, String policy,
             String username) {
         if (!StringUtils.hasText(clientId) || !StringUtils.hasText(state)) {
             throw new ConsentException("缺少 client_id 或 state 参数");
@@ -146,9 +169,13 @@ public class ConsentService {
         Set<String> approved = new LinkedHashSet<>();
         if (scopes != null) {
             for (String scope : scopes) {
-                if (CidScopes.isValid(scope) && requested.contains(scope)) {
-                    approved.add(scope);
+                if (!requested.contains(scope)) {
+                    throw new ConsentException("请求了未授权的权限：" + scope);
                 }
+                if (!CidScopes.isValid(scope)) {
+                    throw new ConsentException("确认页只授予 cid 权限点：" + scope);
+                }
+                approved.add(scope);
             }
         }
         // OIDC：确认页只列 cid 权限点；用户允许 cid 权限时把请求里的 openid 一并提交，
@@ -159,8 +186,8 @@ public class ConsentService {
         if (approved.isEmpty()) {
             throw new ConsentException("至少选择一项要授予的权限");
         }
-        ensureClients(username, approved, policy);
-        return approved;
+        CidOutcome outcome = ensureClients(username, approved, policy);
+        return new Approval(approved, outcome.created(), outcome.existing());
     }
 
     /// 用户拒绝：删掉暂存授权后回 client 的 `error=access_denied`。
@@ -186,33 +213,53 @@ public class ConsentService {
     }
 
     /// 为勾选里尚不存在的 cid 用策略创建（幂等：已存在视为成功）。
-    private void ensureClients(String userId, Set<String> approved, String policy) {
-        Set<String> missing = new LinkedHashSet<>();
+    ///
+    /// 已登记的 cid **不动它的策略**：策略是这个 cid 对所有数据使用者的留存约定，
+    /// 在授权页改它会波及别的使用者；要改请走 `PUT /cp/v1/clients/{cid}/policy`。
+    /// 返回值把两种 cid 分开，页面与 WebUI 都要如实告知用户。
+    private CidOutcome ensureClients(String userId, Set<String> approved, String policy) {
+        List<String> created = new ArrayList<>();
+        List<String> existing = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
         for (String cid : CidScopes.groupByCid(approved).keySet()) {
-            if (!this.clients.exists(userId, cid)) {
+            if (this.clients.exists(userId, cid)) {
+                existing.add(cid);
+            } else {
                 missing.add(cid);
             }
         }
-        if (missing.isEmpty()) {
-            return;
-        }
-        if (!StringUtils.hasText(policy)) {
+        if (!missing.isEmpty() && !StringUtils.hasText(policy)) {
             throw new ConsentException("新建 cid 需要提供完整的策略 JSON");
         }
         for (String cid : missing) {
             try {
                 this.clients.create(userId, cid, policy);
+                created.add(cid);
             } catch (ApiException ex) {
-                // 并发下已被同一次确认创建：视为成功。
+                // 并发下已被同一次确认创建：视为成功（该 cid 已有自己的策略）。
                 if (ex.status() != HttpStatus.CONFLICT) {
                     throw new ConsentException(ex.getMessage());
                 }
+                existing.add(cid);
             }
         }
+        return new CidOutcome(List.copyOf(created), List.copyOf(existing));
+    }
+
+    /// 请求里出现、且用户已经登记过的 cid（这些 cid 沿用已保存的策略，不新建）。
+    private Set<String> existingCids(String userId, Set<String> requested) {
+        Set<String> existing = new LinkedHashSet<>();
+        for (String cid : CidScopes.groupByCid(requested).keySet()) {
+            if (this.clients.exists(userId, cid)) {
+                existing.add(cid);
+            }
+        }
+        return existing;
     }
 
     /// 把请求里的 scope 整理成按 cid 排序的权限点列表（页面顺序稳定）。
-    private static List<CidPermission> permissions(Set<String> requested, Set<String> previouslyGranted) {
+    private static List<CidPermission> permissions(Set<String> requested, Set<String> previouslyGranted,
+            Set<String> existingCids) {
         Map<String, Set<String>> grouped = CidScopes.groupByCid(requested);
         return grouped.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
@@ -221,7 +268,8 @@ public class ConsentService {
                     Set<String> modes = entry.getValue();
                     return new CidPermission(cid, modes.contains("read"), modes.contains("write"),
                             previouslyGranted.contains(CidScopes.read(cid)),
-                            previouslyGranted.contains(CidScopes.write(cid)));
+                            previouslyGranted.contains(CidScopes.write(cid)),
+                            existingCids.contains(cid));
                 })
                 .toList();
     }

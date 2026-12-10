@@ -7,6 +7,8 @@ export interface ConsentPermission {
   write: boolean;
   granted_read: boolean;
   granted_write: boolean;
+  /// 该 cid 是否已在用户自己的客户端登记里（已登记的 cid 沿用已保存的策略，授权页不新建）。
+  existing: boolean;
 }
 
 export interface ConsentContext {
@@ -34,6 +36,10 @@ export interface ApproveResult {
   action: string;
   method: string;
   fields: ApproveFields;
+  /// 本次按提交的策略新建的 cid。
+  created_cids: string[];
+  /// 沿用已保存策略（未新建）的 cid。
+  existing_cids: string[];
 }
 
 export interface DenyResult {

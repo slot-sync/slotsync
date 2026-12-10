@@ -7,7 +7,7 @@
 
 - **进 p1 主线**，**可视化要丰富**，**全权限**（读+写：编辑/删除 slot、吊销 token、账号管理）。
 - **Svelte，默认构建产物打包进网关 jar**（Spring Boot 静态资源，一个进程服务全部路径；可选独立静态部署+nginx 路径分流，仍同源）；会话用 httpOnly cookie，无跨域问题。与 sdk/slotsyncjs 共享协议客户端代码（monorepo workspace 引用）；构建产物同 run 进网关 jar（见 backend/docs/deployment/ci.md）。
-- **兼作 OAuth 登录/授权页**：enduser 登录时由网关 authorize 端点跳转到本页，认证后按 cid 勾选授权，完成后回跳 client。请求的 cid 尚不存在也可授出 scope，确认时同步创建（注册原子携带完整策略）。
+- **兼作 OAuth 登录/授权页**：enduser 登录时由网关 authorize 端点跳转到本页，认证后按 cid 勾选授权，完成后回跳 client。请求的 cid 尚不存在也可授出 scope，确认时同步创建（注册原子携带完整策略）；**已登记的 cid 不重复创建**，沿用各自已保存的策略（页面用徽标标出"已登记"，策略编辑区只在有待新建 cid 时出现）。
 - 调用边界：账号/凭证管理/cid 生命周期与策略写入/历史浏览/用量直打控制面（`/cp/v1`，会话 cookie）；slot 值读写引用 SDK 实例，不手打数据面。**多 cid = 多 SDK 实例**：SDK 实例单 cid，WebUI 从 cp 取 cid 列表，按所选 cid 构造/缓存对应实例（同一全 cid token 供各实例使用）。WebUI 自身作为预注册 OAuth client，PKCE 自签**用户全部 cid 读写 scope** 的 access token（跨 client 权限超出单 cid 应用）。
 - E2EE 后置 ⇒ p1 不考虑密文 slot 的展示问题。
 
@@ -15,7 +15,7 @@
 
 **p1：**
 
-- **登录/注册页**（兼 OAuth 授权页：展示 client 信息、按 cid 勾选权限点、解析 authorize `policy` 扩展参数预填策略表单（用户可改）、确认后提交授权（新 cid 同步创建，注册原子携带用户确认后的策略））
+- **登录/注册页**（兼 OAuth 授权页：展示 client 信息、按 cid 勾选权限点、解析 authorize `policy` 扩展参数预填策略表单（用户可改，仅对**待新建**的 cid 生效）、确认后提交授权（新 cid 同步创建，注册原子携带用户确认后的策略；已登记 cid 沿用已保存策略））
 - **token/设备管理**：已签发 OAuth token 的生命周期管理——活跃凭证列表（设备标识/granted scopes/创建与最后使用时间）、单设备吊销（D1「设备级凭证可吊销」的 UI 落点）；**WebUI 会话管理**为平行列表（`/cp/v1/sessions`，踢出指定 WebUI 登录），两套凭证不混管
 - **账号管理**：改密（`PUT /cp/v1/account/password`，成功后吊销全部凭证含当前会话）、注销账号（`DELETE /cp/v1/account`，级联删数据）
 - **cid 管理**：cid 列表 + 各自 slot 数/字节数；cid 删除（级联）；**cid 策略编辑**（完整策略 JSON，全部字段必传，控制面 policy API；策略修改仅限用户经 WebUI）

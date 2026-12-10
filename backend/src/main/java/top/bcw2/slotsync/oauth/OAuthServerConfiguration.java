@@ -210,7 +210,10 @@ public class OAuthServerConfiguration {
                         .permitAll()
                         .anyRequest().authenticated())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
-                .csrf(csrf -> csrf.ignoringRequestMatchers(csrfExemptEndpoints()))
+                // CSRF 令牌来源显式钉住：请求头 X-CSRF-TOKEN 优先，其次表单参数 _csrf
+                // （WebUI 的 XHR 走请求头，服务端直出页面走表单参数）。
+                .csrf(csrf -> csrf.ignoringRequestMatchers(csrfExemptEndpoints())
+                        .csrfTokenRequestHandler(CsrfTokens.requestHandler()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .exceptionHandling(exceptions -> exceptions
                         // 浏览器导航：跳 WebUI 登录页，并带上 continue（原授权请求）。

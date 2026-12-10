@@ -20,6 +20,8 @@
     access: 'read' | 'write';
     label: string;
     state: RowState;
+    /// 该 cid 是否已登记（已登记的 cid 沿用已保存的策略，授权页不新建）。
+    existing: boolean;
   }
 
   const params = new URLSearchParams(window.location.search);
@@ -34,6 +36,14 @@
   let policyErrors = $state<string[]>([]);
 
   const rows = $derived(context ? buildRows(context.permissions) : []);
+  /// 本次要新建的 cid（策略只对它们生效）。
+  const newCids = $derived(
+    (context?.permissions ?? []).filter((permission) => !permission.existing).map((permission) => permission.cid),
+  );
+  /// 已登记的 cid：沿用各 cid 已保存的策略。
+  const existingCids = $derived(
+    (context?.permissions ?? []).filter((permission) => permission.existing).map((permission) => permission.cid),
+  );
 
   onMount(() => {
     void load();
@@ -45,16 +55,16 @@
     const result: ScopeRow[] = [];
     for (const permission of permissions) {
       if (permission.read) {
-        result.push({ scope: readScope(permission.cid), cid: permission.cid, access: 'read', label: '读取', state: 'requested' });
+        result.push({ scope: readScope(permission.cid), cid: permission.cid, access: 'read', label: '读取', state: 'requested', existing: permission.existing });
       } else if (permission.granted_read) {
-        result.push({ scope: readScope(permission.cid), cid: permission.cid, access: 'read', label: '读取', state: 'granted' });
+        result.push({ scope: readScope(permission.cid), cid: permission.cid, access: 'read', label: '读取', state: 'granted', existing: permission.existing });
       } else if (permission.write) {
-        result.push({ scope: readScope(permission.cid), cid: permission.cid, access: 'read', label: '读取', state: 'implied' });
+        result.push({ scope: readScope(permission.cid), cid: permission.cid, access: 'read', label: '读取', state: 'implied', existing: permission.existing });
       }
       if (permission.write) {
-        result.push({ scope: writeScope(permission.cid), cid: permission.cid, access: 'write', label: '写入', state: 'requested' });
+        result.push({ scope: writeScope(permission.cid), cid: permission.cid, access: 'write', label: '写入', state: 'requested', existing: permission.existing });
       } else if (permission.granted_write) {
-        result.push({ scope: writeScope(permission.cid), cid: permission.cid, access: 'write', label: '写入', state: 'granted' });
+        result.push({ scope: writeScope(permission.cid), cid: permission.cid, access: 'write', label: '写入', state: 'granted', existing: permission.existing });
       }
     }
     return result;
@@ -98,11 +108,16 @@
       error = '请至少选择一项要授予的权限。';
       return;
     }
-    const check = validatePolicy(policyJson);
-    policyErrors = check.errors;
-    if (!check.ok) {
-      error = '策略不合法，请修正后再授权。';
-      return;
+    // 策略只对本次要新建的 cid 生效；已登记的 cid 沿用已保存的策略，不重复校验。
+    let policy: string | null = null;
+    if (newCids.length > 0) {
+      const check = validatePolicy(policyJson);
+      policyErrors = check.errors;
+      if (!check.ok) {
+        error = '策略不合法，请修正后再授权。';
+        return;
+      }
+      policy = policyJson;
     }
     busy = true;
     error = null;
@@ -112,7 +127,7 @@
         oauthState,
         csrfToken: context.csrf_token,
         scopes,
-        policy: policyJson,
+        policy,
       });
       submitAuthorizationForm(result);
     } catch (cause) {
@@ -169,30 +184,48 @@
               </span>
             {/if}
             <div class="scope__body">
-              <div class="scope__title">{row.cid} · {row.label}</div>
+              <div class="scope__title">
+                {row.cid} · {row.label}
+                {#if row.existing}
+                  <span class="tag">已登记 · 沿用已保存的策略</span>
+                {/if}
+              </div>
               <div class="scope__meta mono">{row.scope}</div>
             </div>
           </li>
         {/each}
       </ul>
 
-      <details>
-        <summary>cid 留存策略（完整 JSON，全部字段必传）</summary>
-        <p class="hint">新建 cid 时会按这份策略创建；修改后随授权一起提交。</p>
-        <div class="field">
-          <textarea bind:value={policyJson} spellcheck="false" aria-label="策略 JSON"></textarea>
-        </div>
-        {#if policyErrors.length > 0}
-          <ul class="errors">
-            {#each policyErrors as item (item)}
-              <li>{item}</li>
-            {/each}
-          </ul>
-        {/if}
-        <button class="button--ghost" type="button" onclick={() => (policyJson = defaultPolicyJson())}>
-          恢复默认策略
-        </button>
-      </details>
+      {#if newCids.length > 0}
+        <details>
+          <summary>cid 留存策略（完整 JSON，全部字段必传）</summary>
+          <p class="hint">
+            新建 cid 时会按这份策略创建；修改后随授权一起提交。本次新建：
+            <span class="mono">{newCids.join('、')}</span>
+            {#if existingCids.length > 0}
+              ；已登记（沿用已保存的策略）：
+              <span class="mono">{existingCids.join('、')}</span>
+            {/if}
+          </p>
+          <div class="field">
+            <textarea bind:value={policyJson} spellcheck="false" aria-label="策略 JSON"></textarea>
+          </div>
+          {#if policyErrors.length > 0}
+            <ul class="errors">
+              {#each policyErrors as item (item)}
+                <li>{item}</li>
+              {/each}
+            </ul>
+          {/if}
+          <button class="button--ghost" type="button" onclick={() => (policyJson = defaultPolicyJson())}>
+            恢复默认策略
+          </button>
+        </details>
+      {:else}
+        <p class="hint">
+          本次授权不新建 cid，沿用各 cid 已保存的策略（如需修改请到账户设置里改策略）。
+        </p>
+      {/if}
 
       <div class="actions">
         <button class="button--danger" type="button" disabled={busy} onclick={() => void deny()}>拒绝</button>

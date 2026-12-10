@@ -309,6 +309,17 @@ button:disabled {
   color: var(--fg-muted);
 }
 
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 details {
   margin-top: 18px;
   border: 1px solid var(--border);

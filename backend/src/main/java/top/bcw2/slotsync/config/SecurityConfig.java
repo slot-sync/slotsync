@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.ObjectMapper;
 import top.bcw2.slotsync.common.ApiError;
 import top.bcw2.slotsync.oauth.CidScopeAuthorizationManager;
+import top.bcw2.slotsync.oauth.CsrfTokens;
 import top.bcw2.slotsync.oauth.OAuthErrorWriter;
 import top.bcw2.slotsync.oauth.QuotaFilter;
 import top.bcw2.slotsync.oauth.RateLimitFilter;
@@ -116,6 +117,8 @@ public class SecurityConfig {
     @Order(Ordered.HIGHEST_PRECEDENCE + 3)
     SecurityFilterChain defaultSecurityFilterChain(HttpSecurity http, SessionService sessions) throws Exception {
         http.authorizeHttpRequests(a -> a.anyRequest().permitAll())
+            // CSRF 令牌来源与 SAS 链一致：请求头 X-CSRF-TOKEN 优先，其次表单参数 _csrf。
+            .csrf(csrf -> csrf.csrfTokenRequestHandler(CsrfTokens.requestHandler()))
             .formLogin(form -> form
                     .loginPage("/login")
                     .successHandler(new SessionTrackingSuccessHandler(sessions)));

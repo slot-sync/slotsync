@@ -102,15 +102,24 @@ class ConsentServiceTest {
     }
 
     @Test
-    void approveKeepsOnlyRequestedScopes() {
+    void approveRejectsScopesOutsideTheRequest() {
         stubPending(Set.of("client:alice:read"));
-        when(this.clients.exists("u1", "alice")).thenReturn(true);
 
-        Set<String> approved = this.service.approve("webui", "state-1",
-                List.of("client:alice:read", "client:mallory:write"), null, "u1");
+        assertThatThrownBy(() -> this.service.approve("webui", "state-1",
+                List.of("client:alice:read", "client:mallory:write"), null, "u1"))
+                .isInstanceOf(ConsentException.class)
+                .hasMessageContaining("client:mallory:write");
 
-        assertThat(approved).containsExactly("client:alice:read");
         verify(this.clients, never()).create(eq("u1"), eq("mallory"), any());
+    }
+
+    @Test
+    void approveRejectsScopesThatAreNotCidPermissions() {
+        stubPending(Set.of("client:alice:read", "profile"));
+
+        assertThatThrownBy(() -> this.service.approve("webui", "state-1", List.of("profile"), null, "u1"))
+                .isInstanceOf(ConsentException.class)
+                .hasMessageContaining("cid 权限点");
     }
 
     @Test
@@ -118,9 +127,10 @@ class ConsentServiceTest {
         stubPending(Set.of("client:alice:read", "openid"));
         when(this.clients.exists("u1", "alice")).thenReturn(true);
 
-        Set<String> approved = this.service.approve("webui", "state-1", List.of("client:alice:read"), null, "u1");
+        ConsentService.Approval approved = this.service.approve("webui", "state-1",
+                List.of("client:alice:read"), null, "u1");
 
-        assertThat(approved).containsExactlyInAnyOrder("client:alice:read", "openid");
+        assertThat(approved.scopes()).containsExactlyInAnyOrder("client:alice:read", "openid");
     }
 
     @Test
@@ -137,9 +147,38 @@ class ConsentServiceTest {
         stubPending(Set.of("client:alice:read"));
         when(this.clients.exists("u1", "alice")).thenReturn(false);
 
-        this.service.approve("webui", "state-1", List.of("client:alice:read"), POLICY, "u1");
+        ConsentService.Approval approved = this.service.approve("webui", "state-1",
+                List.of("client:alice:read"), POLICY, "u1");
 
         verify(this.clients).create("u1", "alice", POLICY);
+        assertThat(approved.createdCids()).containsExactly("alice");
+        assertThat(approved.existingCids()).isEmpty();
+    }
+
+    @Test
+    void approveKeepsTheSavedPolicyOfRegisteredCids() {
+        stubPending(Set.of("client:alice:read"));
+        when(this.clients.exists("u1", "alice")).thenReturn(true);
+
+        ConsentService.Approval approved = this.service.approve("webui", "state-1",
+                List.of("client:alice:read"), POLICY, "u1");
+
+        // 已登记的 cid 沿用自己已保存的策略：授权页不覆盖它，也不需要策略。
+        verify(this.clients, never()).create(any(), any(), any());
+        assertThat(approved.createdCids()).isEmpty();
+        assertThat(approved.existingCids()).containsExactly("alice");
+    }
+
+    @Test
+    void pendingFlagsAlreadyRegisteredCids() {
+        stubPending(Set.of("client:alice:read", "client:bob:read"));
+        when(this.clients.exists("u1", "alice")).thenReturn(true);
+        when(this.clients.exists("u1", "bob")).thenReturn(false);
+
+        ConsentService.Pending pending = this.service.pending("webui", "state-1", "u1");
+
+        assertThat(pending.permissions()).extracting(ConsentService.CidPermission::existing)
+                .containsExactly(true, false);
     }
 
     @Test

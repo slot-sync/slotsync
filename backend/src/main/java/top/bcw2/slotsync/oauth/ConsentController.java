@@ -58,7 +58,10 @@ public class ConsentController {
     }
 
     /// 单个 cid 的可授权权限点。
-    public record Permission(String cid, boolean read, boolean write, boolean granted_read, boolean granted_write) {
+    ///
+    /// @param existing 该 cid 是否已登记（已登记的 cid 沿用已保存的策略，不新建）
+    public record Permission(String cid, boolean read, boolean write, boolean granted_read, boolean granted_write,
+            boolean existing) {
     }
 
     /// WebUI 提交的确认决定。
@@ -71,7 +74,11 @@ public class ConsentController {
     }
 
     /// 批准结果：把表单字段交给 WebUI，由它代浏览器 POST 回授权端点。
-    public record ApproveResult(String decision, String action, String method, Map<String, Object> fields) {
+    ///
+    /// @param created_cids 本次按策略新建的 cid
+    /// @param existing_cids 沿用已保存策略（没有新建）的 cid
+    public record ApproveResult(String decision, String action, String method, Map<String, Object> fields,
+            List<String> created_cids, List<String> existing_cids) {
     }
 
     /// 拒绝结果：回跳地址。
@@ -115,7 +122,7 @@ public class ConsentController {
             ConsentService.Pending pending = this.consents.pending(clientId, state, authentication.getName());
             List<Permission> permissions = pending.permissions().stream()
                     .map(permission -> new Permission(permission.cid(), permission.read(), permission.write(),
-                            permission.grantedRead(), permission.grantedWrite()))
+                            permission.grantedRead(), permission.grantedWrite(), permission.existing()))
                     .toList();
             ConsentContext context = new ConsentContext(pending.clientId(), pending.clientName(), pending.username(),
                     pending.state(), pending.redirectUri(), permissions, pending.previouslyGranted(),
@@ -143,7 +150,8 @@ public class ConsentController {
                 String redirect = this.consents.deny(clientId, state);
                 return ResponseEntity.status(HttpStatus.FOUND).header("Location", redirect).build();
             }
-            Set<String> approved = this.consents.approve(clientId, state, scopes, policy, authentication.getName());
+            Set<String> approved = this.consents.approve(clientId, state, scopes, policy, authentication.getName())
+                    .scopes();
             return html(HttpStatus.OK, authorizeSubmitPage(clientId, state, approved, CsrfTokens.resolve(request)));
         } catch (ConsentException ex) {
             return html(HttpStatus.BAD_REQUEST, ConsentPageRenderer.errorPage(ex.getMessage()));
@@ -170,8 +178,8 @@ public class ConsentController {
                 return json(HttpStatus.BAD_REQUEST,
                         Map.of("error", "invalid_request", "message", "未知的 decision： " + decision.decision()));
             }
-            Set<String> approved = this.consents.approve(decision.client_id(), decision.state(), decision.scopes(),
-                    decision.policy(), authentication.getName());
+            ConsentService.Approval approval = this.consents.approve(decision.client_id(), decision.state(),
+                    decision.scopes(), decision.policy(), authentication.getName());
             Map<String, Object> fields = new LinkedHashMap<>();
             String csrfToken = CsrfTokens.resolve(request);
             if (StringUtils.hasText(csrfToken)) {
@@ -179,9 +187,9 @@ public class ConsentController {
             }
             fields.put("client_id", decision.client_id());
             fields.put("state", decision.state());
-            fields.put("scope", List.copyOf(approved));
+            fields.put("scope", List.copyOf(approval.scopes()));
             ApproveResult result = new ApproveResult("approve", this.consents.authorizationEndpoint(), "POST",
-                    fields);
+                    fields, approval.createdCids(), approval.existingCids());
             return json(HttpStatus.OK, result);
         } catch (ConsentException ex) {
             return json(HttpStatus.BAD_REQUEST, Map.of("error", "invalid_request", "message", ex.getMessage()));

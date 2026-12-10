@@ -9,7 +9,7 @@
 |---|---|
 | `src/App.svelte` | 按 `location.pathname` 分派：`/oauth2/consent` → 授权视图，其余 → 登录/注册视图 |
 | `src/views/AuthView.svelte` | 登录/注册表单；有 `continue` 时先展示"某应用正在申请什么权限" |
-| `src/views/ConsentView.svelte` | 按 cid 勾选授权点、预览/改写策略、批准或拒绝 |
+| `src/views/ConsentView.svelte` | 按 cid 勾选授权点、预览/改写策略、批准或拒绝；已登记的 cid 显示"沿用已保存的策略"徽标且不提供策略编辑 |
 | `src/lib/api.ts` | `requestJson` / `ApiError`：统一错误体 `{error, message}`、同源 cookie |
 | `src/lib/account.ts` | `/cp/v1/account/*` 调用与密码策略预校验 |
 | `src/lib/consent.ts` | `/oauth2/consent` 的上下文、决定提交与回跳表单 |
@@ -37,13 +37,13 @@ pnpm --filter slotsync-webui build # 产物在 frontend/dist
 | 登录 | `POST /cp/v1/account/login` | body `{email, password}` → `200 {user_id}`；会话是 httpOnly cookie |
 | 登出 | `POST /cp/v1/account/logout` | `204` |
 | 当前用户 | `GET /cp/v1/account/me` | `{user_id, email, created_at}` |
-| 授权上下文 | `GET /oauth2/consent?client_id=…&state=…` | `Accept: application/json` → 确认上下文（含 `csrf_token`、`policy`、`permissions[]`） |
-| 批准 | `POST /oauth2/consent`（JSON） | `{decision:"approve", client_id, state, scopes, policy}` → `{action, method, fields}`，用隐藏表单 POST 回 `/oauth2/authorize` |
+| 授权上下文 | `GET /oauth2/consent?client_id=…&state=…` | `Accept: application/json` → 确认上下文（含 `csrf_token`、`policy`、`permissions[]`；每个权限点带 `existing` = 该 cid 是否已登记） |
+| 批准 | `POST /oauth2/consent`（JSON） | `{decision:"approve", client_id, state, scopes, policy}` → `{action, method, fields, created_cids, existing_cids}`，用隐藏表单 POST 回 `/oauth2/authorize` |
 | 拒绝 | `POST /oauth2/consent`（JSON） | `{decision:"deny", client_id, state}` → `{redirect}`，前端跳该地址 |
 
 - **未登录**：授权上下文返回 `401` → 前端跳 `/login?continue=<当前地址>`；后端导航 `/oauth2/consent` 未登录时也会 `302` 到同一入口。
 - **CSRF**：确认上下文里的 `csrf_token` 是掩码令牌，批准时既可放在 `X-CSRF-TOKEN` 头，也可随回跳表单的 `_csrf` 字段提交。
-- **策略**：上下文里的 `policy` 是 authorize 扩展参数解码后的 JSON，用户改完再提交；注册新 cid 时携带的是**用户确认后的策略**。
+- **策略**：上下文里的 `policy` 是 authorize 扩展参数解码后的 JSON，用户改完再提交；注册新 cid 时携带的是**用户确认后的策略**。**已登记的 cid 沿用各自已保存的策略**——本次不重建、不改策略，页面只在有待新建 cid 时显示策略编辑区。
 
 ## 4. 产物如何进 jar
 
@@ -67,4 +67,5 @@ cd backend && ./gradlew bootJar      # → backend/build/libs/slotsync-0.0.1-SNA
 
 > 开发模式（`pnpm --filter slotsync-webui dev`）下 `/oauth2/consent` 同路径既是 SPA 页面又是 JSON 接口：
 > `vite.config.ts` 按 `Accept` 分流——文档导航（`text/html`）回落到 `index.html`，XHR（`application/json`）代理到后端。
+> 回退只对 `/oauth2/consent` 生效（`src/dev-proxy.ts` 的 `spaFallbackPath`）：`/oauth2/authorize`、`/oauth2/token` 等必须回到后端，否则 authorize 的 `state`/`policy` 参数会被回退吃掉。
 

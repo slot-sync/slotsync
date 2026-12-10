@@ -161,13 +161,15 @@ class AuthorizeConsentFlowIntegrationTest {
         String consentState = startAuthorization(encode(policy));
         when(this.clients.exists(USER_ID, CID)).thenReturn(false);
 
-        Set<String> approved = this.consentService.approve(CLIENT_ID, consentState, List.of(READ_SCOPE), policy,
-                USER_ID);
+        ConsentService.Approval approved = this.consentService.approve(CLIENT_ID, consentState, List.of(READ_SCOPE),
+                policy, USER_ID);
 
         // 请求里带 openid 时一并提交，id_token 才会签发。
-        assertThat(approved).containsExactlyInAnyOrder(READ_SCOPE, OidcScopes.OPENID);
+        assertThat(approved.scopes()).containsExactlyInAnyOrder(READ_SCOPE, OidcScopes.OPENID);
         // 注册原子携带用户确认后的策略（不是客户端原样传的那份）。
         verify(this.clients).create(USER_ID, CID, policy);
+        assertThat(approved.createdCids()).containsExactly(CID);
+        assertThat(approved.existingCids()).isEmpty();
     }
 
     @Test

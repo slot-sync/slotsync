@@ -25,11 +25,15 @@ public final class ConsentPageRenderer {
         this.actionUrl = actionUrl;
     }
 
-    /// @param permissions 请求里出现的 cid 权限点（含历史已授权标记）
+    /// @param permissions 请求里出现的 cid 权限点（含历史已授权标记与是否已登记）
     /// @param csrfToken 回填到表单的 CSRF 令牌（null 表示本次渲染没有令牌，提交会被拒）
     public String render(String clientId, String clientName, List<ConsentService.CidPermission> permissions,
             Set<String> previouslyGranted, String username, String state, String policyJson, String csrfToken) {
         String policy = policyJson == null ? "" : policyJson;
+        List<String> newCids = permissions.stream().filter(permission -> !permission.existing())
+                .map(ConsentService.CidPermission::cid).toList();
+        List<String> existingCids = permissions.stream().filter(ConsentService.CidPermission::existing)
+                .map(ConsentService.CidPermission::cid).toList();
         StringBuilder html = new StringBuilder(4096);
         html.append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n")
                 .append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
@@ -40,6 +44,8 @@ public final class ConsentPageRenderer {
                 .append("h1{font-size:20px;margin:0 0 8px}p.lead{margin:0 0 24px;color:#57606a;line-height:1.6}")
                 .append(".cid{border:1px solid #e3e6ea;border-radius:8px;padding:12px 16px;margin-bottom:12px}")
                 .append(".cid h2{font-size:14px;margin:0 0 8px;font-family:ui-monospace,monospace}")
+                .append(".cid h2 .tag{font-family:system-ui,sans-serif;font-size:12px;color:#57606a;margin-left:8px}")
+                .append(".hint{font-size:13px;color:#57606a;line-height:1.6}")
                 .append("label{display:flex;gap:8px;align-items:center;margin:6px 0;font-size:14px}")
                 .append("label.policy{display:block;margin-top:24px}")
                 .append("label.policy span{display:block;margin-bottom:8px;color:#57606a}")
@@ -60,7 +66,11 @@ public final class ConsentPageRenderer {
                 .append("<input type=\"hidden\" name=\"state\" value=\"").append(HtmlUtils.htmlEscape(state)).append("\">\n");
         for (ConsentService.CidPermission permission : permissions) {
             String cid = permission.cid();
-            html.append("<section class=\"cid\">\n<h2>").append(HtmlUtils.htmlEscape(cid)).append("</h2>\n");
+            html.append("<section class=\"cid\">\n<h2>").append(HtmlUtils.htmlEscape(cid));
+            if (permission.existing()) {
+                html.append("<span class=\"tag\">已登记 · 沿用已保存的策略</span>");
+            }
+            html.append("</h2>\n");
             if (permission.read()) {
                 html.append(checkbox(cid, false, true, true, false));
             } else if (permission.grantedRead()) {
@@ -74,16 +84,33 @@ public final class ConsentPageRenderer {
             }
             html.append("</section>\n");
         }
-        html.append("<label class=\"policy\" for=\"policy\"><span>数据策略 JSON（仅新建 cid 时使用；已有 cid 忽略。可在提交前修改）</span>")
+        html.append("<label class=\"policy\" for=\"policy\"><span>数据策略 JSON（用于新建 cid，可在提交前修改）</span>")
                 .append("<textarea id=\"policy\" name=\"policy\" rows=\"12\" spellcheck=\"false\"")
                 .append(" placeholder=\"{}  // 完整策略 JSON，例如 {&quot;v&quot;:1,...}\">")
                 .append(HtmlUtils.htmlEscape(policy))
                 .append("</textarea></label>\n")
+                .append("<p class=\"hint\">")
+                .append(HtmlUtils.htmlEscape(policyHint(newCids, existingCids)))
+                .append("</p>\n")
                 .append("<div class=\"actions\">\n")
                 .append("<button class=\"primary\" type=\"submit\">允许所选权限</button>\n")
                 .append("<button class=\"secondary\" type=\"submit\" name=\"cancel\" value=\"1\">拒绝</button>\n")
                 .append("</div>\n</form>\n</main>\n</body>\n</html>\n");
         return html.toString();
+    }
+
+    /// 策略提示：说清楚这份策略会落到哪些 cid 上，哪些 cid 沿用已保存的策略。
+    private static String policyHint(List<String> newCids, List<String> existingCids) {
+        if (newCids.isEmpty()) {
+            return "本次授权不新建 cid，沿用各 cid 已保存的策略（如需修改请到账户设置里改策略）。";
+        }
+        StringBuilder hint = new StringBuilder("本次将新建 cid：").append(String.join("、", newCids))
+                .append("，按上面的策略创建。");
+        if (!existingCids.isEmpty()) {
+            hint.append("已登记的 cid：").append(String.join("、", existingCids))
+                    .append(" 沿用已保存的策略（如需修改请到账户设置里改策略）。");
+        }
+        return hint.toString();
     }
 
     /// CSRF 隐藏域：令牌为空时不渲染（提交会被 Spring Security 拒绝，fail closed）。

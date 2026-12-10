@@ -43,7 +43,7 @@ const CONTEXT: ConsentContext = {
   username: 'user-1',
   state: 'state-1',
   redirect_uri: 'https://app.example.com/callback',
-  permissions: [{ cid: 'cid-1', read: true, write: false, granted_read: false, granted_write: false }],
+  permissions: [{ cid: 'cid-1', read: true, write: false, granted_read: false, granted_write: false, existing: false }],
   previously_granted: [],
   policy: '{"v":1}',
   csrf_token: 'csrf-1',
@@ -163,6 +163,8 @@ describe('submitAuthorizationForm', () => {
         state: 'state-1',
         scope: ['client:cid-1:read', 'client:cid-1:write'],
       },
+      created_cids: ['cid-1'],
+      existing_cids: [],
     });
 
     const form = created.get('form')?.[0];
