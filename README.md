@@ -51,7 +51,7 @@ flowchart TB
 ## 仓库结构（monorepo）
 
 | 目录 | 内容 | 技术栈 |
-|---|---|---|
+| --- | --- | --- |
 | `backend/` | 网关 + 存储 + 控制面（含协议/设计/plan 文档） | Java 25、Spring Boot 4、Spring Security、Authorization Server、MySQL ×2、Redis |
 | `sdk/slotsyncjs/` | 浏览器 SDK（npm 包发布） | TypeScript |
 | `frontend/` | WebUI（管理 + 可视化 + OAuth 登录/授权页） | Svelte（默认打包进网关 jar，同源） |
