@@ -13,3 +13,4 @@ backend/src/main/resources/application.yml
 
 .vscode
 backend/logs
+dump.rdb

@@ -5,6 +5,7 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -179,6 +180,26 @@ public class JdbcSlotStorage implements SlotStorage {
                 "SELECT COALESCE(SUM(size), 0) FROM slot_version WHERE user_id = ? AND content_reclaimed = 0",
                 Long.class, userId);
         return sum == null ? 0L : sum;
+    }
+
+    @Override
+    public List<HeatmapDay> heatmap(String userId, String cid, LocalDate start, LocalDate end) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT day, SUM(hits) AS hits FROM slot_heat WHERE user_id = ? AND day BETWEEN ? AND ?");
+        if (cid != null) {
+            sql.append(" AND cid = ?");
+        }
+        sql.append(" GROUP BY day ORDER BY day");
+        List<Object> args = new ArrayList<>();
+        args.add(userId);
+        args.add(start);
+        args.add(end);
+        if (cid != null) {
+            args.add(cid);
+        }
+        return jdbc.query(sql.toString(),
+                (rs, rowNum) -> new HeatmapDay(rs.getDate("day").toLocalDate(), rs.getLong("hits")),
+                args.toArray());
     }
 
     @Override
