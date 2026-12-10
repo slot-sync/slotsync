@@ -113,6 +113,12 @@ class RetentionSchedulerTest {
         }
 
         @Override
+        public java.util.List<top.bcw2.slotsync.storage.HeatmapDay> heatmap(
+                String user, String cid, java.time.LocalDate start, java.time.LocalDate end) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public long put(String user, String cid, String sid, byte[] content) {
             throw new UnsupportedOperationException();
         }

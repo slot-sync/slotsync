@@ -1,5 +1,6 @@
 package top.bcw2.slotsync.storage;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /// 存储 backend 接口（MySQL 唯一数据源；方言 SQL 收口于实现类）。
@@ -44,6 +45,13 @@ public interface SlotStorage {
 
     /// 该用户全部 cid 的保留字节合计 = 用户总用量（`GET /cp/v1/usage` 的 `used_bytes`）。
     long totalBytes(String userId);
+
+    /// 热力图：按天汇总活动次数（`slot_heat.hits` 之和，只读聚合表，不扫版本元数据）。
+    ///
+    /// @param cid 只统计该 cid；null 表示该用户全部 cid
+    /// @param start 起始日期（含）
+    /// @param end 结束日期（含）
+    List<HeatmapDay> heatmap(String userId, String cid, LocalDate start, LocalDate end);
 
     /// 晋升为 checkpoint（单调，一旦为 true 永久为 true）。
     void markCheckpoints(List<Long> versionIds);
