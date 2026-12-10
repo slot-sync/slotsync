@@ -1,9 +1,11 @@
 package top.bcw2.slotsync.oauth;
 
 import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -13,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 import org.springframework.security.oauth2.core.endpoint.OAuth2ParameterNames;
 import org.springframework.security.oauth2.server.authorization.OAuth2Authorization;
@@ -24,6 +27,8 @@ import org.springframework.security.oauth2.server.authorization.client.Registere
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
 import org.springframework.security.web.util.UrlUtils;
+import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
+import org.springframework.security.web.savedrequest.SavedRequest;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -61,8 +66,6 @@ public class ConsentPageController {
 
     private final ClientService clients;
 
-    private final ConsentPageRenderer renderer;
-
     private final String authorizationEndpoint;
 
     public ConsentPageController(RegisteredClientRepository registeredClientRepository,
@@ -73,46 +76,120 @@ public class ConsentPageController {
         this.authorizationConsentService = authorizationConsentService;
         this.authorizationService = authorizationService;
         this.clients = clients;
-        this.renderer = new ConsentPageRenderer("/oauth2/consent");
         this.authorizationEndpoint = authorizationServerSettings.getAuthorizationEndpoint();
     }
 
     @GetMapping("/oauth2/consent")
-    public ResponseEntity<String> consentPage(@RequestParam(name = "client_id", required = false) String clientId,
+    public ResponseEntity<?> consentPage(@RequestParam(name = "client_id", required = false) String clientId,
             @RequestParam(name = "state", required = false) String state,
             Authentication authentication, HttpServletRequest request) {
         if (!StringUtils.hasText(clientId) || !StringUtils.hasText(state)) {
             return html(HttpStatus.BAD_REQUEST, ConsentPageRenderer.errorPage("缺少 client_id 或 state 参数"));
         }
-        if (authentication == null || !authentication.isAuthenticated()) {
+        if (authentication == null || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken) {
             return redirectToLogin(request);
+        }
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .header("Location", UriComponentsBuilder.fromPath("/")
+                        .queryParam("oauth", "consent")
+                        .queryParam("client_id", clientId)
+                        .queryParam("state", state)
+                        .build().encode().toUriString())
+                .cacheControl(CacheControl.noStore())
+                .build();
+    }
+
+    /// Supplies only the current authenticated user's pending request to the WebUI consent screen.
+    @GetMapping("/oauth2/consent/data")
+    public ResponseEntity<?> consentData(@RequestParam(name = "client_id", required = false) String clientId,
+            @RequestParam(name = "state", required = false) String state,
+            Authentication authentication, HttpServletRequest request) {
+        if (authentication == null || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).cacheControl(CacheControl.noStore())
+                    .body(Map.of("error", "unauthorized", "message", "请先登录后再授权"));
+        }
+        try {
+            ConsentData data = findConsentData(clientId, state, authentication, request);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(data);
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+                    .body(Map.of("error", "invalid_request", "message", ex.getMessage()));
+        }
+    }
+
+    /// Completes the login initiated by the OAuth authorize endpoint, returning to its saved request.
+    @GetMapping("/oauth2/resume")
+    public ResponseEntity<Void> resumeOAuth(Authentication authentication, HttpServletRequest request,
+            jakarta.servlet.http.HttpServletResponse response) {
+        HttpSessionRequestCache requestCache = new HttpSessionRequestCache();
+        if (authentication == null || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken) {
+            return ResponseEntity.status(HttpStatus.FOUND).header("Location", "/?oauth=login").build();
+        }
+        SavedRequest saved = requestCache.getRequest(request, response);
+        if (saved == null || !StringUtils.hasText(saved.getRedirectUrl())) {
+            return ResponseEntity.status(HttpStatus.FOUND).header("Location", "/").build();
+        }
+        URI savedUri;
+        try {
+            savedUri = URI.create(saved.getRedirectUrl());
+        } catch (IllegalArgumentException ex) {
+            requestCache.removeRequest(request, response);
+            return ResponseEntity.status(HttpStatus.FOUND).header("Location", "/").build();
+        }
+        String location = savedUri.getRawPath();
+        if (!this.authorizationEndpoint.equals(location)) {
+            requestCache.removeRequest(request, response);
+            return ResponseEntity.status(HttpStatus.FOUND).header("Location", "/").build();
+        }
+        if (StringUtils.hasText(savedUri.getRawQuery())) {
+            location += "?" + savedUri.getRawQuery();
+        }
+        requestCache.removeRequest(request, response);
+        return ResponseEntity.status(HttpStatus.FOUND).header("Location", location).build();
+    }
+
+    private ConsentData findConsentData(String clientId, String state, Authentication authentication,
+            HttpServletRequest request) {
+        if (!StringUtils.hasText(clientId) || !StringUtils.hasText(state)) {
+            throw new IllegalArgumentException("缺少 client_id 或 state 参数");
         }
         OAuth2AuthorizationRequest authorizationRequest = requestOf(pendingAuthorization(state));
         if (authorizationRequest == null) {
-            return html(HttpStatus.BAD_REQUEST,
-                    ConsentPageRenderer.errorPage("授权请求已失效，请回到应用重新发起登录"));
+            throw new IllegalArgumentException("授权请求已失效，请回到应用重新发起登录");
         }
         if (!clientId.equals(authorizationRequest.getClientId())) {
-            return html(HttpStatus.BAD_REQUEST, ConsentPageRenderer.errorPage("client_id 与授权请求不一致"));
+            throw new IllegalArgumentException("client_id 与授权请求不一致");
         }
         RegisteredClient registeredClient = this.registeredClientRepository.findByClientId(clientId);
         if (registeredClient == null) {
-            return html(HttpStatus.BAD_REQUEST, ConsentPageRenderer.errorPage("客户端未登记：" + clientId));
+            throw new IllegalArgumentException("客户端未登记：" + clientId);
         }
         Set<String> requested = cidScopes(authorizationRequest.getScopes());
         if (requested.isEmpty()) {
-            return html(HttpStatus.BAD_REQUEST, ConsentPageRenderer.errorPage("请求中没有可授权的客户端权限"));
+            throw new IllegalArgumentException("请求中没有可授权的客户端权限");
         }
         OAuth2AuthorizationConsent previous =
                 this.authorizationConsentService.findById(registeredClient.getId(), authentication.getName());
-        Set<String> previouslyGranted =
-                previous == null ? Set.of() : new LinkedHashSet<>(previous.getScopes());
+        Set<String> previouslyGranted = previous == null ? Set.of() : new LinkedHashSet<>(previous.getScopes());
+        Set<String> existingCids = new LinkedHashSet<>();
+        for (String cid : CidScopes.cids(requested)) {
+            if (this.clients.exists(authentication.getName(), cid)) {
+                existingCids.add(cid);
+            }
+        }
         String clientName = StringUtils.hasText(registeredClient.getClientName())
                 ? registeredClient.getClientName() : registeredClient.getClientId();
-        String page = this.renderer.render(registeredClient.getClientId(), clientName, requested, previouslyGranted,
-                authentication.getName(), state, decodePolicy(authorizationRequest), CsrfTokens.resolve(request));
-        return html(HttpStatus.OK, page);
+        return new ConsentData(registeredClient.getClientId(), clientName, authentication.getName(), state,
+                requested, previouslyGranted, existingCids, decodePolicy(authorizationRequest),
+                CsrfTokens.resolve(request));
     }
+
+    public record ConsentData(String clientId, String clientName, String username, String state,
+            Set<String> requestedScopes, Set<String> previouslyGrantedScopes, Set<String> existingCids,
+            String policy, String csrfToken) { }
 
     /// 用户提交确认页：先落 cid（新 cid 用页面上的策略），再代浏览器提交 SAS。
     @PostMapping("/oauth2/consent")
@@ -270,7 +347,7 @@ public class ConsentPageController {
 
     private static ResponseEntity<String> redirectToLogin(HttpServletRequest request) {
         return ResponseEntity.status(HttpStatus.FOUND)
-                .header("Location", request.getContextPath() + "/login")
+                .header("Location", request.getContextPath() + "/?oauth=login")
                 .build();
     }
 
