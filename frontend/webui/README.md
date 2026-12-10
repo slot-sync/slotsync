@@ -15,16 +15,16 @@
 
 ## 如何启动
 
-项目附带一份独立的 Node.js 和 npm，无需改动电脑的系统设置。在这个文件夹打开终端后运行：
+需要 Node.js 20 或更新版本。在这个文件夹打开终端后运行：
 
 ```text
-.tools\node-v24.23.0-win-x64\npm.cmd install --cache .npm-cache
-.tools\node-v24.23.0-win-x64\npm.cmd run dev --cache .npm-cache
+npm install
+npm run dev
 ```
 
 终端会显示本地预览地址，复制到浏览器打开即可。构建后的静态页面在 `dist/index.html`。
 
-也可以双击 `启动预览.bat`，然后在浏览器打开 `http://localhost:5173`。
+也可以双击 `启动前端.bat`，然后在浏览器打开 `http://127.0.0.1:5173`。
 
 ## 后续接入
 
@@ -34,4 +34,4 @@
 
 前端已加入控制面请求层和项目提供的 `slotsyncjs` SDK 源码。启动后端后，复制 `.env.example` 为 `.env.local`，把 `VITE_SLOTSYNC_LIVE` 改为 `true`；确认 `SLOTSYNC_GATEWAY_TARGET`、OAuth `client_id` 和回调地址与后端配置相同，然后重启 Vite。默认目标是 `http://127.0.0.1:8080`，前端通过 Vite 代理保持浏览器同源。
 
-当前仍以本地演示为默认模式。要验证真实登录、OAuth 和跨设备同步，必须先运行后端 JAR 与数据库/Redis。
+当前仍以本地演示为默认模式。要验证真实登录、OAuth 和跨设备同步，必须先运行后端 JAR 与数据库/Redis。本机 MySQL 可由管理员执行 `backend/scripts/prepare-local-mysql.sql` 初始化；该脚本使用后端开发配置中的账号密码。真实 OAuth 授权页在应用发起授权请求后显示，侧边栏的“应用授权”页面仍是演示入口。
