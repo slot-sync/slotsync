@@ -1,0 +1,163 @@
+import { AuthManager } from './auth.js';
+import type { AuthStatus } from './auth.js';
+import { SlotCache, cacheDatabaseName } from './cache.js';
+import { DataApi } from './data.js';
+import { EventBus } from './events.js';
+import type { SlotSyncEventName, SlotSyncListener } from './events.js';
+import { SlotSyncError } from './errors.js';
+import { HttpClient } from './http.js';
+import { mergePolicy } from './policy-config.js';
+import { Subscriptions, SyncEngine } from './sync.js';
+import type {
+  Policy,
+  SlotListResponse,
+  SlotSyncOptions,
+  SlotValue,
+} from './types.js';
+
+export * from './errors.js';
+export type {
+  Policy,
+  PolicyConfig,
+  PolicyRetention,
+  SlotListResponse,
+  SlotMeta,
+  SlotSyncOptions,
+  SlotValue,
+} from './types.js';
+export type { AuthStatus } from './auth.js';
+export type { SlotSyncEventMap, SlotSyncEventName, SlotSyncListener } from './events.js';
+export { DEFAULT_POLICY } from './policy-config.js';
+
+export interface SlotSync {
+  auth: {
+    login(): Promise<void>;
+    logout(): Promise<void>;
+    readonly status: AuthStatus;
+  };
+  get(sid: string): Promise<Uint8Array | null>;
+  put(sid: string, value: SlotValue): Promise<void>;
+  delete(sid: string): Promise<void>;
+  list(range?: { start: number; end: number }): Promise<SlotListResponse>;
+  subscribe(sid: string, listener: (value: Uint8Array | null) => void): () => void;
+  policy: {
+    get(): Promise<Policy>;
+  };
+  on<K extends SlotSyncEventName>(event: K, listener: SlotSyncListener<K>): () => void;
+}
+
+const DEFAULT_POLL_INTERVAL_MS = 30_000;
+
+function resolveBaseUrl(gatewayUrl?: string): string {
+  const origin = window.location.origin;
+  if (!gatewayUrl) return origin.replace(/\/+$/, '');
+
+  try {
+    return new URL(gatewayUrl, origin).toString().replace(/\/+$/, '');
+  } catch {
+    throw new SlotSyncError('gatewayUrl is not a valid URL.', { code: 'invalid_options' });
+  }
+}
+
+function requireNonEmpty(value: string, name: string): void {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new SlotSyncError(`${name} is required.`, { code: 'invalid_options' });
+  }
+}
+
+/**
+ * Create one SlotSync client. The instance is bound to a single OAuth client
+ * and a single cid; use separate instances for separate namespaces.
+ */
+export function createSlotSync(options: SlotSyncOptions): SlotSync {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    throw new SlotSyncError('slotsyncjs requires a browser environment.', {
+      code: 'unsupported_environment',
+    });
+  }
+
+  requireNonEmpty(options.clientId, 'clientId');
+  requireNonEmpty(options.redirectUri, 'redirectUri');
+  requireNonEmpty(options.cid, 'cid');
+
+  if (options.accessToken !== undefined && options.accessToken.length === 0) {
+    throw new SlotSyncError('accessToken must not be empty when injecting tokens.', {
+      code: 'invalid_options',
+    });
+  }
+
+  if (
+    !options.accessToken &&
+    (options.refreshToken !== undefined || options.expiresAt !== undefined)
+  ) {
+    throw new SlotSyncError('accessToken is required when injecting tokens.', {
+      code: 'invalid_options',
+    });
+  }
+
+  const pollInterval = options.pollInterval ?? DEFAULT_POLL_INTERVAL_MS;
+  if (!Number.isFinite(pollInterval) || pollInterval < 1000) {
+    throw new SlotSyncError('pollInterval must be at least 1000 ms.', {
+      code: 'invalid_options',
+    });
+  }
+
+  const events = new EventBus();
+  const policy = mergePolicy(options.policy);
+  const baseUrl = resolveBaseUrl(options.gatewayUrl);
+  const cache = new SlotCache(cacheDatabaseName(options.clientId, options.cid));
+
+  const injected =
+    options.accessToken !== undefined
+      ? {
+          accessToken: options.accessToken,
+          refreshToken: options.refreshToken,
+          expiresAt: options.expiresAt,
+        }
+      : undefined;
+
+  const auth = new AuthManager({
+    baseUrl,
+    clientId: options.clientId,
+    redirectUri: options.redirectUri,
+    cid: options.cid,
+    policy,
+    cache,
+    events,
+    injected,
+  });
+
+  const http = new HttpClient({
+    baseUrl,
+    cid: options.cid,
+    getAccessToken: () => auth.getAccessToken(),
+    refreshAccessToken: () => auth.refreshAccessToken(),
+    isInjected: injected !== undefined,
+    onScopeDenied: (error) => events.emit('scope-denied', error),
+    onCidDeleted: (error) => events.emit('cid-deleted', error),
+    onInjectedAuthRejected: (error) => events.emit('auth-expired', error),
+  });
+
+  const subscriptions = new Subscriptions();
+  const data = new DataApi(http, cache, (sid, value) => subscriptions.dispatch(sid, value));
+  const sync = new SyncEngine({ data, subscriptions, events, pollInterval });
+
+  return {
+    auth: {
+      login: () => auth.login(),
+      logout: () => auth.logout(),
+      get status() {
+        return auth.status;
+      },
+    },
+    get: (sid) => data.get(sid),
+    put: (sid, value) => data.put(sid, value),
+    delete: (sid) => data.delete(sid),
+    list: (range) => data.list(range),
+    subscribe: (sid, listener) => sync.subscribe(sid, listener),
+    policy: {
+      get: () => http.getPolicy(),
+    },
+    on: (event, listener) => events.on(event, listener),
+  };
+}
