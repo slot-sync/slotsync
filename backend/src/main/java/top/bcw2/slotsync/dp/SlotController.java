@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import top.bcw2.slotsync.common.ApiError;
 import top.bcw2.slotsync.oauth.CidScopes;
 import top.bcw2.slotsync.oauth.QuotaProperties;
+import top.bcw2.slotsync.policy.LazyRetentionScanner;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
@@ -36,11 +37,14 @@ public class SlotController {
     private final SlotStorage storage;
     private final CidChecker cidChecker;
     private final QuotaProperties quotaProperties;
+    private final LazyRetentionScanner lazyScanner;
 
-    public SlotController(SlotStorage storage, CidChecker cidChecker, QuotaProperties quotaProperties) {
+    public SlotController(SlotStorage storage, CidChecker cidChecker, QuotaProperties quotaProperties,
+            LazyRetentionScanner lazyScanner) {
         this.storage = storage;
         this.cidChecker = cidChecker;
         this.quotaProperties = quotaProperties;
+        this.lazyScanner = lazyScanner;
     }
 
     private static String currentUser() {
@@ -80,6 +84,8 @@ public class SlotController {
                     .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }
         long version = storage.put(user, cid, sid, content);
+        // 懒扫描补算：window 短于 cron 周期时，写路径顺带按 window 节流跑一次保留扫描。
+        this.lazyScanner.maybeScan(user, cid);
         return ResponseEntity.ok(java.util.Map.of("version", version));
     }
 

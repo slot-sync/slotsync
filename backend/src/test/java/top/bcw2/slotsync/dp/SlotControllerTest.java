@@ -15,6 +15,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import top.bcw2.slotsync.oauth.QuotaProperties;
+import top.bcw2.slotsync.policy.LazyRetentionScanner;
 import top.bcw2.slotsync.storage.SlotMeta;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
@@ -26,6 +27,7 @@ import top.bcw2.slotsync.storage.VersionRow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class SlotControllerTest {
 
@@ -37,7 +39,7 @@ class SlotControllerTest {
         storage = new FakeStorage();
         QuotaProperties quotaProperties = new QuotaProperties();
         quotaProperties.setMaxObjectBytes(1_048_576);
-        controller = new SlotController(storage, new MockCidChecker(), quotaProperties);
+        controller = new SlotController(storage, new MockCidChecker(), quotaProperties, mock(LazyRetentionScanner.class));
         SecurityContextHolder.getContext()
                 .setAuthentication(new UsernamePasswordAuthenticationToken("u", "", List.of()));
     }
@@ -74,7 +76,8 @@ class SlotControllerTest {
     void deletedCidIsRejectedSoLateWritesDoNotCreateOrphans() {
         // 控制面删 cid 后命名空间就没了；迟到的写入必须 404，不能落进已删除的命名空间。
         QuotaProperties quotaProperties = new QuotaProperties();
-        controller = new SlotController(storage, new MockCidChecker().deny("gone"), quotaProperties);
+        controller = new SlotController(storage, new MockCidChecker().deny("gone"), quotaProperties,
+                mock(LazyRetentionScanner.class));
 
         assertEquals(404, controller.put("gone", "s1", new byte[0]).getStatusCode().value());
         assertEquals(404, controller.get("gone", "s1").getStatusCode().value());
