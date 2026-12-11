@@ -15,10 +15,10 @@ on:
       - 'pnpm-workspace.yaml'
       - '.github/workflows/build.yml'
       # 文档不是构建输入：排除掉，避免纯文档改动白跑一遍流水线。
-      - '!**/*.md'
-      - '!backend/docs/**'
-      - '!frontend/docs/**'
-      - '!sdk/slotsyncjs/docs/**'
+      # - '!**/*.md'
+      # - '!backend/docs/**'
+      # - '!frontend/docs/**'
+      # - '!sdk/slotsyncjs/docs/**'
   pull_request:
     paths:
       - 'backend/**'
@@ -27,10 +27,11 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/build.yml'
-      - '!**/*.md'
-      - '!backend/docs/**'
-      - '!frontend/docs/**'
-      - '!sdk/slotsyncjs/docs/**'
+      # 不是我去这AI咋直接push了啊
+      # - '!**/*.md'
+      # - '!backend/docs/**'
+      # - '!frontend/docs/**'
+      # - '!sdk/slotsyncjs/docs/**'
 
 jobs:
   frontend:
