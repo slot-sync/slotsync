@@ -24,6 +24,9 @@ import tools.jackson.databind.ObjectMapper;
 /// - 按 `sid` 合并：50ms 窗口内同一 sid 只推最后一个版本。
 /// - 心跳周期内检查 cid 是否仍存活，已删 → `fatal` 并关闭（cp 删除后 dp 侧感知）。
 /// - 推送失败/超时/完成都从注册表移除；不保证送达，客户端重连做列表对账。
+///
+/// 帧发送收口在 [FrameSink]：生产实现包一层 [SseEmitter]，测试用记录型 sink，因此合流逻辑
+/// 不必依赖 Servlet 容器。
 @Service
 public class ChangeStreamService implements MessageListener {
 
@@ -35,8 +38,25 @@ public class ChangeStreamService implements MessageListener {
     /// 心跳周期（s）。
     private static final long HEARTBEAT_SECONDS = 15;
 
+    /// 一帧的发送目标（生产 = SSE，测试 = 记录器）。
+    interface FrameSink {
+
+        void event(String name, String data);
+
+        void ping();
+
+        void complete();
+
+        /// 发送失败（连接已断）。
+        boolean failed();
+    }
+
     private final Map<String, Set<Stream>> streams = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
+    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1, task -> {
+        Thread thread = new Thread(task, "change-stream");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final ObjectMapper mapper;
     private final CidChecker cidChecker;
 
@@ -49,13 +69,19 @@ public class ChangeStreamService implements MessageListener {
     /// 建立一条订阅：发 `ready` 首帧并登记到 (user, cid) 的连接集合。
     public SseEmitter subscribe(String userId, String cid) {
         SseEmitter emitter = new SseEmitter(0L);
-        Stream stream = new Stream(userId, cid, emitter);
-        this.streams.computeIfAbsent(key(userId, cid), k -> ConcurrentHashMap.newKeySet()).add(stream);
+        SseFrameSink sink = new SseFrameSink(emitter);
+        Stream stream = addStream(userId, cid, sink);
         emitter.onCompletion(() -> remove(stream));
         emitter.onTimeout(() -> remove(stream));
         emitter.onError(ex -> remove(stream));
-        send(stream, "ready", "{}");
+        sink.event("ready", "{}");
         return emitter;
+    }
+
+    /// 测试用注册入口：用给定 sink 建立一条订阅（不发 SSE 头）。
+    void subscribeWithSink(String userId, String cid, FrameSink sink) {
+        addStream(userId, cid, sink);
+        sink.event("ready", "{}");
     }
 
     @Override
@@ -74,30 +100,27 @@ public class ChangeStreamService implements MessageListener {
         }
     }
 
-    private void heartbeat() {
+    void heartbeat() {
         for (Set<Stream> set : this.streams.values()) {
             for (Stream stream : set) {
-                try {
-                    stream.emitter.send(SseEmitter.event().comment("ping"));
-                } catch (IOException | IllegalStateException ex) {
+                stream.sink.ping();
+                if (stream.sink.failed()) {
                     remove(stream);
                     continue;
                 }
                 if (!this.cidChecker.exists(stream.userId, stream.cid)) {
-                    send(stream, "fatal", "{\"reason\":\"cid_deleted\"}");
-                    stream.emitter.complete();
+                    stream.sink.event("fatal", "{\"reason\":\"cid_deleted\"}");
+                    stream.sink.complete();
                     remove(stream);
                 }
             }
         }
     }
 
-    private void send(Stream stream, String name, String data) {
-        try {
-            stream.emitter.send(SseEmitter.event().name(name).data(data));
-        } catch (IOException | IllegalStateException ex) {
-            remove(stream);
-        }
+    private Stream addStream(String userId, String cid, FrameSink sink) {
+        Stream stream = new Stream(userId, cid, sink);
+        this.streams.computeIfAbsent(key(userId, cid), k -> ConcurrentHashMap.newKeySet()).add(stream);
+        return stream;
     }
 
     private void remove(Stream stream) {
@@ -114,19 +137,58 @@ public class ChangeStreamService implements MessageListener {
         return userId + "\u0000" + cid;
     }
 
-    /// 一条订阅：持有 emitter 与按 sid 的待发缓冲。
+    /// 生产实现：把帧写到 [SseEmitter]，失败置 failed。
+    private final class SseFrameSink implements FrameSink {
+
+        private final SseEmitter emitter;
+        private volatile boolean failed;
+
+        SseFrameSink(SseEmitter emitter) {
+            this.emitter = emitter;
+        }
+
+        @Override
+        public void event(String name, String data) {
+            try {
+                this.emitter.send(SseEmitter.event().name(name).data(data));
+            } catch (IOException | IllegalStateException ex) {
+                this.failed = true;
+            }
+        }
+
+        @Override
+        public void ping() {
+            try {
+                this.emitter.send(SseEmitter.event().comment("ping"));
+            } catch (IOException | IllegalStateException ex) {
+                this.failed = true;
+            }
+        }
+
+        @Override
+        public void complete() {
+            this.emitter.complete();
+        }
+
+        @Override
+        public boolean failed() {
+            return this.failed;
+        }
+    }
+
+    /// 一条订阅：持有 sink 与按 sid 的待发缓冲。
     private final class Stream {
 
         private final String userId;
         private final String cid;
-        private final SseEmitter emitter;
+        private final FrameSink sink;
         private final Map<String, ChangeEvent> pending = new HashMap<>();
         private boolean flushScheduled;
 
-        Stream(String userId, String cid, SseEmitter emitter) {
+        Stream(String userId, String cid, FrameSink sink) {
             this.userId = userId;
             this.cid = cid;
-            this.emitter = emitter;
+            this.sink = sink;
         }
 
         synchronized void enqueue(ChangeEvent event) {
@@ -142,7 +204,7 @@ public class ChangeStreamService implements MessageListener {
             Map<String, ChangeEvent> copy = new HashMap<>(this.pending);
             this.pending.clear();
             for (ChangeEvent event : copy.values()) {
-                send(Stream.this, "change", data(event));
+                this.sink.event("change", data(event));
             }
         }
 
