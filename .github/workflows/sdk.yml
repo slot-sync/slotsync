@@ -11,17 +11,16 @@ on:
       - 'pnpm-workspace.yaml'
       - '.github/workflows/sdk.yml'
       # 文档不是构建输入：排除掉，避免纯文档改动白跑一遍流水线。
-      # - '!**/*.md'
-      # - '!sdk/slotsyncjs/docs/**'
+      - '!**/*.md'
+      - '!sdk/slotsyncjs/docs/**'
   pull_request:
     paths:
       - 'sdk/slotsyncjs/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/sdk.yml'
-      # 我敲这里也改了
-      # - '!**/*.md'
-      # - '!sdk/slotsyncjs/docs/**'
+      - '!**/*.md'
+      - '!sdk/slotsyncjs/docs/**'
 
 jobs:
   sdk:
