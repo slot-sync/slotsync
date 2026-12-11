@@ -10,11 +10,12 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class LazyRetentionScannerTest {
 
@@ -26,39 +27,46 @@ class LazyRetentionScannerTest {
     }
 
     @Test
-    void scansWhenWindowShorterThanCronPeriod() {
-        RetentionEngine engine = mock(RetentionEngine.class);
+    void scansWhenWindowShorterThanCronAndDue() {
+        RetentionScanCoordinator coordinator = mock(RetentionScanCoordinator.class);
+        RetentionScanStateStore store = mock(RetentionScanStateStore.class);
+        when(store.lastScannedAt(anyString(), anyString())).thenReturn(Optional.empty());
         LazyRetentionScanner scanner = new LazyRetentionScanner(
-                new FakeSource(policy("5min")), parser, engine, 3_600_000);
+                new FakeSource(policy("5min")), parser, coordinator, store, 3_600_000);
         scanner.maybeScan("u", "c");
-        verify(engine).scanCid(eq("u"), eq("c"), any(CidPolicy.class), any(Instant.class));
+        verify(coordinator).scanCid(eq("u"), eq("c"), any(CidPolicy.class), any(Instant.class));
+    }
+
+    @Test
+    void doesNotScanWhenRecentlyScanned() {
+        RetentionScanCoordinator coordinator = mock(RetentionScanCoordinator.class);
+        RetentionScanStateStore store = mock(RetentionScanStateStore.class);
+        when(store.lastScannedAt(anyString(), anyString())).thenReturn(Optional.of(Instant.now()));
+        LazyRetentionScanner scanner = new LazyRetentionScanner(
+                new FakeSource(policy("5min")), parser, coordinator, store, 3_600_000);
+        scanner.maybeScan("u", "c");
+        verifyNoInteractions(coordinator);
     }
 
     @Test
     void doesNotScanWhenWindowNotShorterThanCronPeriod() {
-        RetentionEngine engine = mock(RetentionEngine.class);
+        RetentionScanCoordinator coordinator = mock(RetentionScanCoordinator.class);
+        RetentionScanStateStore store = mock(RetentionScanStateStore.class);
+        when(store.lastScannedAt(anyString(), anyString())).thenReturn(Optional.empty());
         LazyRetentionScanner scanner = new LazyRetentionScanner(
-                new FakeSource(policy("2h")), parser, engine, 3_600_000);
+                new FakeSource(policy("2h")), parser, coordinator, store, 3_600_000);
         scanner.maybeScan("u", "c");
-        verifyNoInteractions(engine);
-    }
-
-    @Test
-    void throttlesToOncePerWindow() {
-        RetentionEngine engine = mock(RetentionEngine.class);
-        LazyRetentionScanner scanner = new LazyRetentionScanner(
-                new FakeSource(policy("5min")), parser, engine, 3_600_000);
-        scanner.maybeScan("u", "c");
-        scanner.maybeScan("u", "c");
-        verify(engine, times(1)).scanCid(eq("u"), eq("c"), any(CidPolicy.class), any(Instant.class));
+        verifyNoInteractions(coordinator);
     }
 
     @Test
     void ignoresMissingPolicy() {
-        RetentionEngine engine = mock(RetentionEngine.class);
-        LazyRetentionScanner scanner = new LazyRetentionScanner(new FakeSource(null), parser, engine, 3_600_000);
+        RetentionScanCoordinator coordinator = mock(RetentionScanCoordinator.class);
+        RetentionScanStateStore store = mock(RetentionScanStateStore.class);
+        LazyRetentionScanner scanner = new LazyRetentionScanner(
+                new FakeSource(null), parser, coordinator, store, 3_600_000);
         assertDoesNotThrow(() -> scanner.maybeScan("u", "c"));
-        verifyNoInteractions(engine);
+        verifyNoInteractions(coordinator);
     }
 
     private record FakeSource(String json) implements CidPolicySource {
