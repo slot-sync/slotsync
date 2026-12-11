@@ -42,13 +42,15 @@ public class SlotController {
     private final CidChecker cidChecker;
     private final QuotaProperties quotaProperties;
     private final LazyRetentionScanner lazyScanner;
+    private final ChangeEventPublisher events;
 
     public SlotController(SlotStorage storage, CidChecker cidChecker, QuotaProperties quotaProperties,
-            LazyRetentionScanner lazyScanner) {
+            LazyRetentionScanner lazyScanner, ChangeEventPublisher events) {
         this.storage = storage;
         this.cidChecker = cidChecker;
         this.quotaProperties = quotaProperties;
         this.lazyScanner = lazyScanner;
+        this.events = events;
     }
 
     private static String currentUser() {
@@ -88,6 +90,7 @@ public class SlotController {
                     .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }
         long version = storage.put(user, cid, sid, content);
+        this.events.upsert(user, cid, sid, version);
         return ResponseEntity.ok(java.util.Map.of("version", version));
     }
 
@@ -119,6 +122,7 @@ public class SlotController {
             return cidNotFound();
         }
         storage.delete(user, cid, sid);
+        this.events.delete(user, cid, sid);
         return ResponseEntity.noContent().build();
     }
 
