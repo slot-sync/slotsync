@@ -2,6 +2,7 @@ import { CidDeletedError, NetworkError, RateLimitedError, ScopeDeniedError, Slot
 import type { DataApi } from './data.js';
 import type { EventBus } from './events.js';
 import type { SlotMeta } from './types.js';
+import { ChangeStream } from './stream.js';
 
 export type SlotSubscriber = (value: Uint8Array | null) => void;
 
@@ -48,13 +49,21 @@ interface SyncEngineOptions {
   data: DataApi;
   subscriptions: Subscriptions;
   events: EventBus;
+  /** Reconnect backoff base. The change stream replaces periodic polling. */
   pollInterval: number;
 }
 
+/**
+ * Sync engine. Primary channel = the metadata change stream (protocol §6);
+ * the list reconciliation runs on connect/reconnect to close any gap
+ * (frames are best-effort and may be lost while disconnected).
+ */
 export class SyncEngine {
   private readonly options: SyncEngineOptions;
+  private stream: ChangeStream | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = true;
+  private connecting = false;
   private failures = 0;
 
   constructor(options: SyncEngineOptions) {
@@ -62,7 +71,7 @@ export class SyncEngine {
 
     window.addEventListener('online', () => {
       this.options.events.emit('online', undefined);
-      if (!this.stopped) this.schedule(0);
+      if (!this.stopped) this.scheduleReconnect(0);
     });
 
     window.addEventListener('offline', () => {
@@ -71,7 +80,9 @@ export class SyncEngine {
 
     document.addEventListener('visibilitychange', () => {
       if (this.stopped) return;
-      this.schedule(document.visibilityState === 'visible' ? 0 : this.effectiveInterval());
+      if (document.visibilityState === 'visible' && this.stream === null) {
+        this.scheduleReconnect(0);
+      }
     });
   }
 
@@ -89,7 +100,7 @@ export class SyncEngine {
     if (!this.stopped) return;
     this.stopped = false;
     this.failures = 0;
-    this.schedule(0);
+    void this.connect();
   }
 
   private stop(): void {
@@ -98,58 +109,99 @@ export class SyncEngine {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    this.stream?.close();
+    this.stream = null;
   }
 
-  private schedule(delayMs: number): void {
+  /** One list reconciliation, then open the change stream (protocol §6.4). */
+  private async connect(): Promise<void> {
+    if (this.stopped || this.connecting || this.stream !== null) return;
+    this.connecting = true;
+
+    try {
+      try {
+        await this.round();
+      } catch (error) {
+        if (this.handleFatal(error)) return;
+        // Transient failure on reconciliation: still try to open the stream.
+      }
+      if (this.stopped) return;
+
+      const stream = new ChangeStream(
+        () => this.options.data.openChangeStream(),
+        {
+          onReady: () => {
+            this.failures = 0;
+          },
+          onUpsert: (sid, version) => {
+            void this.onUpsert(sid, version);
+          },
+          onDelete: (sid) => {
+            void this.options.data.dropLocal(sid);
+          },
+          onFatal: () => {
+            this.options.events.emit('cid-deleted', new CidDeletedError('cid deleted'));
+            this.stop();
+          },
+          onDisconnect: () => {
+            this.onDisconnect();
+          },
+        },
+      );
+      this.stream = stream;
+      await stream.connect();
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  /** Skip frames whose version is not newer than the local cache (§6.5). */
+  private async onUpsert(sid: string, version: number): Promise<void> {
+    const local = await this.options.data.cachedVersion(sid);
+    if (local !== null && version <= local) {
+      return;
+    }
+    await this.options.data.refreshSlot(sid);
+  }
+
+  private onDisconnect(): void {
+    if (this.stopped) return;
+    this.stream = null;
+    this.failures += 1;
+    const exponential = Math.min(this.options.pollInterval * 2 ** this.failures, MAX_BACKOFF_MS);
+    this.scheduleReconnect(Math.max(1000, exponential));
+  }
+
+  private scheduleReconnect(delayMs: number): void {
     if (this.stopped) return;
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.tick();
+      void this.connect();
     }, Math.max(0, delayMs));
   }
 
-  private async tick(): Promise<void> {
-    if (this.stopped) return;
-
-    try {
-      await this.round();
-      this.failures = 0;
-      this.schedule(this.effectiveInterval());
-    } catch (error) {
-      if (error instanceof CidDeletedError || error instanceof ScopeDeniedError) {
-        // The corresponding event was emitted by the HTTP layer; polling again
-        // would only repeat the failure.
-        this.stop();
-        return;
-      }
-
-      if (error instanceof SlotSyncError && error.status === 401) {
-        this.stop();
-        return;
-      }
-
-      if (error instanceof RateLimitedError) {
-        this.failures += 1;
-        const retryAfterMs = error.retryAfter > 0 ? error.retryAfter * 1000 : 0;
-        const exponentialMs = Math.min(
-          this.effectiveInterval() * 2 ** this.failures,
-          MAX_BACKOFF_MS,
-        );
-        this.schedule(Math.max(1000, retryAfterMs || exponentialMs));
-        return;
-      }
-
-      if (error instanceof NetworkError) {
-        // Reconnection is handled naturally by the next round.
-        this.schedule(this.effectiveInterval());
-        return;
-      }
-
-      this.schedule(this.effectiveInterval());
+  /** Return true when the error is terminal or already scheduled a retry. */
+  private handleFatal(error: unknown): boolean {
+    if (error instanceof CidDeletedError || error instanceof ScopeDeniedError) {
+      this.stop();
+      return true;
     }
+    if (error instanceof SlotSyncError && error.status === 401) {
+      this.stop();
+      return true;
+    }
+    if (error instanceof RateLimitedError) {
+      this.failures += 1;
+      const retryAfterMs = error.retryAfter > 0 ? error.retryAfter * 1000 : 0;
+      const exponential = Math.min(this.options.pollInterval * 2 ** this.failures, MAX_BACKOFF_MS);
+      this.scheduleReconnect(Math.max(1000, retryAfterMs || exponential));
+      return true;
+    }
+    return false;
   }
 
+  /** Full metadata reconciliation: refresh changed slots, drop vanished ones. */
   private async round(): Promise<void> {
     const remote = new Map<string, SlotMeta>();
     let start = 0;
@@ -183,10 +235,5 @@ export class SyncEngine {
         await this.options.data.dropLocal(cached.sid);
       }
     }
-  }
-
-  private effectiveInterval(): number {
-    const base = this.options.pollInterval;
-    return document.visibilityState === 'hidden' ? base * 5 : base;
   }
 }
