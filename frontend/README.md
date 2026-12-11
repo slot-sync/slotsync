@@ -17,6 +17,7 @@
 | `src/lib/target.ts` | `continue` 目标的安全校验（只允许站内绝对路径）、authorize 参数解码 |
 | `src/lib/policy.ts` | 策略 JSON 校验（规则对齐后端 `policy/PolicySpecV1`）、默认策略 |
 | `tests/` | vitest 单测（跳转目标、scope 解析、策略校验） |
+| `webui/` | 独立演示应用（自带 `package.json`/`package-lock.json`，npm 管理、不在 pnpm workspace）：不参与本包的 lint/check/build，`eslint.config.js` 已忽略该目录 |
 
 ## 2. 命令
 

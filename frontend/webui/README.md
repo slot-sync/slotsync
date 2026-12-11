@@ -2,6 +2,8 @@
 
 这是从项目设计说明整理出的 Svelte 前端。现在包含可操作的本地演示数据，不需要后端；空间、数据项、设备、会话和活动会保存在当前浏览器中。
 
+> **本目录是独立演示应用**：自带 `package.json`/`package-lock.json`，用 npm 安装，不在仓库的 pnpm workspace 里，也不参与根仓库的 lint / 类型检查 / 构建（`frontend/eslint.config.js` 已忽略 `webui/**`）。仓库正式的 WebUI 在 `frontend/src`（同一个 SPA 兼作登录/注册页与 OAuth 授权确认页）。下面「本地真实后端联调」一节是按早期 `/oauth2/consent` 契约写的，后端现已统一为 `frontend/src` 使用的那套契约（`GET /oauth2/consent` 返回授权上下文、`POST /oauth2/consent` 提交决定），因此本目录的真实后端模式仅作历史参考；默认演示模式不依赖后端。
+
 ## 页面
 
 - 登录与注册界面（本地演示登录，不验证真实密码）
