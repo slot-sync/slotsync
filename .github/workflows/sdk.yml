@@ -1,18 +1,26 @@
 name: sdk
 
 on:
+  # 路径过滤（细节见 backend/docs/deployment/ci.md）：
+  # - 只有 SDK 源码/工作区锁文件变了才跑这条流水线；后端与前端改动不触发。
+  # - `!` 开头是排除项，必须排在它要覆盖的包含项之后（后写的覆盖先写的）。
   push:
     paths:
       - 'sdk/slotsyncjs/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/sdk.yml'
+      # 文档不是构建输入：排除掉，避免纯文档改动白跑一遍流水线。
+      - '!**/*.md'
+      - '!sdk/slotsyncjs/docs/**'
   pull_request:
     paths:
       - 'sdk/slotsyncjs/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/sdk.yml'
+      - '!**/*.md'
+      - '!sdk/slotsyncjs/docs/**'
 
 jobs:
   sdk:

@@ -1,16 +1,14 @@
 name: release-sdk
 
 on:
-  push:
-    tags:
-      - 'sdk-v*'
+  workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write
 
 concurrency:
-  group: release-sdk-${{ github.ref }}
+  group: release-sdk
   cancel-in-progress: false
 
 jobs:
@@ -19,14 +17,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Verify tag is on main
+      - name: Verify the workflow runs on main
         run: |
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::release tags must point to a commit on main"
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::run this workflow on main (got $GITHUB_REF)"
             exit 1
           fi
 
@@ -54,14 +49,8 @@ jobs:
       - name: Build
         run: pnpm --filter slotsyncjs build
 
-      - name: Verify tag matches package version
-        run: |
-          version="$(node -p "require('./sdk/slotsyncjs/package.json').version")"
-          expected="sdk-v${version}"
-          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match package version (expected $expected)"
-            exit 1
-          fi
+      - name: Show version to publish
+        run: node -p "'slotsyncjs ' + require('./sdk/slotsyncjs/package.json').version"
 
       - name: Configure npm authentication
         working-directory: sdk/slotsyncjs

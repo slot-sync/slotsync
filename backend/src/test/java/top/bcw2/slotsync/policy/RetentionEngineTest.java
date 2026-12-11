@@ -2,13 +2,13 @@ package top.bcw2.slotsync.policy;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
+// import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+// import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
-import top.bcw2.slotsync.storage.SlotMeta;
+// import top.bcw2.slotsync.storage.SlotMeta;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
@@ -111,6 +111,11 @@ class RetentionEngineTest {
         }
 
         @Override
+        public List<String> listCids(String user) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void markCheckpoints(List<Long> versionIds) {
             checkpointed.addAll(versionIds);
         }
@@ -147,6 +152,22 @@ class RetentionEngineTest {
 
         @Override
         public VersionContent getVersion(String user, String cid, String sid, long version) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long totalBytes(String user, String cid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long totalBytes(String user) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public java.util.List<top.bcw2.slotsync.storage.HeatmapDay> heatmap(
+                String user, String cid, java.time.LocalDate start, java.time.LocalDate end) {
             throw new UnsupportedOperationException();
         }
     }

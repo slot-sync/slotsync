@@ -52,10 +52,17 @@ public final class PolicySpecV1 {
 
     private static String requireText(JsonNode node, String field) {
         JsonNode n = node.get(field);
-        if (n == null || !n.isTextual()) {
+        /**
+         * @deprecated Use {@link #isString} instead.
+         */
+        if (n == null || !n.isString()) {
             throw new PolicyValidationException("missing or non-string '" + field + "'");
         }
-        return n.asText();
+        /**
+         * Deprecate alias of {@link #asString()}
+         * @deprecated Use {@link #asString()} instead.
+         */
+        return n.asString();
     }
 
     private static long requirePositiveLong(JsonNode node, String field) {

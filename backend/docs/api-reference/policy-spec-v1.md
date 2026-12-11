@@ -45,7 +45,7 @@
 - **用户 DELETE slot/cid 立即清空全部版本元数据与内容**，优先于任何保留规则（含 checkpoint）。
 - 策略参数变更与 `v` 升级均不构成 API breaking change（向前兼容，服务端继续支持旧 `v`）；`v` 升级（字段形态变化）新开 spec 版本文件，旧版保留。
 
-**扫描调度**：扫描周期归服务端 cron（p1 用服务端配置，后续进管理员面板），不在策略 JSON 内。cron 锚点与 `window` 同为自然时间，直接比较：`window` 短于 cron 周期时，调用时懒扫描补算，不等 cron；长于 cron 周期时直接使用 cron 扫描结果。
+**扫描调度**：扫描周期归服务端 cron（p1 用服务端配置，后续进管理员面板），不在策略 JSON 内。cron 锚点与 `window` 同为自然时间，直接比较：`window` 短于 cron 周期时，调用时懒扫描补算，不等 cron；长于 cron 周期时直接使用 cron 扫描结果。（实现：懒扫描挂数据面写路径，按 `window` 节流，同一 (user, cid) 每 `window` 最多补算一次；cron 周期配置项 `slotsync.gc.retention-interval-ms`，默认 1h。）
 
 ## 3. 校验
 

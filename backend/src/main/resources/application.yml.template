@@ -1,13 +1,22 @@
+server:
+  servlet:
+    session:
+      # 闲置超时：spec（control-plane-v1.md §1 / backend-design.md §2）要求 30d；
+      # Boot 默认 30m 会把用户频繁登出，与 spec 不符。
+      timeout: 30d
+      cookie:
+        http-only: true # spec：会话 cookie 必须 httpOnly
+        # spec：必须 Secure（默认 true）。本地用明文 HTTP 调试时设
+        # SLOTSYNC_SESSION_COOKIE_SECURE=false，否则浏览器不回传会话 cookie。
+        secure: ${SLOTSYNC_SESSION_COOKIE_SECURE:true}
+        same-site: lax # spec：SameSite=Lax
+
 spring:
   data:
     redis:
       host: 127.0.0.1
       port: 6379
       timeout: 2s
-  security:
-    user:
-      name: user
-      password: password # p1 临时内存用户；账号注册/登录（cp/account）落地后删除
 
 slotsync:
   oauth:
@@ -29,6 +38,13 @@ slotsync:
   quota:
     max-object-bytes: 65536 # 单 slot 上限（64 KiB），超限 413
     max-user-bytes: 67108864 # 用户总配额（64 MiB），超限 507
+  gc:
+    # 删除墓碑的 GC 周期：控制面删除 cid/账号后，数据面残留最长一个周期内被回收。
+    tombstone-interval-ms: 600000
+    tombstone-initial-delay-ms: 60000 # 启动后先等一会儿再跑，避开启动高峰
+    # 保留策略稀疏化周期（checkpoint 晋升 + 内容回收）
+    retention-interval-ms: 3600000
+    retention-initial-delay-ms: 120000
   cors:
     allowed-origins:
       - http://127.0.0.1:5173

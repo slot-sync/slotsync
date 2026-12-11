@@ -1,0 +1,11 @@
+CREATE DATABASE IF NOT EXISTS slotsync_dp;
+CREATE DATABASE IF NOT EXISTS slotsync_cp;
+CREATE USER IF NOT EXISTS 'slotsync'@'%' IDENTIFIED BY 'slotsync-dev';
+ALTER USER 'slotsync'@'%' IDENTIFIED BY 'slotsync-dev';
+CREATE USER IF NOT EXISTS 'slotsync'@'localhost' IDENTIFIED BY 'slotsync-dev';
+ALTER USER 'slotsync'@'localhost' IDENTIFIED BY 'slotsync-dev';
+GRANT ALL PRIVILEGES ON slotsync_dp.* TO 'slotsync'@'%';
+GRANT ALL PRIVILEGES ON slotsync_cp.* TO 'slotsync'@'%';
+GRANT ALL PRIVILEGES ON slotsync_dp.* TO 'slotsync'@'localhost';
+GRANT ALL PRIVILEGES ON slotsync_cp.* TO 'slotsync'@'localhost';
+FLUSH PRIVILEGES;

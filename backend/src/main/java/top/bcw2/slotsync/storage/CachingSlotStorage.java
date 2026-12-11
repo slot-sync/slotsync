@@ -1,5 +1,6 @@
 package top.bcw2.slotsync.storage;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /// 全量双写 + 读回填（p1 形态）：
@@ -69,6 +70,28 @@ public class CachingSlotStorage implements SlotStorage {
     @Override
     public List<String> listSlotIds(String userId, String cid) {
         return delegate.listSlotIds(userId, cid);
+    }
+
+    @Override
+    public List<String> listCids(String userId) {
+        return delegate.listCids(userId);
+    }
+
+    /// 聚合值不缓存：直接回源 MySQL 算，避免缓存与库内实际字节漂移。
+    @Override
+    public long totalBytes(String userId, String cid) {
+        return delegate.totalBytes(userId, cid);
+    }
+
+    @Override
+    public long totalBytes(String userId) {
+        return delegate.totalBytes(userId);
+    }
+
+    /// 聚合查询不缓存：直接回源 MySQL，避免缓存与库内实际活动次数漂移。
+    @Override
+    public List<HeatmapDay> heatmap(String userId, String cid, LocalDate start, LocalDate end) {
+        return delegate.heatmap(userId, cid, start, end);
     }
 
     @Override

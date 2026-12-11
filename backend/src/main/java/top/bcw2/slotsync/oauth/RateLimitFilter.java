@@ -23,9 +23,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /// user 维度限流（Bucket4j 内存桶，单 filter；库托管不手搓）。
 ///
-/// 挂在 Spring Security 过滤器链之后（order=-90），因此到达这里的请求必已登录；
-/// 匿名请求由安全链直接 401/302，不计入预算。预算为用户级、不下发客户端，
-/// 默认 600 次/分钟（yaml 可调），给列表对账轮询留额度。
+/// 由 `SecurityConfig` 挂在各安全链的 `AuthorizationFilter` 之后：到达这里时认证与授权已通过，
+/// 用户身份在 `SecurityContextHolder` 中；匿名请求在链前面就被 401/302，不消耗预算。
+/// 预算为用户级、不下发客户端，默认 600 次/分钟（yaml 可调），给列表对账轮询留额度。
 ///
 /// 多实例部署时内存桶是「每实例预算」；p1 单实例部署，故可接受。超限 `429` + `Retry-After`。
 public class RateLimitFilter extends OncePerRequestFilter {

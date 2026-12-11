@@ -1,17 +1,72 @@
 name: build
 
 on:
+  # 路径过滤（细节见 backend/docs/deployment/ci.md）：
+  # - 只有后端/前端/SDK/工作区锁文件变了才跑这条流水线；**纯文档变更不触发**。
+  # - `!` 开头是排除项，必须排在它要覆盖的包含项之后（后写的覆盖先写的）。
+  # - SDK 源码会进前端 bundle（workspace 依赖），前端 bundle 又进网关 jar，
+  #   所以 SDK 变更同样要跑这条流水线（SDK 自己的流水线在 sdk.yml）。
   push:
     paths:
       - 'backend/**'
+      - 'frontend/**'
+      - 'sdk/slotsyncjs/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - '.github/workflows/build.yml'
+      # 文档不是构建输入：排除掉，避免纯文档改动白跑一遍流水线。
+      - '!**/*.md'
+      - '!backend/docs/**'
+      - '!frontend/docs/**'
+      - '!sdk/slotsyncjs/docs/**'
   pull_request:
     paths:
       - 'backend/**'
+      - 'frontend/**'
+      - 'sdk/slotsyncjs/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - '.github/workflows/build.yml'
+      - '!**/*.md'
+      - '!backend/docs/**'
+      - '!frontend/docs/**'
+      - '!sdk/slotsyncjs/docs/**'
 
 jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm --filter slotsync-webui lint
+
+      - name: Unit tests
+        run: pnpm --filter slotsync-webui test
+
+      # 登录/注册页兼作 OAuth 授权页：产物是 backend/build.gradle.kts 里 copyFrontendDist 的输入。
+      - name: Build
+        run: pnpm --filter slotsync-webui build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slotsync-webui-dist
+          path: frontend/dist
+
   backend:
+    needs: frontend
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -32,11 +87,17 @@ jobs:
       - name: Use official Gradle distribution
         run: sed -i 's#mirrors.aliyun.com/gradle/distributions/v[0-9.]*/#services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
 
+      # 前端产物先落到 frontend/dist，后端打包时拷进 jar 的 static/。
+      - name: Download frontend build
+        uses: actions/download-artifact@v4
+        with:
+          name: slotsync-webui-dist
+          path: frontend/dist
+
       - name: test
         run: ./gradlew test
 
       # jar 名固定：slotsync-0.0.1-SNAPSHOT.jar（rootProject=slotsync，version=0.0.1-SNAPSHOT）。
-      # 前端 job 落地后按此名取产物。
       - name: bootJar
         run: ./gradlew bootJar
 

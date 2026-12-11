@@ -61,6 +61,17 @@ export class DataApi {
     return this.http.listSlots(range);
   }
 
+  /** Open the change stream (SSE); the sync engine consumes it. */
+  openChangeStream(): Promise<Response> {
+    return this.http.openChangeStream();
+  }
+
+  /** Locally cached version for a slot, or null when it is not cached. */
+  async cachedVersion(sid: string): Promise<number | null> {
+    const entry = await this.readCache(sid);
+    return entry ? entry.version : null;
+  }
+
   /** Fetch one slot, update the cache, and notify subscribers on a version change. */
   refreshSlot(sid: string): Promise<CachedSlot | null> {
     const existing = this.inflight.get(sid);

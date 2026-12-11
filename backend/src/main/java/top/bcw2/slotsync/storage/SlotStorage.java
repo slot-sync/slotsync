@@ -1,5 +1,6 @@
 package top.bcw2.slotsync.storage;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /// 存储 backend 接口（MySQL 唯一数据源；方言 SQL 收口于实现类）。
@@ -31,6 +32,26 @@ public interface SlotStorage {
 
     /// 该 cid 下全部存续 slot 的 sid（保留引擎遍历用）。
     List<String> listSlotIds(String userId, String cid);
+
+    /// 该用户仍有 slot 数据的 cid（账号级删除后清理残留用；数据已空的 cid 不在其中）。
+    List<String> listCids(String userId);
+
+    /// 该用户该 cid 下**保留内容**的字节合计（所有未回收版本；内容被回收后只留元数据，不占字节）。
+    ///
+    /// 配额口径：只算「每个 slot 的最新版本」会漏掉历史版本占用的字节——那等于给
+    /// 「反复写新版本」开了配额后门，所以口径统一为「库里真正存着的字节」。
+    /// 用户总用量 = 该用户所有 cid 的保留字节之和（见 {@link #totalBytes(String)}）。
+    long totalBytes(String userId, String cid);
+
+    /// 该用户全部 cid 的保留字节合计 = 用户总用量（`GET /cp/v1/usage` 的 `used_bytes`）。
+    long totalBytes(String userId);
+
+    /// 热力图：按天汇总活动次数（`slot_heat.hits` 之和，只读聚合表，不扫版本元数据）。
+    ///
+    /// @param cid 只统计该 cid；null 表示该用户全部 cid
+    /// @param start 起始日期（含）
+    /// @param end 结束日期（含）
+    List<HeatmapDay> heatmap(String userId, String cid, LocalDate start, LocalDate end);
 
     /// 晋升为 checkpoint（单调，一旦为 true 永久为 true）。
     void markCheckpoints(List<Long> versionIds);

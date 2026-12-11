@@ -23,9 +23,12 @@ import org.springframework.util.StringUtils;
 /// `OAuth2Authorization.getToken(raw)` 失配（p1 不做轮换，故 refresh 不能哈希）。
 ///
 /// 哈希口径：`SHA-256(token)` 的 64 位小写十六进制串，写入既有 `access_token_value`
-/// BLOB 列（不新增列，SAS 迁移无需改动）。`save()` 时替换为哈希；`findByToken()` 先走
+/// 列（不新增列，SAS 迁移无需改动）。`save()` 时替换为哈希；`findByToken()` 先走
 /// 框架默认查询（授权码/state/refresh 原值命中），未命中再按哈希列反查并重建带明文的
 /// authorization 返回——调用方（吊销/刷新）拿到的 token 值仍是明文字符串。
+///
+/// 列类型：`access_token_value` 是 `varchar(64)`（V5 迁移从 blob 改过来），
+/// 配套索引让哈希反查走索引；SAS 启动时按实际列类型绑定/读取参数，String 列对它透明。
 ///
 /// 注意：幂等性依赖「明文 token 不可能是 64 位 hex 串」（SAS opaque 生成器给 UUID），
 /// 因此重复保存已哈希值不会二次哈希。
@@ -33,10 +36,13 @@ public class HashedJdbcOAuth2AuthorizationService extends JdbcOAuth2Authorizatio
 
     private static final Pattern HASHED_VALUE = Pattern.compile("[0-9a-f]{64}");
 
-    /// BLOB 列里存的是哈希的 ASCII 文本；按文本比较（`CAST(... AS CHAR)`），
-    /// 避免 JDBC 把 BLOB 参数当二进制流发送导致字符集/类型不匹配。
-    private static final String SELECT_ID_BY_ACCESS_TOKEN_HASH =
-            "SELECT id FROM oauth2_authorization WHERE CAST(access_token_value AS CHAR) = ?";
+    /// 按哈希反查 access token 的 id。
+    ///
+    /// 列是 `varchar(64)` 且有索引（V5__token_lookup_indexes.sql 把原来的 blob 改成了
+    /// 定长 varchar），等值比较直接走索引。**不要写 `CAST(access_token_value AS CHAR)`**：
+    /// CAST 让索引失效，又回到全表扫描——数据面每个请求都要 introspect 一次。
+    static final String SELECT_ID_BY_ACCESS_TOKEN_HASH =
+            "SELECT id FROM oauth2_authorization WHERE access_token_value = ?";
 
     private final JdbcOperations jdbcOperations;
 

@@ -1,5 +1,6 @@
 package top.bcw2.slotsync.oauth;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -24,12 +25,17 @@ import org.springframework.security.oauth2.server.resource.introspection.OpaqueT
 ///
 /// 独立吊销：token 被 revoke 后 authorization 的 access token 带 `invalidated` 元数据，
 /// `findByToken` 仍返回该记录，此处按 `isActive()` 拒绝 → 401。
+///
+/// introspect 成功即视为 token 被「使用」一次，这里顺带记一次最后使用时间
+/// （见 [TokenUsageRecorder]）——数据面的每个请求都会走到这里。
 public final class HashedTokenIntrospector implements OpaqueTokenIntrospector {
 
     private final OAuth2AuthorizationService authorizationService;
+    private final TokenUsageRecorder usage;
 
-    public HashedTokenIntrospector(OAuth2AuthorizationService authorizationService) {
+    public HashedTokenIntrospector(OAuth2AuthorizationService authorizationService, TokenUsageRecorder usage) {
         this.authorizationService = authorizationService;
+        this.usage = usage;
     }
 
     @Override
@@ -42,6 +48,7 @@ public final class HashedTokenIntrospector implements OpaqueTokenIntrospector {
         if (accessToken == null || !accessToken.isActive() || accessToken.getToken().getScopes() == null) {
             throw new BadOpaqueTokenException("Access token is not active");
         }
+        this.usage.record(authorization.getId(), Instant.now());
         Collection<GrantedAuthority> authorities = new LinkedHashSet<>();
         accessToken.getToken().getScopes().stream()
                 .map(scope -> new SimpleGrantedAuthority("SCOPE_" + scope))

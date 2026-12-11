@@ -14,6 +14,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import top.bcw2.slotsync.oauth.QuotaProperties;
+import top.bcw2.slotsync.policy.LazyRetentionScanner;
 import top.bcw2.slotsync.storage.SlotMeta;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
@@ -25,6 +27,7 @@ import top.bcw2.slotsync.storage.VersionRow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class SlotControllerTest {
 
@@ -34,7 +37,9 @@ class SlotControllerTest {
     @BeforeEach
     void setUp() {
         storage = new FakeStorage();
-        controller = new SlotController(storage, new MockCidChecker());
+        QuotaProperties quotaProperties = new QuotaProperties();
+        quotaProperties.setMaxObjectBytes(1_048_576);
+        controller = new SlotController(storage, new MockCidChecker(), quotaProperties, mock(LazyRetentionScanner.class), mock(ChangeEventPublisher.class));
         SecurityContextHolder.getContext()
                 .setAuthentication(new UsernamePasswordAuthenticationToken("u", "", List.of()));
     }
@@ -56,6 +61,35 @@ class SlotControllerTest {
     void invalidRangeReturns400() {
         ResponseEntity<?> response = controller.list("c1", 5, 2);
         assertEquals(400, response.getStatusCode().value());
+    }
+
+    @Test
+    void listSpanOverLimitReturns400() {
+        // issue #13：单次 span 上限 1000；等于上限放行，超过 400。
+        assertEquals(200, controller.list("c1", 0, 1000).getStatusCode().value());
+        assertEquals(400, controller.list("c1", 0, 1001).getStatusCode().value());
+    }
+
+    @Test
+    void malformedCidIsTreatedAsMissing() {
+        // 形态非法的 cid 一律按不存在处理，否则会在非法 cid 命名的命名空间里留下数据。
+        assertEquals(404, controller.get("client:c1:read", "s1").getStatusCode().value());
+        assertEquals(404, controller.put("a b", "s1", new byte[0]).getStatusCode().value());
+        assertEquals(404, controller.delete("bad!cid", "s1").getStatusCode().value());
+        assertEquals(404, controller.list("bad!cid", null, null).getStatusCode().value());
+    }
+
+    @Test
+    void deletedCidIsRejectedSoLateWritesDoNotCreateOrphans() {
+        // 控制面删 cid 后命名空间就没了；迟到的写入必须 404，不能落进已删除的命名空间。
+        QuotaProperties quotaProperties = new QuotaProperties();
+        controller = new SlotController(storage, new MockCidChecker().deny("gone"), quotaProperties,
+                mock(LazyRetentionScanner.class), mock(ChangeEventPublisher.class));
+
+        assertEquals(404, controller.put("gone", "s1", new byte[0]).getStatusCode().value());
+        assertEquals(404, controller.get("gone", "s1").getStatusCode().value());
+        assertEquals(404, controller.delete("gone", "s1").getStatusCode().value());
+        assertEquals(404, controller.list("gone", null, null).getStatusCode().value());
     }
 
     @Test
@@ -147,6 +181,27 @@ class SlotControllerTest {
 
         @Override
         public List<String> listSlotIds(String user, String cid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<String> listCids(String user) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long totalBytes(String user, String cid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long totalBytes(String user) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public java.util.List<top.bcw2.slotsync.storage.HeatmapDay> heatmap(
+                String user, String cid, java.time.LocalDate start, java.time.LocalDate end) {
             throw new UnsupportedOperationException();
         }
 

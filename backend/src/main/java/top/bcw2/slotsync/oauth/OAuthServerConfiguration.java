@@ -21,6 +21,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
@@ -49,7 +50,6 @@ import org.springframework.security.oauth2.server.authorization.token.OAuth2Acce
 import org.springframework.security.oauth2.server.authorization.token.OAuth2TokenGenerator;
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
@@ -85,13 +85,19 @@ public class OAuthServerConfiguration {
     }
 
     /// access token 存哈希（{@link HashedJdbcOAuth2AuthorizationService}），表结构沿用 SAS 官方 DDL。
+    ///
+    /// `@DependsOn("cpFlyway")`：SAS 的 JDBC 实现**在构造时**读一次表结构并缓存列类型
+    /// （决定参数按 String 还是 BLOB 绑定），所以控制面库必须先跑完迁移再建这个 bean，
+    /// 否则框架可能按迁移前的列类型绑定参数。迁移改过 token 列的类型，这条依赖是必须的。
     @Bean
+    @DependsOn("cpFlyway")
     OAuth2AuthorizationService authorizationService(@Qualifier("cpDataSource") DataSource cpDataSource,
             RegisteredClientRepository registeredClientRepository) {
         return new HashedJdbcOAuth2AuthorizationService(new JdbcTemplate(cpDataSource), registeredClientRepository);
     }
 
     @Bean
+    @DependsOn("cpFlyway")
     OAuth2AuthorizationConsentService authorizationConsentService(@Qualifier("cpDataSource") DataSource cpDataSource,
             RegisteredClientRepository registeredClientRepository) {
         return new JdbcOAuth2AuthorizationConsentService(new JdbcTemplate(cpDataSource), registeredClientRepository);
@@ -123,8 +129,9 @@ public class OAuthServerConfiguration {
     }
 
     @Bean
-    OpaqueTokenIntrospector opaqueTokenIntrospector(OAuth2AuthorizationService authorizationService) {
-        return new HashedTokenIntrospector(authorizationService);
+    OpaqueTokenIntrospector opaqueTokenIntrospector(OAuth2AuthorizationService authorizationService,
+            TokenUsageRecorder tokenUsageRecorder) {
+        return new HashedTokenIntrospector(authorizationService, tokenUsageRecorder);
     }
 
     /// `/dp/**` 的 cid scope 校验（数据面链用）。
@@ -172,8 +179,7 @@ public class OAuthServerConfiguration {
             CorsConfigurationSource corsConfigurationSource) throws Exception {
         OAuth2AuthorizationServerConfigurer configurer = new OAuth2AuthorizationServerConfigurer();
         RequestMatcher endpoints = configurer.getEndpointsMatcher();
-        RequestMatcher consentPage =
-                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/oauth2/consent");
+        RequestMatcher consentPage = PathPatternRequestMatcher.withDefaults().matcher("/oauth2/consent");
         http.securityMatcher(new OrRequestMatcher(endpoints, consentPage))
                 .with(configurer, server -> server
                         .registeredClientRepository(registeredClientRepository)
@@ -204,13 +210,33 @@ public class OAuthServerConfiguration {
                         .permitAll()
                         .anyRequest().authenticated())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
-                .csrf(csrf -> csrf.ignoringRequestMatchers(
-                        PathPatternRequestMatcher.withDefaults().matcher("/oauth2/**")))
+                // CSRF 令牌来源显式钉住：请求头 X-CSRF-TOKEN 优先，其次表单参数 _csrf
+                // （WebUI 的 XHR 走请求头，服务端直出页面走表单参数）。
+                .csrf(csrf -> csrf.ignoringRequestMatchers(csrfExemptEndpoints())
+                        .csrfTokenRequestHandler(CsrfTokens.requestHandler()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
-                .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
-                        new LoginUrlAuthenticationEntryPoint("/login"),
-                        new MediaTypeRequestMatcher(MediaType.TEXT_HTML)));
+                .exceptionHandling(exceptions -> exceptions
+                        // 浏览器导航：跳 WebUI 登录页，并带上 continue（原授权请求）。
+                        .defaultAuthenticationEntryPointFor(new LoginPageEntryPoint("/login"),
+                                new MediaTypeRequestMatcher(MediaType.TEXT_HTML))
+                        // XHR：401 + JSON，WebUI 据此回到登录视图。
+                        .defaultAuthenticationEntryPointFor(new JsonUnauthorizedEntryPoint(),
+                                new MediaTypeRequestMatcher(MediaType.APPLICATION_JSON)));
         return http.build();
+    }
+
+    /// 免 CSRF 校验的端点：凭据放在请求体/请求头，浏览器不会自动附带，CSRF 对它们没有意义
+    /// （token/revoke/introspect 用 client 凭据，userinfo 用 Bearer，logout 用 id_token_hint）。
+    ///
+    /// 确认页 `POST /oauth2/consent` 与授权端点 `POST /oauth2/authorize` **不在此列**：
+    /// 它们由浏览器表单提交，必须带 CSRF 令牌，否则第三方页面可以诱导用户授权/创建 cid。
+    private static RequestMatcher csrfExemptEndpoints() {
+        return new OrRequestMatcher(
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/token"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/revoke"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/introspect"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/userinfo"),
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/connect/logout"));
     }
 
     private static RSAKey generateRsaKey() {

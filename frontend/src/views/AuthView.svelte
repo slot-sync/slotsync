@@ -1,0 +1,142 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { checkPassword, describeAccountError, fetchAccount, login, register } from '../lib/account.js';
+  import { readAuthorizationRequest, readContinueTarget } from '../lib/target.js';
+
+  interface Props {
+    mode: 'login' | 'register';
+  }
+
+  let { mode }: Props = $props();
+
+  const continueTarget = readContinueTarget(window.location.search);
+  const request = continueTarget ? readAuthorizationRequest(continueTarget) : null;
+
+  let email = $state('');
+  let password = $state('');
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+
+  const loginHref = $derived(
+    continueTarget ? `/login?continue=${encodeURIComponent(continueTarget)}` : '/login',
+  );
+  const registerHref = $derived(
+    continueTarget ? `/register?continue=${encodeURIComponent(continueTarget)}` : '/register',
+  );
+
+  onMount(() => {
+    if (!continueTarget) return;
+    // 已经有会话就直接回到授权请求，避免用户重复登录。
+    void fetchAccount()
+      .then(() => window.location.assign(continueTarget))
+      .catch(() => undefined);
+  });
+
+  async function submit(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    error = null;
+    notice = null;
+
+    const mail = email.trim();
+    if (!mail) {
+      error = '请填写邮箱。';
+      return;
+    }
+    if (mode === 'register') {
+      const problem = checkPassword(password);
+      if (problem) {
+        error = problem;
+        return;
+      }
+    }
+
+    busy = true;
+    try {
+      if (mode === 'register') {
+        await register(mail, password);
+        // 注册接口不建立会话：注册成功后自动登录一次。
+        await login(mail, password);
+      } else {
+        await login(mail, password);
+      }
+      if (continueTarget) {
+        window.location.assign(continueTarget);
+        return;
+      }
+      notice = mode === 'register' ? '注册成功，已自动登录。' : '登录成功。';
+    } catch (cause) {
+      error = describeAccountError(cause);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="page">
+  <main class="card">
+    <h1 class="brand"><span class="brand__mark">S</span> SlotSync</h1>
+    <p class="subtitle">
+      {mode === 'login' ? '登录以继续同步你的数据。' : '创建账号，开始同步你的数据。'}
+    </p>
+
+    {#if request}
+      <section class="notice">
+        <h2>应用正在请求访问你的 SlotSync 数据</h2>
+        {#if request.clientId}
+          <p>客户端：<span class="mono">{request.clientId}</span></p>
+        {/if}
+        {#if request.scopes.length > 0}
+          <ul class="scope-list">
+            {#each request.scopes as scope (scope)}
+              <li class="scope">
+                <div class="scope__body">
+                  <div class="scope__title mono">{scope}</div>
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        <p>登录后你会逐项确认要授予的权限。</p>
+      </section>
+    {/if}
+
+    <nav class="tabs">
+      <a href={loginHref} aria-current={mode === 'login' ? 'page' : undefined}>登录</a>
+      <a href={registerHref} aria-current={mode === 'register' ? 'page' : undefined}>注册</a>
+    </nav>
+
+    {#if error}
+      <p class="message message--error" role="alert">{error}</p>
+    {/if}
+    {#if notice}
+      <p class="message message--success" role="status">{notice}</p>
+    {/if}
+
+    <form onsubmit={submit}>
+      <div class="field">
+        <label for="email">邮箱</label>
+        <input id="email" name="email" type="email" autocomplete="username" required bind:value={email} />
+      </div>
+      <div class="field">
+        <label for="password">密码</label>
+        <input
+          id="password"
+          name="password"
+          type="password"
+          autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
+          required
+          bind:value={password}
+        />
+        {#if mode === 'register'}
+          <p class="hint">至少 8 个字符，最长 72 字节。</p>
+        {/if}
+      </div>
+      <button class="button--primary" type="submit" disabled={busy}>
+        {busy ? '处理中…' : mode === 'login' ? '登录' : '注册并登录'}
+      </button>
+    </form>
+  </main>
+
+  <p class="footer">SlotSync 网关 · 数据留在你自己手里</p>
+</div>
