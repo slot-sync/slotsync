@@ -8,7 +8,7 @@
 | `build.yml` | 前端 | `backend/**`、`frontend/**`、`sdk/slotsyncjs/**`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`build.yml` 自身 | pnpm install → lint → vitest → build（Svelte 静态产物，workspace 引用 SDK）→ 上传 `slotsync-webui-dist` |
 | `build.yml` | 网关 | 同前端（`needs: frontend`） | 下载前端产物到 `frontend/dist` → Gradle test → bootJar（前端产物拷进 jar 的 `static/`）→ 上传 jar |
 | `build.yml` | 冒烟 | 同网关 | 下载 jar → `scripts/dev-up.sh` 起 MySQL/Redis → 复制 `application.yml.template` 启动 jar → 轮询 `/actuator/health` 至 200（~2 分钟超时）；失败 dump jar 与容器日志 |
-| `release-sdk.yml` | SDK 发布 | 手动 `workflow_dispatch`（仅 `main`） | 校验运行分支为 `main` → lint → tsc → 单测 → build → `npm publish --provenance --access public`；版本取 `sdk/slotsyncjs/package.json` |
+| `release-sdk.yml` | SDK 发布 | 手动 `workflow_dispatch`（仅 `main`，填 `version`） | 校验分支/版本 → 覆盖该次运行的包版本 → 查重 → lint → tsc → 单测 → build → `npm publish --provenance --access public` |
 
 - **SDK 与网关是独立 workflow，各自路径过滤**：backend 变更不跑 SDK，SDK 变更不跑网关；workflow 自身变更只触发对应流水线。
 - 前端经 workspace 直接引用 SDK 源码/本地构建，不经 npm；**npm 发布仅对外**（手动触发，独立 release workflow）。
@@ -18,7 +18,8 @@
 
 ## SDK 发布（npm）
 
-- **手动触发，不绑定版本方案**：在 `main` 上改好 `sdk/slotsyncjs/package.json` 的版本后，到 Actions 手动运行 `release-sdk`；发布的就是这个版本，不需要打 tag，也不预设 semver 策略。等版本方案定下来，再加 tag/自动触发只是一小步。
+- **手动触发，版本按次输入**：在 Actions 手动运行 `release-sdk`（只能选 `main`），在 `version` 输入框填本次要发布的 semver。workflow 只在该次运行的 checkout 里把 `sdk/slotsyncjs/package.json` 改成这个版本再打包，**不需要为每次发布改仓库里的 package.json**，也不预设 tag/semver 策略。
+- **不可重复发布**：npm 版本不可变；workflow 会先查 registry，若该版本已存在直接失败，不会覆盖。
 - **认证**：仓库 Secrets 配 `NPM_TOKEN`（npm granular access token，限 `slotsyncjs` 包、仅 publish 权限）。npm 的 Trusted Publishing 要求包已存在，所以首次必须用 token 发一次；包存在后可在 npmjs.com 配 trusted publisher，再删掉 Secret——Secret 为空时 workflow 自动走 OIDC。
 - **产物**：只发 `dist/`（ESM + d.ts），附带 provenance 证明；发布前跑与 `sdk.yml` 相同的 lint/tsc/单测/build。
 - 本地不发布：前端与 WebUI 通过 pnpm workspace 直接引用 SDK，不经 npm。

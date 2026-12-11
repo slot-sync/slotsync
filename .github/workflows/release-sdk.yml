@@ -2,6 +2,11 @@ name: release-sdk
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (semver, e.g. 0.2.0). Applied to sdk/slotsyncjs/package.json for this run only.'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -37,6 +42,24 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      - name: Apply version from the workflow input
+        working-directory: sdk/slotsyncjs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          echo "publishing slotsyncjs $(node -p "require('./package.json').version")"
+
+      - name: Reject an already published version
+        working-directory: sdk/slotsyncjs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if npm view "slotsyncjs@$VERSION" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "::error::slotsyncjs@$VERSION is already published; npm versions are immutable"
+            exit 1
+          fi
+
       - name: Lint
         run: pnpm --filter slotsyncjs lint
 
@@ -48,9 +71,6 @@ jobs:
 
       - name: Build
         run: pnpm --filter slotsyncjs build
-
-      - name: Show version to publish
-        run: node -p "'slotsyncjs ' + require('./sdk/slotsyncjs/package.json').version"
 
       - name: Configure npm authentication
         working-directory: sdk/slotsyncjs
