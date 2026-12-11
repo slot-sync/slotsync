@@ -29,7 +29,7 @@ jwks=$(curl -s "$BASE/oauth2/jwks")
 check "oauth2/jwks 返回 keys" '"keys"' "$jwks"
 
 loc=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' \
-  "$BASE/oauth2/authorize?response_type=code&client_id=probe-client&redirect_uri=http://127.0.0.1:8080/callback&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256")
+  "$BASE/oauth2/authorize?response_type=code&client_id=webui&redirect_uri=http%3A%2F%2F127.0.0.1%3A5173%2Foauth%2Fcallback&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256")
 check "authorize+PKCE 302 -> /login" "302" "$loc"
 check "authorize 跳转目标 /login" "/login" "$loc"
 
