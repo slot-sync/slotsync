@@ -1,4 +1,4 @@
-import { CidDeletedError, NetworkError, RateLimitedError, ScopeDeniedError, SlotSyncError } from './errors.js';
+import { CidDeletedError, RateLimitedError, ScopeDeniedError, SlotSyncError } from './errors.js';
 import type { DataApi } from './data.js';
 import type { EventBus } from './events.js';
 import type { SlotMeta } from './types.js';
