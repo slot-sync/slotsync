@@ -76,6 +76,7 @@ public class SlotController {
     }
 
     /// 盲写，返回新版本号。
+    @SuppressWarnings("deprecation")
     @PutMapping("/{sid}")
     public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
             @RequestBody(required = false) byte[] body) {
@@ -86,6 +87,7 @@ public class SlotController {
         byte[] content = body == null ? new byte[0] : body;
         long maxSlotBytes = this.quotaProperties.getMaxObjectBytes();
         if (content.length > maxSlotBytes) {
+            //                       deprecated use CONTENT_TOO_LARGE instead
             return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                     .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }

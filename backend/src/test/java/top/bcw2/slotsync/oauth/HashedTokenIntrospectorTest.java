@@ -64,7 +64,7 @@ class HashedTokenIntrospectorTest {
         verify(this.usage, never()).record(any(), any());
     }
 
-    @SuppressWarnings("unchecked")
+//     @SuppressWarnings("unchecked")
     private static OAuth2Authorization authorization(boolean active) {
         OAuth2Authorization.Token<OAuth2AccessToken> token = mock(OAuth2Authorization.Token.class);
         when(token.getToken()).thenReturn(new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "raw-token",

@@ -42,7 +42,7 @@ class AccountServiceDeleteAccountTest {
         this.service = new AccountService(this.users, this.passwordEncoder, this.tx, this.tokens, this.clients,
                 this.tombstones, this.sessions);
         doAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
+            // @SuppressWarnings("unchecked")
             Consumer<TransactionStatus> action = invocation.getArgument(0);
             action.accept(null);
             return null;
