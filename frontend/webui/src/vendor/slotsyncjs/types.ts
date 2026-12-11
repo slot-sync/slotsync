@@ -1,0 +1,62 @@
+export type SlotValue = string | Uint8Array;
+
+/** A slot as returned by the data-plane list endpoint. */
+export interface SlotMeta {
+  sid: string;
+  version: number;
+  size: number;
+  updated_at: string;
+}
+
+export interface SlotListResponse {
+  slots: SlotMeta[];
+  total: number;
+}
+
+export interface PolicyRetention {
+  window: string;
+  min_age: number;
+  top: number;
+  rank: 'age' | 'recency';
+  expire_checkpoint: boolean;
+  rescan_reclaimed: boolean;
+}
+
+/** Policy spec v1 (backend/docs/api-reference/policy-spec-v1.md). */
+export interface Policy {
+  v: 1;
+  retention: PolicyRetention;
+}
+
+/**
+ * Application-provided policy overrides. The SDK merges each section
+ * shallowly into its built-in defaults; arrays (if added later) replace
+ * instead of merging.
+ */
+export interface PolicyConfig {
+  retention?: Partial<PolicyRetention>;
+}
+
+export interface SlotSyncOptions {
+  /** Gateway origin; defaults to window.location.origin. */
+  gatewayUrl?: string;
+  /** Pre-registered OAuth client_id. */
+  clientId: string;
+  /** Registered redirect URI. The SDK does not assume a callback path. */
+  redirectUri: string;
+  /** Client namespace; one SDK instance is bound to one cid. */
+  cid: string;
+  /** Policy overrides merged with SDK defaults before authorize. */
+  policy?: PolicyConfig;
+  /** Reconciliation poll interval in milliseconds. */
+  pollInterval?: number;
+  /**
+   * Token injection mode (e.g. WebUI). When accessToken is supplied, the SDK
+   * does not run PKCE, persist tokens, or clear tokens on failure; a 401 is
+   * reported to the host application.
+   */
+  accessToken?: string;
+  refreshToken?: string;
+  /** Epoch milliseconds. */
+  expiresAt?: number;
+}

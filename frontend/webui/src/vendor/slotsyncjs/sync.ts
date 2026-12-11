@@ -1,0 +1,192 @@
+import { CidDeletedError, NetworkError, RateLimitedError, ScopeDeniedError, SlotSyncError } from './errors.js';
+import type { DataApi } from './data.js';
+import type { EventBus } from './events.js';
+import type { SlotMeta } from './types.js';
+
+export type SlotSubscriber = (value: Uint8Array | null) => void;
+
+const PAGE_SIZE = 200;
+const MAX_PAGES_PER_ROUND = 10_000;
+const MAX_BACKOFF_MS = 5 * 60_000;
+
+export class Subscriptions {
+  private readonly listeners = new Map<string, Set<SlotSubscriber>>();
+
+  add(sid: string, listener: SlotSubscriber): () => void {
+    let set = this.listeners.get(sid);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(sid, set);
+    }
+    set.add(listener);
+
+    return () => {
+      set?.delete(listener);
+      if (set?.size === 0) this.listeners.delete(sid);
+    };
+  }
+
+  dispatch(sid: string, value: Uint8Array | null): void {
+    const set = this.listeners.get(sid);
+    if (!set) return;
+
+    for (const listener of [...set]) {
+      try {
+        listener(value);
+      } catch (error) {
+        console.error('[slotsyncjs] subscriber threw', error);
+      }
+    }
+  }
+
+  isEmpty(): boolean {
+    return this.listeners.size === 0;
+  }
+}
+
+interface SyncEngineOptions {
+  data: DataApi;
+  subscriptions: Subscriptions;
+  events: EventBus;
+  pollInterval: number;
+}
+
+export class SyncEngine {
+  private readonly options: SyncEngineOptions;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = true;
+  private failures = 0;
+
+  constructor(options: SyncEngineOptions) {
+    this.options = options;
+
+    window.addEventListener('online', () => {
+      this.options.events.emit('online', undefined);
+      if (!this.stopped) this.schedule(0);
+    });
+
+    window.addEventListener('offline', () => {
+      this.options.events.emit('offline', undefined);
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (this.stopped) return;
+      this.schedule(document.visibilityState === 'visible' ? 0 : this.effectiveInterval());
+    });
+  }
+
+  subscribe(sid: string, listener: SlotSubscriber): () => void {
+    const remove = this.options.subscriptions.add(sid, listener);
+    if (this.stopped) this.start();
+
+    return () => {
+      remove();
+      if (this.options.subscriptions.isEmpty()) this.stop();
+    };
+  }
+
+  private start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.failures = 0;
+    this.schedule(0);
+  }
+
+  private stop(): void {
+    this.stopped = true;
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private schedule(delayMs: number): void {
+    if (this.stopped) return;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.tick();
+    }, Math.max(0, delayMs));
+  }
+
+  private async tick(): Promise<void> {
+    if (this.stopped) return;
+
+    try {
+      await this.round();
+      this.failures = 0;
+      this.schedule(this.effectiveInterval());
+    } catch (error) {
+      if (error instanceof CidDeletedError || error instanceof ScopeDeniedError) {
+        // The corresponding event was emitted by the HTTP layer; polling again
+        // would only repeat the failure.
+        this.stop();
+        return;
+      }
+
+      if (error instanceof SlotSyncError && error.status === 401) {
+        this.stop();
+        return;
+      }
+
+      if (error instanceof RateLimitedError) {
+        this.failures += 1;
+        const retryAfterMs = error.retryAfter > 0 ? error.retryAfter * 1000 : 0;
+        const exponentialMs = Math.min(
+          this.effectiveInterval() * 2 ** this.failures,
+          MAX_BACKOFF_MS,
+        );
+        this.schedule(Math.max(1000, retryAfterMs || exponentialMs));
+        return;
+      }
+
+      if (error instanceof NetworkError) {
+        // Reconnection is handled naturally by the next round.
+        this.schedule(this.effectiveInterval());
+        return;
+      }
+
+      this.schedule(this.effectiveInterval());
+    }
+  }
+
+  private async round(): Promise<void> {
+    const remote = new Map<string, SlotMeta>();
+    let start = 0;
+    let total = 0;
+
+    for (let page = 0; page < MAX_PAGES_PER_ROUND; page += 1) {
+      const result = await this.options.data.list({ start, end: start + PAGE_SIZE });
+      total = result.total;
+
+      for (const slot of result.slots) {
+        remote.set(slot.sid, slot);
+      }
+
+      if (result.slots.length === 0) break;
+      start += result.slots.length;
+      if (start >= total) break;
+    }
+
+    const localList = await this.options.data.localSlots();
+    const local = new Map(localList.map((slot) => [slot.sid, slot]));
+
+    for (const meta of remote.values()) {
+      const cached = local.get(meta.sid);
+      if (!cached || cached.version !== meta.version) {
+        await this.options.data.refreshSlot(meta.sid);
+      }
+    }
+
+    for (const cached of localList) {
+      if (!remote.has(cached.sid)) {
+        await this.options.data.dropLocal(cached.sid);
+      }
+    }
+  }
+
+  private effectiveInterval(): number {
+    const base = this.options.pollInterval;
+    return document.visibilityState === 'hidden' ? base * 5 : base;
+  }
+}
