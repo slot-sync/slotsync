@@ -14,3 +14,15 @@ backend/src/main/resources/application.yml
 .vscode
 backend/logs
 dump.rdb
+
+# frontend/wenui/.gitignore
+frontend/webui/node_modules/
+frontend/webui/.tools/
+frontend/webui/.npm-cache/
+frontend/webui/dist/
+frontend/webui/.env.local
+
+# frontend/.gitignore
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
