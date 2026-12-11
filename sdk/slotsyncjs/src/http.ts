@@ -151,6 +151,16 @@ export class HttpClient {
     return (await response.json()) as Policy;
   }
 
+  /** Open the metadata change stream (SSE). The caller owns the body reader. */
+  async openChangeStream(): Promise<Response> {
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/events`,
+      { method: 'GET', headers: { Accept: 'text/event-stream' } },
+    );
+    if (!response) throw new SlotSyncError('Unexpected empty stream response.', { code: 'invalid_response' });
+    return response;
+  }
+
   private async request(
     path: string,
     init: RequestInit,
