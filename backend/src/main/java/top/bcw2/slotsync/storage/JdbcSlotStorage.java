@@ -8,6 +8,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.github.luben.zstd.Zstd;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
@@ -18,7 +19,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 /// 版本号 = `slot_version.id`（数据库自增 id）。写路径：先 `INSERT ... ON DUPLICATE KEY` 确保 slot 行
 /// 存在并加锁（串行化同 slot 并发写），再插入版本行取回自增 id，最后把 slot 指向该 id。
 /// 自增 id 按服务端接收顺序分配，即 LWW 的「服务端接收顺序」仲裁。
+///
+/// 存储形态（issue #17）：版本值可存成**对某个 checkpoint 的 zstd delta**（星形，深度恒 1）。
+/// - 写：新版本以当前最新 checkpoint 为参考字典压缩；delta 不比全量小就存全量。
+/// - 读：delta 先取参考 checkpoint 内容再 `--patch-from` 还原，API 永远返回全量。
+/// - checkpoint 晋升时**物化**（delta → 全量），保证任何 delta 的参考永远是全量，深度恒 1。
+/// - 配额按 `stored_size`（实际落库字节）算，不是全量 size。
 public class JdbcSlotStorage implements SlotStorage {
+
+    /// zstd 压缩等级（与 `zstd -3` 对齐；delta 本身很小，等级影响有限）。
+    private static final int ZSTD_LEVEL = 3;
+
+    private static final String ENCODING_FULL = "full";
+
+    private static final String ENCODING_DELTA = "zstd_delta";
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
@@ -40,26 +54,36 @@ public class JdbcSlotStorage implements SlotStorage {
                             + "VALUES (?, ?, ?, 0, 0, ?, ?) "
                             + "ON DUPLICATE KEY UPDATE user_id = user_id",
                     userId, cid, sid, ts, ts);
-            // 2) 插入版本行，取回数据库自增 id 作为新版本号/ETag
+            // 2) 选编码：以当前最新 checkpoint（全量）为参考压 delta；压不动就存全量。
+            Stored stored = encode(userId, cid, sid, content);
+            // 3) 插入版本行，取回数据库自增 id 作为新版本号/ETag
             KeyHolder keyHolder = new GeneratedKeyHolder();
             jdbc.update(con -> {
                 PreparedStatement ps = con.prepareStatement(
-                        "INSERT INTO slot_version (user_id, cid, sid, content, size, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO slot_version (user_id, cid, sid, content, size, created_at, encoding, base_version, stored_size) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         Statement.RETURN_GENERATED_KEYS);
                 ps.setString(1, userId);
                 ps.setString(2, cid);
                 ps.setString(3, sid);
-                ps.setBytes(4, content);
+                ps.setBytes(4, stored.content());
                 ps.setLong(5, size);
                 ps.setTimestamp(6, ts);
+                ps.setString(7, stored.encoding());
+                if (stored.baseVersion() == null) {
+                    ps.setNull(8, java.sql.Types.BIGINT);
+                } else {
+                    ps.setLong(8, stored.baseVersion());
+                }
+                ps.setLong(9, stored.storedSize());
                 return ps;
             }, keyHolder);
             long version = keyHolder.getKey().longValue();
-            // 3) 把 slot 指向新版本
+            // 4) 把 slot 指向新版本
             jdbc.update(
                     "UPDATE slot SET version = ?, size = ?, updated_at = ? WHERE user_id = ? AND cid = ? AND sid = ?",
                     version, size, ts, userId, cid, sid);
-            // 4) 写活动按 (user,cid,sid,日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
+            // 5) 写活动按 (user,cid,sid,日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
             jdbc.update(
                     "INSERT INTO slot_heat (user_id, cid, sid, day, hits) VALUES (?, ?, ?, ?, 1) "
                             + "ON DUPLICATE KEY UPDATE hits = hits + 1",
@@ -68,12 +92,34 @@ public class JdbcSlotStorage implements SlotStorage {
         });
     }
 
+    /// 决定这个版本存全量还是 delta。
+    private Stored encode(String userId, String cid, String sid, byte[] content) {
+        List<Checkpoint> checkpoints = jdbc.query(
+                "SELECT id, content FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ? "
+                        + "AND is_checkpoint = 1 AND content IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (rs, rowNum) -> new Checkpoint(rs.getLong("id"), rs.getBytes("content")),
+                userId, cid, sid);
+        if (checkpoints.isEmpty()) {
+            return new Stored(content, ENCODING_FULL, null, content.length);
+        }
+        Checkpoint base = checkpoints.get(0);
+        byte[] delta = Zstd.compressUsingDict(content, base.content(), ZSTD_LEVEL);
+        if (delta.length >= content.length) {
+            return new Stored(content, ENCODING_FULL, null, content.length);
+        }
+        return new Stored(delta, ENCODING_DELTA, base.id(), delta.length);
+    }
+
     @Override
     public SlotValue get(String userId, String cid, String sid) {
         List<SlotValue> rows = jdbc.query(
-                "SELECT v.id, v.content FROM slot s JOIN slot_version v ON v.id = s.version "
+                "SELECT v.id, v.content, v.encoding, v.base_version, v.size FROM slot s "
+                        + "JOIN slot_version v ON v.id = s.version "
                         + "WHERE s.user_id = ? AND s.cid = ? AND s.sid = ?",
-                (rs, rowNum) -> new SlotValue(rs.getLong("id"), rs.getBytes("content")),
+                (rs, rowNum) -> new SlotValue(
+                        rs.getLong("id"),
+                        restore(userId, cid, sid, rs.getBytes("content"), rs.getString("encoding"),
+                                rs.getObject("base_version", Long.class), rs.getLong("size"))),
                 userId, cid, sid);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -125,9 +171,15 @@ public class JdbcSlotStorage implements SlotStorage {
     @Override
     public VersionContent getVersion(String userId, String cid, String sid, long version) {
         List<VersionContent> rows = jdbc.query(
-                "SELECT content FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ? AND id = ?",
+                "SELECT content, encoding, base_version, size, content_reclaimed FROM slot_version "
+                        + "WHERE user_id = ? AND cid = ? AND sid = ? AND id = ?",
                 (rs, rowNum) -> {
-                    byte[] content = rs.getBytes("content");
+                    byte[] stored = rs.getBytes("content");
+                    if (stored == null) {
+                        return VersionContent.reclaimed();
+                    }
+                    byte[] content = restore(userId, cid, sid, stored, rs.getString("encoding"),
+                            rs.getObject("base_version", Long.class), rs.getLong("size"));
                     return content == null ? VersionContent.reclaimed() : VersionContent.found(content);
                 },
                 userId, cid, sid, version);
@@ -160,15 +212,11 @@ public class JdbcSlotStorage implements SlotStorage {
                 "SELECT DISTINCT cid FROM slot WHERE user_id = ? ORDER BY cid ASC", String.class, userId);
     }
 
-    /// 保留字节 = `slot_version` 里**未回收**版本的 size 之和。
-    ///
-    /// 为什么不是 `slot.size`（当前值大小）：`slot.size` 只记最新版本，历史版本的内容
-    /// 照样占着库里的字节；只算它就等于给「反复写新版本」开了配额后门。
-    /// 为什么排除 `content_reclaimed = 1`：那行的内容已被 GC 置空，只剩元数据，不占字节。
+    /// 保留字节 = 实际落库字节之和（`stored_size`：全量 = size，delta = delta 长度）。
     @Override
     public long totalBytes(String userId, String cid) {
         Long sum = jdbc.queryForObject(
-                "SELECT COALESCE(SUM(size), 0) FROM slot_version "
+                "SELECT COALESCE(SUM(stored_size), 0) FROM slot_version "
                         + "WHERE user_id = ? AND cid = ? AND content_reclaimed = 0",
                 Long.class, userId, cid);
         return sum == null ? 0L : sum;
@@ -177,7 +225,7 @@ public class JdbcSlotStorage implements SlotStorage {
     @Override
     public long totalBytes(String userId) {
         Long sum = jdbc.queryForObject(
-                "SELECT COALESCE(SUM(size), 0) FROM slot_version WHERE user_id = ? AND content_reclaimed = 0",
+                "SELECT COALESCE(SUM(stored_size), 0) FROM slot_version WHERE user_id = ? AND content_reclaimed = 0",
                 Long.class, userId);
         return sum == null ? 0L : sum;
     }
@@ -202,9 +250,11 @@ public class JdbcSlotStorage implements SlotStorage {
                 args.toArray());
     }
 
+    /// 晋升 checkpoint 前先**物化**（delta → 全量）：保证任何 delta 的参考都是全量，星形深度恒 1。
     @Override
     public void markCheckpoints(List<Long> versionIds) {
         for (Long id : versionIds) {
+            materialize(id);
             jdbc.update("UPDATE slot_version SET is_checkpoint = 1 WHERE id = ?", id);
         }
     }
@@ -214,5 +264,68 @@ public class JdbcSlotStorage implements SlotStorage {
         for (Long id : versionIds) {
             jdbc.update("UPDATE slot_version SET content = NULL, content_reclaimed = 1 WHERE id = ?", id);
         }
+    }
+
+    /// 把一个 delta 版本还原成全量存回去（checkpoint 物化用）。
+    private void materialize(long id) {
+        List<Row> rows = jdbc.query(
+                "SELECT user_id, cid, sid, encoding, base_version, content, size FROM slot_version WHERE id = ?",
+                (rs, rowNum) -> new Row(
+                        rs.getString("user_id"),
+                        rs.getString("cid"),
+                        rs.getString("sid"),
+                        rs.getString("encoding"),
+                        rs.getObject("base_version", Long.class),
+                        rs.getBytes("content"),
+                        rs.getLong("size")),
+                id);
+        if (rows.isEmpty()) {
+            return;
+        }
+        Row row = rows.get(0);
+        if (!ENCODING_DELTA.equals(row.encoding()) || row.content() == null) {
+            return;
+        }
+        byte[] base = rawContent(row.userId(), row.cid(), row.sid(), row.baseVersion());
+        if (base == null) {
+            return; // 参考不可用：保持 delta（读路径会返回 reclaimed）
+        }
+        byte[] full = Zstd.decompress(row.content(), base, (int) row.size());
+        jdbc.update(
+                "UPDATE slot_version SET content = ?, encoding = ?, base_version = NULL, stored_size = ? WHERE id = ?",
+                full, ENCODING_FULL, full.length, id);
+    }
+
+    /// 还原一个版本的完整内容；delta 参考不可用时返回 null。
+    private byte[] restore(String userId, String cid, String sid, byte[] stored, String encoding,
+            Long baseVersion, long size) {
+        if (stored == null) {
+            return null;
+        }
+        if (!ENCODING_DELTA.equals(encoding)) {
+            return stored;
+        }
+        byte[] base = rawContent(userId, cid, sid, baseVersion);
+        return base == null ? null : Zstd.decompress(stored, base, (int) size);
+    }
+
+    private byte[] rawContent(String userId, String cid, String sid, Long version) {
+        if (version == null) {
+            return null;
+        }
+        List<byte[]> rows = jdbc.query(
+                "SELECT content FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ? AND id = ?",
+                (rs, rowNum) -> rs.getBytes("content"), userId, cid, sid, version);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private record Checkpoint(long id, byte[] content) {
+    }
+
+    private record Stored(byte[] content, String encoding, Long baseVersion, long storedSize) {
+    }
+
+    private record Row(String userId, String cid, String sid, String encoding, Long baseVersion, byte[] content,
+            long size) {
     }
 }

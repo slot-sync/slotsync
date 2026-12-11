@@ -1,17 +1,19 @@
-# version catalog 维护规则（四条，J1 冲突热点，改动需四流会签）：
-#   1. 只追加：不删除、不改名已有条目（各流分支可能已引用）。
-#   2. 按字母序：新增条目插入字母序位置。
-#   3. 不重排：不调整既有条目顺序（重排 = 全文件 diff = rebase 冲突）。
-#   4. 不放逻辑：本文件只有版本坐标，任何构建逻辑写在 build.gradle.kts。
+# version catalog 缁存姢瑙勫垯锛堝洓鏉★紝J1 鍐茬獊鐑偣锛屾敼鍔ㄩ渶鍥涙祦浼氱锛夛細
+#   1. 鍙拷鍔狅細涓嶅垹闄ゃ€佷笉鏀瑰悕宸叉湁鏉＄洰锛堝悇娴佸垎鏀彲鑳藉凡寮曠敤锛夈€?
+#   2. 鎸夊瓧姣嶅簭锛氭柊澧炴潯鐩彃鍏ュ瓧姣嶅簭浣嶇疆銆?
+#   3. 涓嶉噸鎺掞細涓嶈皟鏁存棦鏈夋潯鐩『搴忥紙閲嶆帓 = 鍏ㄦ枃浠?diff = rebase 鍐茬獊锛夈€?
+#   4. 涓嶆斁閫昏緫锛氭湰鏂囦欢鍙湁鐗堟湰鍧愭爣锛屼换浣曟瀯寤洪€昏緫鍐欏湪 build.gradle.kts銆?
 #
-# Boot 管理的依赖（各 starter、mysql-connector-j）不写版本，由 BOM 决定；
-# 只有 BOM 外的坐标（bucket4j-core、flyway-mysql）才在此登记版本。
+# Boot 绠＄悊鐨勪緷璧栵紙鍚?starter銆乵ysql-connector-j锛変笉鍐欑増鏈紝鐢?BOM 鍐冲畾锛?
+# 鍙湁 BOM 澶栫殑鍧愭爣锛坆ucket4j-core銆乫lyway-mysql锛夋墠鍦ㄦ鐧昏鐗堟湰銆?
 
 [versions]
-# 限流库（库托管，不手搓令牌桶）：8.10.1 为当前稳定版本
+# 闄愭祦搴擄紙搴撴墭绠★紝涓嶆墜鎼撲护鐗屾《锛夛細8.10.1 涓哄綋鍓嶇ǔ瀹氱増鏈?
 bucket4j = "8.10.1"
-# 与 Boot 4.2.0 BOM 解析到的 flyway-core 版本一致（本地缓存实测 12.11.0）
+# 涓?Boot 4.2.0 BOM 瑙ｆ瀽鍒扮殑 flyway-core 鐗堟湰涓€鑷达紙鏈湴缂撳瓨瀹炴祴 12.11.0锛?
 flyway = "12.11.0"
+# zstd delta 存储（issue #17）：版本对 checkpoint 的 patch-from 压缩
+zstd = "1.5.7-4"
 
 [libraries]
 bucket4j-core = { module = "com.bucket4j:bucket4j-core", version.ref = "bucket4j" }
@@ -23,3 +25,4 @@ spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-st
 spring-boot-starter-security-oauth2-authorization-server = { module = "org.springframework.boot:spring-boot-starter-security-oauth2-authorization-server" }
 spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test" }
 spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }
+zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstd" }

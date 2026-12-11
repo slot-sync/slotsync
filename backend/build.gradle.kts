@@ -29,6 +29,7 @@ dependencies {
     implementation(libs.spring.boot.starter.flyway)
     implementation(libs.flyway.mysql)
     implementation(libs.bucket4j.core)
+    implementation(libs.zstd.jni)
     runtimeOnly(libs.mysql.connector.j)
 
     testImplementation(libs.spring.boot.starter.test)
@@ -37,6 +38,12 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // zstd-jni 通过 JNI 加载本地库（issue #17）。
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+tasks.named<org.springframework.boot.gradle.tasks.run.BootRun>("bootRun") {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 /// 仓库根目录（Gradle 根工程就是 backend/）。
