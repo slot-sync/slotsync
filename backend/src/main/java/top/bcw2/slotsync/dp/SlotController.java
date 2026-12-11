@@ -33,6 +33,10 @@ import top.bcw2.slotsync.storage.SlotValue;
 @RequestMapping("/dp/v1/clients/{cid}/slots")
 public class SlotController {
 
+    /// 列表单次可请求的最大 span（issue #13）。取字面量常量：配置系统（p1 2b）落地后改成配置项。
+    /// 值本身不承载语义，只需远大于当前可达的 slot 数。
+    private static final int MAX_LIST_SPAN = 1000;
+
     /// 单 slot 内容上限（与配额过滤器的 `slotsync.quota.max-object-bytes` 同一来源）。
     private final SlotStorage storage;
     private final CidChecker cidChecker;
@@ -135,6 +139,11 @@ public class SlotController {
         int to = end == null ? Integer.MAX_VALUE : end;
         if (from < 0 || to < from) {
             return ResponseEntity.badRequest().body(new ApiError("invalid_request", "invalid start:end range"));
+        }
+        // 单次 span 上限（issue #13）：不限制的话客户端可以一次请求任意大的区间。
+        if ((long) to - from > MAX_LIST_SPAN) {
+            return ResponseEntity.badRequest()
+                    .body(new ApiError("invalid_request", "list span exceeds " + MAX_LIST_SPAN));
         }
         SlotPage page = storage.list(user, cid, from, to - from);
         return ResponseEntity.ok(new SlotListResponse(page.items(), page.total()));

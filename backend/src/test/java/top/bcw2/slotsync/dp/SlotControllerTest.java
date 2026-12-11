@@ -64,6 +64,13 @@ class SlotControllerTest {
     }
 
     @Test
+    void listSpanOverLimitReturns400() {
+        // issue #13：单次 span 上限 1000；等于上限放行，超过 400。
+        assertEquals(200, controller.list("c1", 0, 1000).getStatusCode().value());
+        assertEquals(400, controller.list("c1", 0, 1001).getStatusCode().value());
+    }
+
+    @Test
     void malformedCidIsTreatedAsMissing() {
         // 形态非法的 cid 一律按不存在处理，否则会在非法 cid 命名的命名空间里留下数据。
         assertEquals(404, controller.get("client:c1:read", "s1").getStatusCode().value());
