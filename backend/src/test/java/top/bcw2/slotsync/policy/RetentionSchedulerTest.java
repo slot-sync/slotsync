@@ -21,6 +21,7 @@ import top.bcw2.slotsync.storage.VersionRow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class RetentionSchedulerTest {
 
@@ -41,7 +42,7 @@ class RetentionSchedulerTest {
                 new FakePolicies(List.of(
                         new CidPolicyEntry("u1", "c1", validPolicy()),
                         new CidPolicyEntry("u2", "c2", "{not-json"))),
-                parser, new RetentionEngine(storage));
+                parser, new RetentionScanCoordinator(new RetentionEngine(storage), mock(RetentionScanStateStore.class)));
 
         RetentionScheduler.ScanReport report = scheduler.scanOnce();
 

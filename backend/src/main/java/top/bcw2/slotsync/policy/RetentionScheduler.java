@@ -11,6 +11,9 @@ import org.springframework.stereotype.Service;
 ///
 /// 与墓碑回收（gc.TombstoneGc）构成两阶段 cron（package-info 约定）；本阶段只处理**存续** cid 的版本稀疏化，
 /// 不负责已删除数据的物理回收。周期见 `slotsync.gc.retention-interval-ms`。
+///
+/// 扫描经 [RetentionScanCoordinator] 执行，与懒扫描共用 per-cid 的 running/dirty 门控与
+/// 持久化的 `last_scanned_at`：两者不会对同一 cid 并发扫描。
 @Service
 public class RetentionScheduler {
 
@@ -18,12 +21,13 @@ public class RetentionScheduler {
 
     private final CidPolicySource policySource;
     private final PolicySpecV1 policyParser;
-    private final RetentionEngine engine;
+    private final RetentionScanCoordinator coordinator;
 
-    public RetentionScheduler(CidPolicySource policySource, PolicySpecV1 policyParser, RetentionEngine engine) {
+    public RetentionScheduler(CidPolicySource policySource, PolicySpecV1 policyParser,
+            RetentionScanCoordinator coordinator) {
         this.policySource = policySource;
         this.policyParser = policyParser;
-        this.engine = engine;
+        this.coordinator = coordinator;
     }
 
     /// 定时驱动：一个周期跑一轮；异常吞掉，GC 挂掉不拖垮应用。
@@ -48,7 +52,7 @@ public class RetentionScheduler {
         for (CidPolicyEntry entry : this.policySource.all()) {
             try {
                 CidPolicy policy = this.policyParser.parse(entry.policyJson());
-                this.engine.scanCid(entry.userId(), entry.cid(), policy, now);
+                this.coordinator.scanCid(entry.userId(), entry.cid(), policy, now);
                 scanned++;
             } catch (RuntimeException ex) {
                 log.warn("retention gc: skip user={} cid={}: {}", entry.userId(), entry.cid(), ex.toString());

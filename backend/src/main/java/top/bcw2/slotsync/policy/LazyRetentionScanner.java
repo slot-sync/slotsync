@@ -2,42 +2,38 @@ package top.bcw2.slotsync.policy;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-/// 懒扫描补算（policy-spec-v1.md §2）。
+/// 懒扫描补算（policy-spec-v1.md §2 / issue #14）。
 ///
-/// 策略的 `window` 短于全局 cron 周期时，写路径顺带对该 cid 做一次扫描，不必等 cron；
-/// `window` 不短于 cron 周期时直接用 cron 结果。同一 (user, cid) 每个 window 最多补算一次，
-/// 避免每次写入都全量扫码。
+/// 数据面**读**（get/list）在服务前检查规则：该 cid 的 `window` 短于 cron 周期、且已 due
+/// （距上次扫描 ≥ window）时补算一轮，否则直接用 cron 结果。**写不触发**。
 ///
-/// 扫描失败只记日志、不影响写入（数据面可用性优先，cron 仍会兜底）。
+/// 并发门控（running/dirty）与 `last_scanned_at` 持久化都在 [RetentionScanCoordinator]；
+/// cron 与懒扫描共用同一套状态与时钟，因此不会重叠，重启也不会重置。
 @Service
 public class LazyRetentionScanner {
 
-    private static final Logger log = LoggerFactory.getLogger(LazyRetentionScanner.class);
-
     private final CidPolicySource policySource;
     private final PolicySpecV1 policyParser;
-    private final RetentionEngine engine;
+    private final RetentionScanCoordinator coordinator;
+    private final RetentionScanStateStore scanState;
     private final long cronPeriodMs;
-    private final Map<String, Instant> lastScan = new ConcurrentHashMap<>();
 
-    public LazyRetentionScanner(CidPolicySource policySource, PolicySpecV1 policyParser, RetentionEngine engine,
+    public LazyRetentionScanner(CidPolicySource policySource, PolicySpecV1 policyParser,
+            RetentionScanCoordinator coordinator, RetentionScanStateStore scanState,
             @Value("${slotsync.gc.retention-interval-ms:3600000}") long cronPeriodMs) {
         this.policySource = policySource;
         this.policyParser = policyParser;
-        this.engine = engine;
+        this.coordinator = coordinator;
+        this.scanState = scanState;
         this.cronPeriodMs = cronPeriodMs;
     }
 
-    /// 若该 cid 的 window 短于 cron 周期，按 window 节流补算一次。
+    /// 数据面读路径调用：只在 window 短于 cron 周期且已 due 时补算一轮。
     public void maybeScan(String userId, String cid) {
         Optional<String> json = this.policySource.policyJson(userId, cid);
         if (json.isEmpty()) {
@@ -54,16 +50,10 @@ public class LazyRetentionScanner {
         if (windowMs >= this.cronPeriodMs) {
             return; // window 不短于 cron：直接用 cron 结果
         }
-        String key = userId + "\u0000" + cid;
-        Instant last = this.lastScan.get(key);
+        Instant last = this.scanState.lastScannedAt(userId, cid).orElse(null);
         if (last != null && now.toEpochMilli() - last.toEpochMilli() < windowMs) {
-            return; // 一个 window 内只补算一次
+            return; // 未 due
         }
-        this.lastScan.put(key, now);
-        try {
-            this.engine.scanCid(userId, cid, policy, now);
-        } catch (RuntimeException ex) {
-            log.warn("lazy retention scan failed for user={} cid={}: {}", userId, cid, ex.toString());
-        }
+        this.coordinator.scanCid(userId, cid, policy, now);
     }
 }

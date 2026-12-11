@@ -88,8 +88,6 @@ public class SlotController {
                     .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }
         long version = storage.put(user, cid, sid, content);
-        // 懒扫描补算：window 短于 cron 周期时，写路径顺带按 window 节流跑一次保留扫描。
-        this.lazyScanner.maybeScan(user, cid);
         return ResponseEntity.ok(java.util.Map.of("version", version));
     }
 
@@ -100,6 +98,8 @@ public class SlotController {
         if (!cidExists(user, cid)) {
             return cidNotFound();
         }
+        // 懒扫描补算：读路径在服务前检查保留规则（window < cron 周期且已 due 时补算一轮）。
+        this.lazyScanner.maybeScan(user, cid);
         SlotValue value = storage.get(user, cid, sid);
         if (value == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -131,6 +131,8 @@ public class SlotController {
         if (!cidExists(user, cid)) {
             return cidNotFound();
         }
+        // 懒扫描补算：读路径在服务前检查保留规则（window < cron 周期且已 due 时补算一轮）。
+        this.lazyScanner.maybeScan(user, cid);
         if (start == null && end == null) {
             SlotPage page = storage.list(user, cid, 0, 0);
             return ResponseEntity.ok(new SlotListResponse(List.of(), page.total()));
