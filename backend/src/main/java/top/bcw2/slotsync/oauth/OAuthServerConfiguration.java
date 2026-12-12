@@ -42,8 +42,6 @@ import org.springframework.security.oauth2.server.authorization.client.Registere
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
-import org.springframework.security.oauth2.server.authorization.settings.OAuth2TokenFormat;
-import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
 import org.springframework.security.oauth2.server.authorization.token.DelegatingOAuth2TokenGenerator;
 import org.springframework.security.oauth2.server.authorization.token.JwtGenerator;
 import org.springframework.security.oauth2.server.authorization.token.OAuth2AccessTokenGenerator;
@@ -70,8 +68,13 @@ import top.bcw2.slotsync.config.SecurityConfig;
         CorsProperties.class})
 public class OAuthServerConfiguration {
 
+    /// yaml 静态 client 与动态注册 client（`oauth_client` 表）合成一个视图：
+    /// SAS 各处只依赖一个 `RegisteredClientRepository`，动态注册出来的 client 必须
+    /// 和配置里的 client 一样能被认证、能进确认页。查找顺序静态优先，见
+    /// {@link CompositeRegisteredClientRepository}。
     @Bean
-    RegisteredClientRepository registeredClientRepository(OAuthProperties properties) {
+    RegisteredClientRepository registeredClientRepository(OAuthProperties properties,
+            DynamicClientRepository dynamicClients) {
         List<RegisteredClient> clients = properties.getClients().stream()
                 .map(client -> toRegisteredClient(client, properties))
                 .toList();
@@ -81,7 +84,8 @@ public class OAuthServerConfiguration {
                 throw new IllegalStateException("duplicate slotsync.oauth.clients client-id: " + client.getClientId());
             }
         }
-        return new InMemoryRegisteredClientRepository(clients.toArray(RegisteredClient[]::new));
+        return new CompositeRegisteredClientRepository(
+                new InMemoryRegisteredClientRepository(clients.toArray(RegisteredClient[]::new)), dynamicClients);
     }
 
     /// access token 存哈希、refresh token 轮换（{@link RotatingJdbcOAuth2AuthorizationService}），
@@ -271,15 +275,7 @@ public class OAuthServerConfiguration {
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
                 .clientSettings(clientSettings(client))
-                .tokenSettings(TokenSettings.builder()
-                        .accessTokenFormat(OAuth2TokenFormat.REFERENCE)
-                        .accessTokenTimeToLive(properties.getAccessTokenTtl())
-                        .refreshTokenTimeToLive(properties.getRefreshTokenTtl())
-                        .authorizationCodeTimeToLive(properties.getAuthorizationCodeTtl())
-                        // 每次刷新都轮换 refresh token；旧值进 oauth2_refresh_rotation，
-                        // 被重放时整条 grant 吊销（见 RotatingJdbcOAuth2AuthorizationService）。
-                        .reuseRefreshTokens(false)
-                        .build());
+                .tokenSettings(OAuthClientDefaults.tokenSettings(properties));
         client.getRedirectUris().forEach(builder::redirectUri);
         return builder.build();
     }
