@@ -2,6 +2,7 @@ package top.bcw2.slotsync.cp.account;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -34,11 +35,14 @@ class AccountControllerMockMvcTest {
 
     private final SessionService sessions = mock(SessionService.class);
 
+    private final SessionEstablisher establisher = mock(SessionEstablisher.class);
+
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
-        this.mvc = MockMvcBuilders.standaloneSetup(new AccountController(this.accounts, this.sessions))
+        this.mvc = MockMvcBuilders
+                .standaloneSetup(new AccountController(this.accounts, this.sessions, this.establisher))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
     }
@@ -49,14 +53,17 @@ class AccountControllerMockMvcTest {
     }
 
     @Test
-    void registerReturnsTheUserId() throws Exception {
-        when(this.accounts.register("a@b.c", "password123")).thenReturn("u1");
+    void registerReturnsTheUserIdAndVerificationState() throws Exception {
+        when(this.accounts.register("a@b.c", "password123"))
+                .thenReturn(new UserAccount("u1", "a@b.c", "hash", Instant.now(), true, Instant.now(),
+                        UserAccount.TotpState.none()));
 
         this.mvc.perform(post("/cp/v1/account/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"a@b.c\",\"password\":\"password123\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.user_id").value("u1"));
+                .andExpect(jsonPath("$.user_id").value("u1"))
+                .andExpect(jsonPath("$.email_verified").value(true));
     }
 
     @Test
@@ -73,19 +80,63 @@ class AccountControllerMockMvcTest {
 
     @Test
     void loginReturnsTheUserId() throws Exception {
-        when(this.accounts.authenticate("a@b.c", "password123"))
+        when(this.accounts.authenticate("a@b.c", "password123", null))
                 .thenReturn(UsernamePasswordAuthenticationToken.authenticated("u1", null, List.of()));
+        when(this.accounts.require("u1"))
+                .thenReturn(new UserAccount("u1", "a@b.c", "hash", Instant.now()));
 
         this.mvc.perform(post("/cp/v1/account/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"a@b.c\",\"password\":\"password123\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.user_id").value("u1"));
+                .andExpect(jsonPath("$.user_id").value("u1"))
+                .andExpect(jsonPath("$.email_verified").value(true));
+    }
+
+    /// 待验证账号照样能登录、照样拿到会话；限制在资源请求上，不在凭证获取上。
+    @Test
+    void aPendingAccountLogsInButSaysSo() throws Exception {
+        when(this.accounts.authenticate("a@b.c", "password123", null))
+                .thenReturn(UsernamePasswordAuthenticationToken.authenticated("u1", null, List.of()));
+        when(this.accounts.require("u1"))
+                .thenReturn(new UserAccount("u1", "a@b.c", "hash", Instant.now(), false, null,
+                        UserAccount.TotpState.none()));
+
+        this.mvc.perform(post("/cp/v1/account/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"a@b.c\",\"password\":\"password123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user_id").value("u1"))
+                .andExpect(jsonPath("$.email_verified").value(false));
+    }
+
+    @Test
+    void aLockedAccountIs423() throws Exception {
+        when(this.accounts.authenticate(any(), any(), any()))
+                .thenThrow(ApiException.locked("too many failed attempts"));
+
+        this.mvc.perform(post("/cp/v1/account/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"a@b.c\",\"password\":\"password123\"}"))
+                .andExpect(status().isLocked())
+                .andExpect(jsonPath("$.error").value("login_locked"));
+    }
+
+    @Test
+    void aMissingTotpCodeIs401TotpRequired() throws Exception {
+        when(this.accounts.authenticate(any(), any(), isNull()))
+                .thenThrow(ApiException.totpRequired("totp code is required"));
+
+        this.mvc.perform(post("/cp/v1/account/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"a@b.c\",\"password\":\"password123\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("totp_required"));
     }
 
     @Test
     void wrongCredentialsAre401() throws Exception {
-        when(this.accounts.authenticate(any(), any()))
+        when(this.accounts.authenticate(any(), any(), any()))
                 .thenThrow(ApiException.unauthorized("invalid email or password"));
 
         this.mvc.perform(post("/cp/v1/account/login")
@@ -122,7 +173,9 @@ class AccountControllerMockMvcTest {
         this.mvc.perform(get("/cp/v1/account/me"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.user_id").value("u1"))
-                .andExpect(jsonPath("$.email").value("a@b.c"));
+                .andExpect(jsonPath("$.email").value("a@b.c"))
+                .andExpect(jsonPath("$.email_verified").value(true))
+                .andExpect(jsonPath("$.totp_enabled").value(false));
     }
 
     @Test

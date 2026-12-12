@@ -84,7 +84,8 @@ public class OAuthServerConfiguration {
         return new InMemoryRegisteredClientRepository(clients.toArray(RegisteredClient[]::new));
     }
 
-    /// access token 存哈希（{@link HashedJdbcOAuth2AuthorizationService}），表结构沿用 SAS 官方 DDL。
+    /// access token 存哈希、refresh token 轮换（{@link RotatingJdbcOAuth2AuthorizationService}），
+    /// 表结构沿用 SAS 官方 DDL。
     ///
     /// `@DependsOn("cpFlyway")`：SAS 的 JDBC 实现**在构造时**读一次表结构并缓存列类型
     /// （决定参数按 String 还是 BLOB 绑定），所以控制面库必须先跑完迁移再建这个 bean，
@@ -93,7 +94,8 @@ public class OAuthServerConfiguration {
     @DependsOn("cpFlyway")
     OAuth2AuthorizationService authorizationService(@Qualifier("cpDataSource") DataSource cpDataSource,
             RegisteredClientRepository registeredClientRepository) {
-        return new HashedJdbcOAuth2AuthorizationService(new JdbcTemplate(cpDataSource), registeredClientRepository);
+        return new RotatingJdbcOAuth2AuthorizationService(new JdbcTemplate(cpDataSource),
+                registeredClientRepository);
     }
 
     @Bean
@@ -277,8 +279,9 @@ public class OAuthServerConfiguration {
                         .accessTokenTimeToLive(properties.getAccessTokenTtl())
                         .refreshTokenTimeToLive(properties.getRefreshTokenTtl())
                         .authorizationCodeTimeToLive(properties.getAuthorizationCodeTtl())
-                        // p1：刷新不轮换，refresh token 原值复用到过期/吊销。
-                        .reuseRefreshTokens(true)
+                        // 每次刷新都轮换 refresh token；旧值进 oauth2_refresh_rotation，
+                        // 被重放时整条 grant 吊销（见 RotatingJdbcOAuth2AuthorizationService）。
+                        .reuseRefreshTokens(false)
                         .build());
         client.getRedirectUris().forEach(builder::redirectUri);
         return builder.build();

@@ -6,20 +6,38 @@
 
 - **cid（client namespace）**：应用传给 SDK 的唯一 id，数据寻址与授权粒度。
 - **WebUI 会话**：框架托管 session + httpOnly/Secure/SameSite=Lax cookie；**同源部署**（默认 WebUI 打包进网关 jar，一个进程服务全部路径），无跨域 cookie 问题。闲置超时默认 30d（yaml 可配：模板 `server.servlet.session.timeout`）。cookie 的 `Secure` 默认开启；本地用明文 HTTP 调试时需显式设 `SLOTSYNC_SESSION_COOKIE_SECURE=false`，否则浏览器不回传会话 cookie。**p1 内存会话**（单实例内有效，重启即失）；持久化会话（Spring Session JDBC）后置，可配独立 Redis 缓存（与数据面 Redis 分离）。
-- 安全套件（防爆破/passkey/邮箱验证+重置密码/风控）p1 之后；p1 为裸邮箱密码，已接受的风险。
+- 安全套件已落地：按 IP 的最大重试、失败锁定与手工解锁、passkey 登录、邮箱验证与重置密码、邀请改邮箱、refresh token 轮换与重放检测。p1 的「裸邮箱密码 + 匿名爆破面后置」是历史状态，风险条款随之失效；策略开关与阈值在 `slotsync.security.*`（`backend-design.md` §4）。
+- **待验证账号的边界**：能登录、能走完 OAuth 授权码流程并换到 token，但除登录、注册、账号删除与自助恢复以外，每个请求都返回 `403 email_verification_required`（WebUI 据此弹模态）。开关关闭时注册即 active；**既有账号不追溯标记**——打开开关不会把任何人锁在外面。
+- **passkey 是替代密码的登录方式**，不是第二因子；丢失认证器时用「密码 + TOTP」回到账号。refresh token 每次刷新都轮换，旧值重放会吊销整条 grant（`oauth.md` §3）。
 
 ## 2. 账号
 
 | Method | Path | 语义 | 请求/响应要点 |
 | --- | --- | --- | --- |
-| `POST` | `/cp/v1/account/register` | 邮箱密码注册 | `{email, password}` → `201 {user_id}`；密码 argon2/bcrypt 哈希；邮箱冲突 `409` |
-| `POST` | `/cp/v1/account/login` | 登录（建立框架 session） | `{email, password}` → Set-Cookie（httpOnly）；失败 `401` |
+| `POST` | `/cp/v1/account/register` | 邮箱密码注册 | `{email, password}` → `201 {user_id, email_verified}`；密码 argon2/bcrypt 哈希；邮箱冲突 `409`；要求验证时账号为待验证并立即发验证信 |
+| `POST` | `/cp/v1/account/login` | 登录（建立框架 session） | `{email, password, totp_code?}` → `200 {user_id, email_verified}` + Set-Cookie（httpOnly）；失败 `401`；账号被锁 `423 login_locked`；开了 TOTP 而未带 `totp_code` → `401 totp_required` |
 | `POST` | `/cp/v1/account/logout` | 注销会话 | 框架 session 失效 |
-| `GET` | `/cp/v1/account/me` | 当前用户信息 | `{user_id, email, created_at}` |
+| `GET` | `/cp/v1/account/me` | 当前用户信息 | `{user_id, email, created_at, email_verified, totp_enabled}` |
 | `PUT` | `/cp/v1/account/password` | 改密（验旧密码） | `{old_password, new_password}` → `200`；旧密码错误 `403`；成功后**吊销全部 OAuth token + 失效全部会话**（包括当前会话） |
 | `DELETE` | `/cp/v1/account` | 注销账号 | `{password}`，验证通过 → **同一事务内**吊销全部 OAuth token + 删除该用户的 cid 命名空间与授权确认 + 失效全部会话；全部数据（slots/versions/cid/策略）不可见，由 liveness GC 按 cid_id 异步回收（**最长一个 GC 周期**）；密码错误 `403` |
+| `POST` | `/cp/v1/account/verify-email` | 用邮件令牌激活邮箱 | `{token}` → `204`；无效/过期/已用 `400`；不改变注册语义，只把 pending 变 active |
+| `POST` | `/cp/v1/account/verify-email/resend` | 重发验证信 | `{email}` → `202`（恒返回，不泄露账号是否存在）；窗口内超重发上限 `429 too_many_requests`；要求未开启 `409` |
+| `POST` | `/cp/v1/account/password-reset` | 请求自助重置 | `{email}` → `202`（恒返回，不泄露账号是否存在）；超上限 `429 too_many_requests` |
+| `POST` | `/cp/v1/account/password-reset/confirm` | 用邮件令牌重置 | `{token, new_password}` → `204`；令牌无效/过期/已用 `400`；成功后吊销全部 OAuth token 与全部会话 |
+| `POST` | `/cp/v1/account/email-change` | 请求改邮箱（会话认证） | `{new_email}` → `202`；确认信发往**新**地址；地址被占用 `409` |
+| `POST` | `/cp/v1/account/email-change/confirm` | 确认改邮箱 | `{token}` → `204`；**新地址验证通过才生效**；旧地址不参与确认 |
+| `POST` | `/cp/v1/account/totp/enroll` | 开始 TOTP 登记（会话认证） | → `200 {secret, otpauth_uri}`；尚未激活，不影响登录 |
+| `POST` | `/cp/v1/account/totp/activate` | 激活 TOTP | `{code}` → `204`；错误 `400` |
+| `POST` | `/cp/v1/account/totp/disable` | 关闭 TOTP | `{password}` → `204`；错误 `403` |
+| `POST` | `/cp/v1/account/passkeys/options` | passkey 注册选项（会话认证） | → WebAuthn 选项 JSON；挑战值存在会话里 |
+| `POST` | `/cp/v1/account/passkeys` | 提交 passkey 注册 | `{label, client_data_json, attestation_object}` → `201`；attestation 只支持 `none`，算法只支持 ES256 |
+| `GET` | `/cp/v1/account/passkeys` | 列出本人 passkey | `{credential_id, label, created_at}` |
+| `DELETE` | `/cp/v1/account/passkeys/{credential_id}` | 删除 passkey | `204`；不存在 `404` |
+| `POST` | `/cp/v1/account/passkey/login/options` | passkey 登录选项 | `{email?}` → 选项 JSON；账号存在时列出其凭证，否则走可发现凭证流程 |
+| `POST` | `/cp/v1/account/passkey/login/finish` | passkey 登录完成 | `{id, client_data_json, authenticator_data, signature}` → `200 {user_id}` + Set-Cookie；失败计一次认证尝试 |
 
-> 改邮箱依赖验证发信（安全套件，后置），p1 不做。
+> 改邮箱 = 请求 + 新地址确认两步；**新地址验证通过才算完成**，旧地址不参与确认，既有会话与 token 不因此吊销（可自行改密踢出）。确认链接同样受令牌有效期约束。
+> 邮箱是**恢复通道**而不只是标签：正因为地址可验证，自助重置密码才存在；运维侧的另一条路径是直接改库（运营兜底），管理面板的图形入口属于管理面板 issue。
 
 ## 3. 管理（WebUI 全权限，会话认证）
 
@@ -29,6 +47,8 @@
 | `DELETE` | `/cp/v1/tokens/{id}` | 吊销指定 token | 单设备踢出 |
 | `GET` | `/cp/v1/sessions` | 列出本人活跃 WebUI 会话 | 创建时间/最后使用/UA 标识；进程内会话台账（`cp/session/SessionService`）+ Servlet 监听器同步失效/换 id，p1 内存会话单实例内有效；分页（`start:end`，按创建时间升序） |
 | `DELETE` | `/cp/v1/sessions/{id}` | 踢出指定 WebUI 会话 | 与 token 吊销平行的独立端点组，两套凭证不混管 |
+| `GET` | `/cp/v1/management/lockouts` | 列出被锁定的账号（运维） | `X-Operator-Token` 头认证（`slotsync.security.operator-token`；未配置 = 端点关闭，`404`）；`[{user_id, email, locked_until}]` |
+| `POST` | `/cp/v1/management/lockouts/{user_id}/unlock` | 手工解锁 | 同上认证；未锁定 `409`；解锁即释放锁定并清零失败计数；**管理面板的图形入口属于管理面板 issue**，这里只落止血用的接口 |
 | `POST` | `/cp/v1/clients` | 注册 cid | `{cid, policy}`，**原子创建**（cid 与策略同事务落库）；policy 为完整策略 JSON（全部字段必传，非法 → `400` 且不创建）；**客户端指定策略的唯一窗口**；cid 冲突 `409` |
 | `GET` | `/cp/v1/clients` | 列出本人 cid | cid 列表 + 各自 slot 数/字节数，分页（`start:end`，按 cid 字典序升序） |
 | `DELETE` | `/cp/v1/clients/{cid}` | 删除 cid | **同一事务内**吊销全部 OAuth token + 失效全部会话 + 删除命名空间；该 cid 全部 slot/版本/策略不可见，由 liveness GC 异步回收（**最长一个 GC 周期**） |
@@ -59,19 +79,21 @@
 
 ## 5. 错误信令
 
-`400`（参数/校验失败）、`401`（未认证/凭证失效）、`403`（越权/密码校验失败）、`404`（不存在）、`409`（邮箱/cid 冲突）、`410`（内容已回收，元数据仍在）、`429`（限流，带 `Retry-After`）。配额（`413` 单对象超限、`507` 用户总配额超限）在**数据面**判定，控制面端点不产生这两个状态码。
+`400`（参数/校验失败）、`401`（未认证/凭证失效）、`403`（越权/密码校验失败/待邮箱验证）、`404`（不存在）、`409`（邮箱/cid 冲突）、`410`（内容已回收，元数据仍在）、`423`（认证失败过多，已锁定）、`429`（限流，带 `Retry-After`）、`503`（发信不可用）。配额（`413` 单对象超限、`507` 用户总配额超限）在**数据面**判定，控制面端点不产生这两个状态码。
 
 **统一错误 body**：所有错误响应（无 body 的除外）body 为 JSON `{"error": "<code>", "message": "<人类可读描述>"}`；`error` 为机器可读码，`message` 仅供展示、不参与程序逻辑。
 
 | 状态码 | `error` 码 |
 | --- | --- |
 | `400` | `invalid_request` |
-| `401` | `unauthorized` |
-| `403` | `forbidden` |
+| `401` | `unauthorized` / `totp_required`（已开 TOTP 的账号未带 `totp_code`；与普通 `401` 可区分，客户端据此弹 TOTP 输入） |
+| `403` | `forbidden` / `email_verification_required`（待验证账号访问资源；WebUI 据此弹模态） |
 | `404` | `not_found` |
 | `409` | `conflict` |
 | `410` | `gone` |
-| `429` | `rate_limited`（另带 `Retry-After` header） |
+| `423` | `login_locked`（账号维度：连续失败触发的锁定；需等待自动释放或运维解锁） |
+| `429` | `rate_limited`（请求限流，带 `Retry-After`）/ `too_many_requests`（验证信、重置信的重发超限，或同一来源 IP 的认证尝试上限） |
+| `503` | `mail_unavailable`（发信失败；账号已创建，验证信可重发） |
 
 > `413`/`507` 只出现在数据面（`protocol-v1.md` §1），控制面错误表不含这两项。
 

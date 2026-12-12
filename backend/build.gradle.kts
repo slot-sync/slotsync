@@ -40,6 +40,10 @@ tasks.withType<Test> {
     useJUnitPlatform()
     // zstd-jni 通过 JNI 加载本地库（issue #17）。
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Mockito 的 inline mock maker 要在同进程内挂 ByteBuddy agent；JDK 21+ 默认要求
+    // 显式允许动态加载 agent 与 self-attach，否则测试会在初始化阶段就报
+    // 「Could not initialize inline Byte Buddy mock maker」。
+    jvmArgs("-XX:+EnableDynamicAgentLoading", "-Djdk.attach.allowAttachSelf=true")
 }
 
 tasks.named<org.springframework.boot.gradle.tasks.run.BootRun>("bootRun") {

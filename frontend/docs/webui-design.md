@@ -16,6 +16,11 @@
 **p1：**
 
 - **登录/注册页**（兼 OAuth 授权页：展示 client 信息、按 cid 勾选权限点、解析 authorize `policy` 扩展参数预填策略表单（用户可改，仅对**待新建**的 cid 生效）、确认后提交授权（新 cid 同步创建，注册原子携带用户确认后的策略；已登记 cid 沿用已保存策略））
+  - **passkey 入口**：登录页与注册页都能「用 passkey 登录/注册」（`navigator.credentials.get/create`，挑战由 `POST /cp/v1/account/passkey/login/options`、`POST /cp/v1/account/passkeys/options` 下发）；passkey 是**替代密码**的登录方式，不是第二因子，页面不把它呈现为"额外一步"。
+  - **忘记密码**：`/forgot-password` 页 → 提交邮箱（恒提示"如果该地址存在账号，我们已发送邮件"，不泄露账号是否存在）→ 邮件链接落到 `/reset-password?token=…` 页设置新密码。
+  - **待验证模态**：登录/注册响应里 `email_verified=false`，或任一资源请求 403 `email_verification_required` 时，弹模态提示"去邮箱点确认链接"，附「重发验证信」（`POST /cp/v1/account/verify-email/resend`）与超限（429）提示。模态只挡资源操作，不影响已拿到的会话。
+  - **锁定提示**：登录 423 `login_locked` 时显示"尝试过多，请稍后再试或联系运维解锁"，与普通 401「邮箱或密码错误」区分开；401 `totp_required` 时弹动态码输入。
+  - **账号设置**：开启/关闭 TOTP 两步验证（展示 `otpauth://` 供扫码 + 手动输入密钥）、passkey 列表与删除、改邮箱（提交新地址 → 提示去新邮箱点确认）、改密、注销账号。
 - **token/设备管理**：已签发 OAuth token 的生命周期管理——活跃凭证列表（设备标识/granted scopes/创建与最后使用时间）、单设备吊销（D1「设备级凭证可吊销」的 UI 落点）；**WebUI 会话管理**为平行列表（`/cp/v1/sessions`，踢出指定 WebUI 登录），两套凭证不混管
 - **账号管理**：改密（`PUT /cp/v1/account/password`，成功后吊销全部凭证含当前会话）、注销账号（`DELETE /cp/v1/account`，级联删数据）
 - **cid 管理**：cid 列表 + 各自 slot 数/字节数；cid 删除（级联）；**cid 策略编辑**（完整策略 JSON，全部字段必传，控制面 policy API；策略修改仅限用户经 WebUI）

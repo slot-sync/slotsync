@@ -15,13 +15,18 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.cp.ApiException;
 import top.bcw2.slotsync.cp.client.ClientRepository;
+import top.bcw2.slotsync.cp.security.AuthHardeningProperties;
+import top.bcw2.slotsync.cp.security.LockoutService;
 import top.bcw2.slotsync.cp.session.SessionService;
 import top.bcw2.slotsync.cp.token.TokenRepository;
 
-/// 账号注册/登录（p1 裸邮箱密码）。
+/// 账号注册/登录/改密/注销。
 ///
 /// 密码只以 bcrypt 哈希落库；邮箱先归一化再比较，唯一索引兜住并发注册。
-/// 改密/注销的级联操作在后续小节，本类当前只负责建立与读取身份。
+///
+/// 登录是「暴力破解防线」的唯一入口：账号维度先查锁（{@link LockoutService}），
+/// 密码错误与动态码错误都记一次失败，成功则清零。来源 IP 维度在
+/// `AuthAttemptFilter` / `IpAttemptLimiter`，与这里互补而不是替代。
 @Service
 public class AccountService {
 
@@ -42,46 +47,98 @@ public class AccountService {
 
     private final SessionService sessions;
 
+    private final LockoutService lockouts;
+
+    private final TotpService totp;
+
+    private final EmailVerificationService emails;
+
+    private final AccountTokenRepository accountTokens;
+
+    private final AuthHardeningProperties properties;
+
     /// 邮箱不存在时也做一次哈希比较，避免用响应时间枚举账号。
     private final String dummyHash;
 
     public AccountService(UserRepository users, PasswordEncoder passwordEncoder,
             TransactionTemplate cpTransactionTemplate, TokenRepository tokens, ClientRepository clients,
-            SessionService sessions) {
+            SessionService sessions, LockoutService lockouts, TotpService totp, EmailVerificationService emails,
+            AccountTokenRepository accountTokens, AuthHardeningProperties properties) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tx = cpTransactionTemplate;
         this.tokens = tokens;
         this.clients = clients;
         this.sessions = sessions;
+        this.lockouts = lockouts;
+        this.totp = totp;
+        this.emails = emails;
+        this.accountTokens = accountTokens;
+        this.properties = properties;
         this.dummyHash = passwordEncoder.encode("slotsync-dummy-password");
     }
 
-    /// 注册并返回新 user_id；邮箱冲突 → 409 conflict。
-    public String register(String email, String password) {
+    /// 注册并返回新账号；邮箱冲突 → 409 conflict。
+    ///
+    /// 要求邮箱验证时，新账号以「待验证」落库并立即发一封验证信；不要求时直接激活。
+    /// 已有账号不会被回溯标记——开关打开只影响此后创建的行。
+    public UserAccount register(String email, String password) {
         String normalized = Emails.normalize(email);
         requirePasswordPolicy(password);
+        boolean verified = !this.properties.isEmailVerificationRequired();
+        Instant now = Instant.now();
         String id = UUID.randomUUID().toString();
-        UserAccount account = new UserAccount(id, normalized, this.passwordEncoder.encode(password), Instant.now());
+        UserAccount account = new UserAccount(id, normalized, this.passwordEncoder.encode(password), now, verified,
+                verified ? now : null, UserAccount.TotpState.none());
         try {
             this.tx.executeWithoutResult(status -> this.users.insert(account));
         } catch (DuplicateKeyException ex) {
             throw ApiException.conflict("email already registered");
         }
-        return id;
+        if (!verified) {
+            this.emails.sendForNewAccount(account);
+        }
+        return account;
     }
 
-    /// 校验邮箱密码并返回认证对象（principal name = user_id）。
-    public Authentication authenticate(String email, String password) {
+    /// 校验邮箱密码（以及启用时的动态码）并返回认证对象（principal name = user_id）。
+    ///
+    /// 待验证账号同样能登录——限制在资源请求上（`EmailVerificationGate`），
+    /// 不在凭证获取上。
+    public Authentication authenticate(String email, String password, String totpCode) {
         String normalized = Emails.normalize(email);
         UserAccount account = this.users.findByNormalizedEmail(normalized).orElse(null);
+        if (account != null) {
+            this.lockouts.assertNotLocked(account.id());
+        }
         String hash = account == null ? this.dummyHash : account.passwordHash();
         boolean matches = password != null && this.passwordEncoder.matches(password, hash);
         if (account == null || !matches) {
+            if (account != null) {
+                this.lockouts.recordFailure(account.id());
+            }
             throw ApiException.unauthorized("invalid email or password");
         }
+        if (account.totp().activated()) {
+            if (totpCode == null || totpCode.isBlank()) {
+                throw ApiException.totpRequired("two-factor code is required for this account");
+            }
+            if (!this.totp.verify(account.totp().secret(), totpCode)) {
+                this.lockouts.recordFailure(account.id());
+                throw ApiException.unauthorized("invalid two-factor code");
+            }
+        }
+        this.lockouts.recordSuccess(account.id());
         return UsernamePasswordAuthenticationToken.authenticated(
                 account.id(), null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+    }
+
+    /// passkey 登录通过后建立会话用的认证对象（不经过密码）。
+    public Authentication authenticatePasskey(String userId) {
+        this.lockouts.assertNotLocked(userId);
+        this.lockouts.recordSuccess(userId);
+        return UsernamePasswordAuthenticationToken.authenticated(
+                userId, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
     }
 
     /// 当前会话对应的账号；账号已注销 → 401（旧会话不再有效）。
@@ -108,6 +165,23 @@ public class AccountService {
         this.sessions.revokeAll(userId);
     }
 
+    /// 重置密码（自服务链接或运维直改数据库之后调用）：不再需要旧密码。
+    ///
+    /// 与改密同样的级联——吊销全部授权、失效全部会话、清掉待用的验证/重置令牌，
+    /// 并解除可能存在的失败锁定（密码变了，旧的失败计数不再有意义）。
+    public void resetPassword(String userId, String newPassword) {
+        require(userId);
+        requirePasswordPolicy(newPassword);
+        String newHash = this.passwordEncoder.encode(newPassword);
+        this.tx.executeWithoutResult(status -> {
+            this.users.updatePassword(userId, newHash);
+            this.tokens.deleteAll(userId);
+            this.accountTokens.deleteAll(userId);
+        });
+        this.lockouts.forget(userId);
+        this.sessions.revokeAll(userId);
+    }
+
     /// 注销账号：验密码 → 同一事务内删账号 + 吊销全部授权 + 删 cid 命名空间与授权确认
     /// → 失效全部会话。
     ///
@@ -123,6 +197,8 @@ public class AccountService {
             this.tokens.deleteAll(userId);
             this.tokens.deleteConsents(userId);
             this.clients.deleteAll(userId);
+            this.accountTokens.deleteAll(userId);
+            this.lockouts.forget(userId);
         });
         this.sessions.revokeAll(userId);
     }
