@@ -22,6 +22,22 @@ export interface HttpClientOptions {
 interface RequestOptions {
   /** Return null for 404 slot_not_found instead of throwing. */
   allowSlotNotFound?: boolean;
+  /** Return the 304 response instead of throwing. */
+  allowNotModified?: boolean;
+}
+
+/** Delta read outcome (issue #18): `304`, a `zstd-patch`, or a `full` body. */
+export interface PatchResponse {
+  notModified: boolean;
+  encoding?: string;
+  valueVersion?: number;
+  body?: Uint8Array;
+}
+
+/** The current base checkpoint (issue #18). */
+export interface CheckpointResponse {
+  version: number;
+  body: Uint8Array;
 }
 
 interface ErrorBody {
@@ -161,6 +177,36 @@ export class HttpClient {
     return response;
   }
 
+  /** Delta read (issue #18). The caller applies a `zstd-patch` to its checkpoint. */
+  async patchSlot(sid: string, base: number, current: number): Promise<PatchResponse> {
+    const path =
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}/patch`
+      + `?base=${encodeURIComponent(String(base))}&current=${encodeURIComponent(String(current))}`;
+    const response = await this.request(path, { method: 'GET' }, { allowNotModified: true });
+    if (!response) throw new SlotSyncError('Unexpected empty patch response.', { code: 'invalid_response' });
+    if (response.status === 304) return { notModified: true };
+    return {
+      notModified: false,
+      encoding: response.headers.get('X-Encoding') ?? 'full',
+      valueVersion: parseVersion(response.headers.get('X-Value-Version')),
+      body: new Uint8Array(await response.arrayBuffer()),
+    };
+  }
+
+  /** Current base checkpoint (issue #18); null when the slot has none yet. */
+  async checkpointSlot(sid: string): Promise<CheckpointResponse | null> {
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}/checkpoint`,
+      { method: 'GET' },
+    );
+    if (!response) throw new SlotSyncError('Unexpected empty checkpoint response.', { code: 'invalid_response' });
+    if (response.status === 204) return null;
+    return {
+      version: parseVersion(response.headers.get('X-Version')),
+      body: new Uint8Array(await response.arrayBuffer()),
+    };
+  }
+
   private async request(
     path: string,
     init: RequestInit,
@@ -212,6 +258,7 @@ export class HttpClient {
     }
 
     if (response.ok) return response;
+    if (response.status === 304 && options.allowNotModified) return response;
 
     const error = await parseErrorResponse(response);
     if (error instanceof ScopeDeniedError) {
