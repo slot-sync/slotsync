@@ -12,8 +12,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /// 授权码默认 5min（RFC 6749 建议上限）。p1 refresh 不轮换（框架 `reuseRefreshTokens=true`），
 /// refresh token 固定至过期/吊销；轮换 + 重放检测属后续 phase。
 ///
-/// 客户端列表只承载「谁可以发起授权码 + PKCE」，不含 scope —— scope 由请求方按 cid 动态申请
-/// （`client:{cid}:read/write`），校验逻辑见 {@link CidScopeValidator}。
+/// 客户端列表只承载「谁可以发起授权码 + PKCE」。scope 由请求方按 cid 动态申请
+/// （`client:{cid}:read/write`），校验逻辑见 {@link CidScopeValidator}；
+/// 需要收紧到固定 cid 形态的客户端可以声明 `scope-templates`（见 {@link ScopeTemplate}）。
 @ConfigurationProperties(prefix = "slotsync.oauth")
 public class OAuthProperties {
 
@@ -83,6 +84,9 @@ public class OAuthProperties {
         /// 是否要求授权确认页；第三方 client 必须 true，WebUI 自签场景可 false。
         private boolean requireConsent = true;
 
+        /// 允许申请哪些 scope（模板形态，见 {@link ScopeTemplate}）；留空 = 只校验 scope 形态。
+        private List<String> scopeTemplates = new ArrayList<>();
+
         public String getClientId() {
             return clientId;
         }
@@ -121,6 +125,14 @@ public class OAuthProperties {
 
         public void setRequireConsent(boolean requireConsent) {
             this.requireConsent = requireConsent;
+        }
+
+        public List<String> getScopeTemplates() {
+            return scopeTemplates;
+        }
+
+        public void setScopeTemplates(List<String> scopeTemplates) {
+            this.scopeTemplates = scopeTemplates;
         }
     }
 }

@@ -270,10 +270,7 @@ public class OAuthServerConfiguration {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.NONE)
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
-                .clientSettings(ClientSettings.builder()
-                        .requireProofKey(client.isRequireProofKey())
-                        .requireAuthorizationConsent(client.isRequireConsent())
-                        .build())
+                .clientSettings(clientSettings(client))
                 .tokenSettings(TokenSettings.builder()
                         .accessTokenFormat(OAuth2TokenFormat.REFERENCE)
                         .accessTokenTimeToLive(properties.getAccessTokenTtl())
@@ -285,5 +282,19 @@ public class OAuthServerConfiguration {
                         .build());
         client.getRedirectUris().forEach(builder::redirectUri);
         return builder.build();
+    }
+
+    /// yaml 静态 client 的 ClientSettings：PKCE / 确认页开关，外加可选的 scope 模板。
+    ///
+    /// 模板在这里就解析一次：配置写错（非法模板）在启动期失败，而不是等到用户点授权。
+    private static ClientSettings clientSettings(OAuthProperties.Client client) {
+        ClientSettings.Builder settings = ClientSettings.builder()
+                .requireProofKey(client.isRequireProofKey())
+                .requireAuthorizationConsent(client.isRequireConsent());
+        if (client.getScopeTemplates() != null && !client.getScopeTemplates().isEmpty()) {
+            settings.setting(ScopeTemplate.SETTING_KEY,
+                    ScopeTemplate.parse(String.join(" ", client.getScopeTemplates())).asString());
+        }
+        return settings.build();
     }
 }
