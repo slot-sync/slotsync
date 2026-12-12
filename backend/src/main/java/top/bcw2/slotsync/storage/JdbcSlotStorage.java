@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import com.github.luben.zstd.Zstd;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -251,23 +252,80 @@ public class JdbcSlotStorage implements SlotStorage {
     }
 
     /// 晋升 checkpoint 前先**物化**（delta → 全量）：保证任何 delta 的参考都是全量，星形深度恒 1。
+    /// 物化 + 标记在同一事务里，避免出现「已标 checkpoint 但参考仍是 delta」的中间态。
     @Override
     public void markCheckpoints(List<Long> versionIds) {
-        for (Long id : versionIds) {
-            materialize(id);
-            jdbc.update("UPDATE slot_version SET is_checkpoint = 1 WHERE id = ?", id);
-        }
+        tx.executeWithoutResult(status -> {
+            for (Long id : versionIds) {
+                materializeRow(id);
+                jdbc.update("UPDATE slot_version SET is_checkpoint = 1 WHERE id = ?", id);
+            }
+        });
+    }
+
+    /// 回收内容字节。base 生命周期守卫（issue #18）：回收某个 checkpoint 前，先把依赖它的 delta
+    /// **物化成全量**，整批在一个事务里完成——要么全部自包含，要么什么都不改。
+    @Override
+    public void reclaimContents(List<Long> versionIds) {
+        tx.executeWithoutResult(status -> {
+            for (Long id : versionIds) {
+                List<Long> dependents = jdbc.queryForList(
+                        "SELECT id FROM slot_version WHERE base_version = ?", Long.class, id);
+                for (Long dependent : dependents) {
+                    materializeRow(dependent);
+                }
+            }
+            for (Long id : versionIds) {
+                jdbc.update("UPDATE slot_version SET content = NULL, content_reclaimed = 1 WHERE id = ?", id);
+            }
+        });
     }
 
     @Override
-    public void reclaimContents(List<Long> versionIds) {
-        for (Long id : versionIds) {
-            jdbc.update("UPDATE slot_version SET content = NULL, content_reclaimed = 1 WHERE id = ?", id);
-        }
+    public Optional<StoredVersion> storedVersion(String userId, String cid, String sid, long version) {
+        List<StoredVersion> rows = jdbc.query(
+                "SELECT id, encoding, base_version, size, content FROM slot_version "
+                        + "WHERE user_id = ? AND cid = ? AND sid = ? AND id = ?",
+                (rs, rowNum) -> {
+                    byte[] stored = rs.getBytes("content");
+                    if (stored == null) {
+                        return null;
+                    }
+                    return new StoredVersion(rs.getLong("id"), rs.getString("encoding"),
+                            rs.getObject("base_version", Long.class), rs.getLong("size"), stored);
+                },
+                userId, cid, sid, version);
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
+    }
+
+    @Override
+    public List<Long> patches(String userId, String cid, String sid, long baseVersion) {
+        return jdbc.queryForList(
+                "SELECT id FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ? AND base_version = ? ORDER BY id",
+                Long.class, userId, cid, sid, baseVersion);
+    }
+
+    @Override
+    public void materialize(String userId, String cid, String sid, long version) {
+        materializeRow(version);
+    }
+
+    @Override
+    public void deleteVersion(String userId, String cid, String sid, long version) {
+        jdbc.update("DELETE FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ? AND id = ?",
+                userId, cid, sid, version);
+    }
+
+    @Override
+    public Optional<Long> latestCheckpoint(String userId, String cid, String sid) {
+        List<Long> rows = jdbc.queryForList(
+                "SELECT MAX(id) FROM slot_version WHERE user_id = ? AND cid = ? AND sid = ? AND is_checkpoint = 1",
+                Long.class, userId, cid, sid);
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
     }
 
     /// 把一个 delta 版本还原成全量存回去（checkpoint 物化用）。
-    private void materialize(long id) {
+    private void materializeRow(long id) {
         List<Row> rows = jdbc.query(
                 "SELECT user_id, cid, sid, encoding, base_version, content, size FROM slot_version WHERE id = ?",
                 (rs, rowNum) -> new Row(

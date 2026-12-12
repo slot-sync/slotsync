@@ -2,6 +2,7 @@ package top.bcw2.slotsync.storage;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 
 /// 全量双写 + 读回填（p1 形态）：
 ///
@@ -102,5 +103,33 @@ public class CachingSlotStorage implements SlotStorage {
     @Override
     public void reclaimContents(List<Long> versionIds) {
         delegate.reclaimContents(versionIds);
+    }
+
+    @Override
+    public Optional<StoredVersion> storedVersion(String userId, String cid, String sid, long version) {
+        return delegate.storedVersion(userId, cid, sid, version);
+    }
+
+    @Override
+    public List<Long> patches(String userId, String cid, String sid, long baseVersion) {
+        return delegate.patches(userId, cid, sid, baseVersion);
+    }
+
+    /// 物化不改值（还原后字节一致），无需逐出缓存。
+    @Override
+    public void materialize(String userId, String cid, String sid, long version) {
+        delegate.materialize(userId, cid, sid, version);
+    }
+
+    /// 删版本可能删掉当前版本，逐出缓存。
+    @Override
+    public void deleteVersion(String userId, String cid, String sid, long version) {
+        delegate.deleteVersion(userId, cid, sid, version);
+        cache.evict(userId, cid, sid);
+    }
+
+    @Override
+    public Optional<Long> latestCheckpoint(String userId, String cid, String sid) {
+        return delegate.latestCheckpoint(userId, cid, sid);
     }
 }
