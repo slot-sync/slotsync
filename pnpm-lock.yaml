@@ -50,6 +50,10 @@ importers:
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.27.7))
 
   sdk/slotsyncjs:
+    dependencies:
+      zstd-codec:
+        specifier: ^0.1.5
+        version: 0.1.5
     devDependencies:
       '@eslint/js':
         specifier: ^9.0.0
@@ -1750,6 +1754,9 @@ packages:
   zimmerframe@1.1.5:
     resolution: {integrity: sha512-msJxIvYDYcoNL+PJsu+7qmpDWsYmAxTY+2TNYXXF0hzBzBk0BMecOqDOG/EckUoKCuKwObfbugIl8QpqHDXeFA==}
 
+  zstd-codec@0.1.5:
+    resolution: {integrity: sha512-v3fyjpK8S/dpY/X5WxqTK3IoCnp/ZOLxn144GZVlNUjtwAchzrVo03h+oMATFhCIiJ5KTr4V3vDQQYz4RU684g==}
+
 snapshots:
 
   '@esbuild/aix-ppc64@0.27.7':
@@ -3223,3 +3230,5 @@ snapshots:
   yocto-queue@0.1.0: {}
 
   zimmerframe@1.1.5: {}
+
+  zstd-codec@0.1.5: {}

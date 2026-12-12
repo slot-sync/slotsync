@@ -1,5 +1,6 @@
 import type { SlotCache, CachedSlot } from './cache.js';
 import type { HttpClient } from './http.js';
+import { decompressPatch } from './zstd.js';
 import type { SlotListResponse, SlotValue } from './types.js';
 
 export type SlotDispatch = (sid: string, value: Uint8Array | null) => void;
@@ -39,6 +40,7 @@ export class DataApi {
 
   async put(sid: string, value: SlotValue): Promise<void> {
     const bytes = toBytes(value);
+    const previous = await this.readCache(sid);
     const version = await this.http.putSlot(sid, bytes);
     const entry: CachedSlot = {
       sid,
@@ -46,6 +48,9 @@ export class DataApi {
       value: bytes,
       size: bytes.byteLength,
       updated_at: new Date().toISOString(),
+      // Keep the checkpoint we already hold; the next refresh fixes it if stale.
+      checkpointVersion: previous?.checkpointVersion,
+      checkpointValue: previous?.checkpointValue,
     };
     await this.writeCache(entry);
     this.dispatch(sid, bytes);
@@ -100,10 +105,10 @@ export class DataApi {
   }
 
   private async fetchAndCache(sid: string): Promise<CachedSlot | null> {
-    const fetched = await this.http.getSlot(sid);
+    const previous = await this.readCache(sid);
+    const entry = await this.fetchEntry(sid, previous);
 
-    if (!fetched) {
-      const previous = await this.readCache(sid);
+    if (!entry) {
       if (previous) {
         await this.deleteCache(sid);
         this.dispatch(sid, null);
@@ -111,20 +116,59 @@ export class DataApi {
       return null;
     }
 
-    const previous = await this.readCache(sid);
-    const entry: CachedSlot = {
-      sid,
-      version: fetched.version,
-      value: fetched.value,
-      size: fetched.value.byteLength,
-      updated_at: new Date().toISOString(),
-    };
     await this.writeCache(entry);
-
     if (!previous || previous.version !== entry.version) {
       this.dispatch(sid, entry.value);
     }
     return entry;
+  }
+
+  /** One network round: delta path when a checkpoint is held, full otherwise (issue #18). */
+  private async fetchEntry(sid: string, previous: CachedSlot | null): Promise<CachedSlot | null> {
+    if (previous && previous.checkpointVersion !== undefined && previous.checkpointValue) {
+      const patch = await this.http.patchSlot(sid, previous.checkpointVersion, previous.version);
+      if (patch.notModified) {
+        return previous;
+      }
+      if (patch.encoding === 'zstd-patch' && patch.body) {
+        const value = await decompressPatch(patch.body, previous.checkpointValue);
+        return {
+          sid,
+          version: patch.valueVersion ?? previous.version + 1,
+          value,
+          size: value.byteLength,
+          updated_at: new Date().toISOString(),
+          checkpointVersion: previous.checkpointVersion,
+          checkpointValue: previous.checkpointValue,
+        };
+      }
+      if (patch.body) {
+        return this.withCheckpoint(sid, patch.valueVersion ?? previous.version + 1, patch.body);
+      }
+    }
+
+    const fetched = await this.http.getSlot(sid);
+    if (!fetched) return null;
+    return this.withCheckpoint(sid, fetched.version, fetched.value);
+  }
+
+  /** Full value + the current checkpoint, so the next refresh can use the delta path. */
+  private async withCheckpoint(sid: string, version: number, value: Uint8Array): Promise<CachedSlot> {
+    let checkpoint: { version: number; body: Uint8Array } | null = null;
+    try {
+      checkpoint = await this.http.checkpointSlot(sid);
+    } catch {
+      // The checkpoint endpoint is optional; without it the next refresh stays full.
+    }
+    return {
+      sid,
+      version,
+      value,
+      size: value.byteLength,
+      updated_at: new Date().toISOString(),
+      checkpointVersion: checkpoint?.version,
+      checkpointValue: checkpoint?.body,
+    };
   }
 
   private async readCache(sid: string): Promise<CachedSlot | null> {
