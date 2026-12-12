@@ -14,7 +14,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.cp.ApiException;
-import top.bcw2.slotsync.cp.TombstoneRepository;
 import top.bcw2.slotsync.cp.client.ClientRepository;
 import top.bcw2.slotsync.cp.session.SessionService;
 import top.bcw2.slotsync.cp.token.TokenRepository;
@@ -41,8 +40,6 @@ public class AccountService {
 
     private final ClientRepository clients;
 
-    private final TombstoneRepository tombstones;
-
     private final SessionService sessions;
 
     /// 邮箱不存在时也做一次哈希比较，避免用响应时间枚举账号。
@@ -50,13 +47,12 @@ public class AccountService {
 
     public AccountService(UserRepository users, PasswordEncoder passwordEncoder,
             TransactionTemplate cpTransactionTemplate, TokenRepository tokens, ClientRepository clients,
-            TombstoneRepository tombstones, SessionService sessions) {
+            SessionService sessions) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tx = cpTransactionTemplate;
         this.tokens = tokens;
         this.clients = clients;
-        this.tombstones = tombstones;
         this.sessions = sessions;
         this.dummyHash = passwordEncoder.encode("slotsync-dummy-password");
     }
@@ -113,10 +109,10 @@ public class AccountService {
     }
 
     /// 注销账号：验密码 → 同一事务内删账号 + 吊销全部授权 + 删 cid 命名空间与授权确认
-    /// + 写账号级墓碑 → 失效全部会话。
+    /// → 失效全部会话。
     ///
-    /// 墓碑只覆盖数据面（slots/versions）的迟到写入；控制面自己的行在这个事务里就删干净，
-    /// 免得注销之后还留着用户的 cid、策略和授权确认。
+    /// 数据面回收由 liveness GC 异步做（issue #12）：cp 删干净命名空间后，
+    /// dp 枚举到的每个 cid_id 都会在「问控制面」时得到 false，按账号级删除统一回收。
     public void deleteAccount(String userId, String password) {
         UserAccount account = require(userId);
         if (password == null || !this.passwordEncoder.matches(password, account.passwordHash())) {
@@ -127,7 +123,6 @@ public class AccountService {
             this.tokens.deleteAll(userId);
             this.tokens.deleteConsents(userId);
             this.clients.deleteAll(userId);
-            this.tombstones.insert(userId, null);
         });
         this.sessions.revokeAll(userId);
     }

@@ -26,7 +26,7 @@ import org.springframework.context.annotation.Configuration;
 /// - 两套 history 表名显式分开（flyway_schema_history_dp/cp）。两 schema 物理隔离本已
 ///   不互相污染，显式表名让「两套历史」在同一 schema 误配时也能立刻暴露而非静默合流。
 ///
-/// 任何端点只写一个库；跨边界写走墓碑 + 异步，不使用跨 schema 事务（§4.1 D3）。
+/// 任何端点只写一个库；跨边界的删除靠数据面 liveness GC 异步回收，不使用跨 schema 事务（§4.1 D3）。
 @Configuration
 public class StorageConfig {
 

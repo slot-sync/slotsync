@@ -68,6 +68,21 @@ jobs:
   backend:
     needs: frontend
     runs-on: ubuntu-latest
+    # issue #12 的 A/B/C/E 是「真库」测试（真事务 / 真外键 / 真并发），
+    # 没有 MySQL 时这些测试类会通过 @EnabledIfEnvironmentVariable 自动跳过；
+    # CI 里起一个 service container 让它们真的跑起来。
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
     defaults:
       run:
         working-directory: backend
@@ -95,6 +110,10 @@ jobs:
           path: frontend/dist
 
       - name: test
+        env:
+          SLOTSYNC_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306
+          SLOTSYNC_TEST_MYSQL_USER: root
+          SLOTSYNC_TEST_MYSQL_PASSWORD: root
         run: ./gradlew test
 
       # jar 名固定：slotsync-0.0.1-SNAPSHOT.jar（rootProject=slotsync，version=0.0.1-SNAPSHOT）。

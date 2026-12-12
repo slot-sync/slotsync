@@ -20,7 +20,6 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.cp.ApiException;
-import top.bcw2.slotsync.cp.TombstoneRepository;
 import top.bcw2.slotsync.cp.client.ClientRepository;
 import top.bcw2.slotsync.cp.session.SessionService;
 import top.bcw2.slotsync.cp.token.TokenRepository;
@@ -32,7 +31,6 @@ class AccountServiceDeleteAccountTest {
     private final TransactionTemplate tx = mock(TransactionTemplate.class);
     private final TokenRepository tokens = mock(TokenRepository.class);
     private final ClientRepository clients = mock(ClientRepository.class);
-    private final TombstoneRepository tombstones = mock(TombstoneRepository.class);
     private final SessionService sessions = mock(SessionService.class);
 
     private AccountService service;
@@ -40,7 +38,7 @@ class AccountServiceDeleteAccountTest {
     @BeforeEach
     void setUp() {
         this.service = new AccountService(this.users, this.passwordEncoder, this.tx, this.tokens, this.clients,
-                this.tombstones, this.sessions);
+                this.sessions);
         doAnswer(invocation -> {
             // @SuppressWarnings("unchecked")
             Consumer<TransactionStatus> action = invocation.getArgument(0);
@@ -60,7 +58,6 @@ class AccountServiceDeleteAccountTest {
         verify(this.tokens).deleteAll("u1");
         verify(this.tokens).deleteConsents("u1");
         verify(this.clients).deleteAll("u1");
-        verify(this.tombstones).insert("u1", null);
         verify(this.sessions).revokeAll("u1");
     }
 
@@ -74,7 +71,6 @@ class AccountServiceDeleteAccountTest {
         verify(this.tokens, never()).deleteAll(any());
         verify(this.tokens, never()).deleteConsents(any());
         verify(this.clients, never()).deleteAll(any());
-        verify(this.tombstones, never()).insert(any(), any());
         verify(this.sessions, never()).revokeAll(any());
     }
 }

@@ -1,0 +1,149 @@
+package top.bcw2.slotsync.gc;
+
+import java.util.List;
+import java.util.Optional;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import top.bcw2.slotsync.dp.CidChecker;
+import top.bcw2.slotsync.storage.LivenessStore;
+import top.bcw2.slotsync.storage.LivenessStore.CidIdentity;
+
+/// 数据面 liveness GC（issue #12）：替换「墓碑 + 清数据 + 复核 + 删墓碑」旧链路。
+///
+/// 旧链路的洞：写已经读过控制面、随后控制面删除提交、GC 复核干净并删掉墓碑，最后一笔写才落库——
+/// 墓碑没了，以后也没有任何一轮知道它，数据永远是孤儿。把墓碑留久一点只是假设「检查到提交」
+/// 有上界，而协议层没有这个上界。
+///
+/// 新模型下数据面自己记身份（`cid_liveness.cid_id`），GC：
+/// 1. **只枚举** `cid_liveness` / `slot_incarnation`，不扫数据行；
+/// 2. 逐个 `cid_id` 问控制面「还拥有这个身份吗」（[CidChecker#existsById]）；
+///    cid 删除、账号级删除都会让答案变成 false；
+/// 3. 死掉的身份在**一个 dp 事务**里按「子 → 父」删除；约束拒绝/死锁/锁超时一律回滚，
+///    下轮重试（与瞬时失败同一套处理）；
+/// 4. 用户主动删除的 slot（`retired=1`）也在这里物理回收；数据行留到这一轮，
+///    是为了让并发写/读在 retire 提交后还能安全看到旧快照。
+///
+/// 晚期写入：删除提交后仍可能有一笔已经通过控制面检查的写落下来。它最多给死身份补一行
+/// `cid_liveness`（有界、不再增长），下一轮 GC 会把它清掉。
+@Service
+public class LivenessGc {
+
+    private static final Logger log = LoggerFactory.getLogger(LivenessGc.class);
+
+    private final LivenessStore liveness;
+    private final CidChecker cidChecker;
+    private final TransactionTemplate tx;
+
+    /// 单轮最多回收多少个 retired incarnation（避免一轮 GC 长时间占锁）。
+    private final int maxIncarnationsPerRound;
+
+    public LivenessGc(LivenessStore liveness, CidChecker cidChecker, TransactionTemplate dpTransactionTemplate,
+            @Value("${slotsync.gc.liveness-max-incarnations-per-round:1000}") int maxIncarnationsPerRound) {
+        this.liveness = liveness;
+        this.cidChecker = cidChecker;
+        this.tx = dpTransactionTemplate;
+        this.maxIncarnationsPerRound = maxIncarnationsPerRound;
+    }
+
+    /// 回收一轮：先清死身份，再清用户已删除的 slot。
+    ///
+    /// 一条失败不挡其他条；失败的留给下一轮。
+    public PurgeReport purgeOnce() {
+        int identities = 0;
+        int incarnations = 0;
+        int kept = 0;
+
+        for (CidIdentity identity : this.liveness.identities()) {
+            try {
+                if (!this.cidChecker.existsById(identity.cidId()) && purgeIdentity(identity)) {
+                    identities++;
+                }
+            } catch (RuntimeException ex) {
+                log.warn("liveness gc: purge identity failed for user={} cid={} cid_id={}: {}",
+                        identity.userId(), identity.cid(), identity.cidId(), ex.toString());
+                kept++;
+            }
+        }
+
+        for (Long incarnationId : this.liveness.retiredIncarnations(this.maxIncarnationsPerRound)) {
+            try {
+                if (reclaimIncarnation(incarnationId)) {
+                    incarnations++;
+                }
+            } catch (RuntimeException ex) {
+                log.warn("liveness gc: reclaim incarnation failed for id={}: {}",
+                        incarnationId, ex.toString());
+                kept++;
+            }
+        }
+        return new PurgeReport(identities, incarnations, kept);
+    }
+
+    /// 定时驱动：一个 GC 周期跑一轮（默认 10 分钟，见 `slotsync.gc.liveness-interval-ms`）。
+    ///
+    /// 定时任务里吞掉异常：GC 挂掉不该拖垮整个应用；失败的身份还在，下轮继续。
+    @Scheduled(fixedDelayString = "${slotsync.gc.liveness-interval-ms:600000}",
+            initialDelayString = "${slotsync.gc.liveness-initial-delay-ms:60000}")
+    public void scheduledPurge() {
+        try {
+            PurgeReport report = purgeOnce();
+            if (report.identities() > 0 || report.incarnations() > 0 || report.kept() > 0) {
+                log.info("liveness gc: identities={} incarnations={} kept={}",
+                        report.identities(), report.incarnations(), report.kept());
+            }
+        } catch (RuntimeException ex) {
+            log.warn("liveness gc round failed: {}", ex.toString());
+        }
+    }
+
+    /// 回收一个已死身份：锁 liveness 行 → **在事务内复核** → 子 → 父删除。
+    ///
+    /// 复核是必须的：枚举与删除之间用户可能重新注册了同名 cid（新 cid_id），
+    /// 此时库里那行的 cid_id 已经变了，不能按旧身份删。
+    private boolean purgeIdentity(CidIdentity identity) {
+        return Boolean.TRUE.equals(this.tx.execute(status -> {
+            Optional<String> locked = this.liveness.lockCid(identity.userId(), identity.cid());
+            if (locked.isEmpty() || !locked.get().equals(identity.cidId())) {
+                return false;
+            }
+            if (this.cidChecker.existsById(identity.cidId())) {
+                return false; // 期间又注册回来了
+            }
+            this.liveness.purgeIdentity(identity.cidId());
+            this.liveness.deleteCid(identity.userId(), identity.cid());
+            return true;
+        }));
+    }
+
+    /// 回收一个 retired incarnation：与写/删共用 liveness 行的序列化点。
+    private boolean reclaimIncarnation(long incarnationId) {
+        return Boolean.TRUE.equals(this.tx.execute(status -> {
+            Optional<String> cidId = this.liveness.incarnationCidId(incarnationId);
+            if (cidId.isEmpty()) {
+                return false;
+            }
+            if (this.liveness.lockCidById(cidId.get()).isEmpty()) {
+                return false; // 整个身份已经被上一批回收
+            }
+            if (!this.liveness.isRetired(incarnationId)) {
+                return false;
+            }
+            this.liveness.purgeIncarnation(incarnationId);
+            return true;
+        }));
+    }
+
+    /// 一轮回收的结果。
+    ///
+    /// @param identities 本轮清干净的死身份数
+    /// @param incarnations 本轮回收的 retired incarnation 数
+    /// @param kept 失败/跳过、留给下轮的数量
+    public record PurgeReport(int identities, int incarnations, int kept) {
+    }
+}

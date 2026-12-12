@@ -18,7 +18,8 @@ import top.bcw2.slotsync.oauth.QuotaProperties;
 class JdbcSlotStorageUsageTest {
 
     private static JdbcSlotStorage storage(JdbcTemplate jdbc) {
-        return new JdbcSlotStorage(jdbc, mock(TransactionTemplate.class), mock(QuotaProperties.class));
+        return new JdbcSlotStorage(jdbc, mock(TransactionTemplate.class), mock(QuotaProperties.class),
+                new LivenessStore(jdbc), (userId, cid) -> java.util.Optional.empty());
     }
 
     /// 用户总用量 = 所有未回收版本的字节（含历史版本）。
