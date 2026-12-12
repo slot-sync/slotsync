@@ -4,6 +4,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -42,9 +43,9 @@ public class ClientRepository {
 
     public void insert(String userId, String cid, String policyJson) {
         Timestamp now = Timestamp.from(Instant.now());
-        this.jdbc.update("INSERT INTO client_namespace (user_id, cid, policy_json, created_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?)",
-                userId, cid, policyJson, now, now);
+        this.jdbc.update("INSERT INTO client_namespace (user_id, cid, cid_id, policy_json, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)",
+                userId, cid, UUID.randomUUID().toString(), policyJson, now, now);
     }
 
     public boolean updatePolicy(String userId, String cid, String policyJson) {

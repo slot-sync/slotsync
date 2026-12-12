@@ -111,22 +111,27 @@ CREATE TABLE slot_incarnation (
 - **D1-D4**：协议级（curl）
 - **E1-E5**：迁移（前置检查、空/有数据迁移、旧 slot 可读、约束生效、单向说明）
 
-## 10. ⚠️ 待确认 / 不确定点
+## 10. ✅ 已确认（bcw222，2026-12-11）
 
-1. **cid_id 从哪来**：需要 cp 在注册时分配（`client_namespace` 加一列，或独立表）。这是 **W2 的 schema**，
-   要同学确认由谁改、迁移怎么走。
-2. **版本号语义**：issue 的 B6/D1 说「重建后 version 从 `1` 开始」。当前版本号是 `slot_version.id`
-   的**全局自增**（protocol 明写「版本号 = slot_version.id」）。如果改成 per-incarnation 从 1 开始，
-   是**协议变更**（SDK 的 ETag 比较要确认仍成立）。需要确认。
-3. **`409 slot_deleting`**：issue 的 Doc changes 提到这个状态，但当前协议/实现没有。是保留、还是删除？
-4. **迁移前置检查的策略**：发现孤儿是「报错中止」还是「先清再迁」？影响线上可行性。
-5. **`slot_heat` 的归属**：热力表按 (user, cid, sid, day)，改造后走 cid_id + incarnation，
-   历史热力数据要不要迁移？
-6. **账号级删除**：issue 说 cp 删除「移除身份」；账号级是删该用户全部 cid_id 吗？dp 侧怎么枚举。
+1. **`cid_id` 从哪来**：控制面在 **cid 创建时生成并落库**（`client_namespace` 加 `cid_id`）；dp 只记录派生副本。
+2. **版本号语义**：全局自增是**写入热点**，正是本 issue 要移除的——版本改 **per-incarnation**；
+   **客户端的版本比较必须带上 incarnation id**（避免重建冲突）。需要 DB 迁移。
+3. **`409 slot_deleting`**：issue 要求删掉，忽略。
+4. **迁移前置检查**：启动时发现孤儿就**清理**（不中止）。
+5. **`slot_heat`**：历史数据**要迁移**（连同孤儿清理和新 GC 一起）。
+6. **账号级删除**：不需要枚举 `cid_id`——GC 扫 dp 的 cid，**cp 里已不存在的就回收**（负极性）。
 
-## 11. 实施顺序建议
+### 剩余待定
 
-1. 先定本文的 6 个不确定点（和同学/issue 对齐）。
-2. 再动 schema（V5 迁移草案 + 前置检查）。
-3. 然后改写路径/删除/GC。
-4. 最后补 A/B/C/D/E 测试。
+- `slot_heat` 改造后的寻址细节：历史行是否重新按 incarnation 键控（需要为每个历史 slot 回填 incarnation）。
+  已确认「要迁移」，具体键控形态在实现时定。
+
+## 11. 实施顺序
+
+1. ✅ 对齐 6 个不确定点（已完成）。
+2. **cp schema**：`client_namespace` 加 `cid_id`，创建 cid 时生成。
+3. **dp schema**（V7）：`cid_liveness` + `slot_incarnation` + 数据行按 incarnation 键控 + FK RESTRICT。
+4. 迁移：孤儿清理 → 回填 → 加约束 → 删 `deletion_tombstone`（单向，回滚靠备份）。
+5. 写路径 / slot 删除 / GC。
+6. A/B/C/D/E 测试。
+
