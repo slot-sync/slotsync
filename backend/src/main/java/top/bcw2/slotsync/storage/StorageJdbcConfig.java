@@ -10,6 +10,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import top.bcw2.slotsync.oauth.QuotaProperties;
+
 /// 数据面 JDBC 组件（dp 库专用）。
 ///
 /// Boot 的 JdbcTemplate / TransactionManager 自动配置因存在两个 DataSource
@@ -35,7 +37,7 @@ public class StorageJdbcConfig {
 
     @Bean
     public SlotStorage slotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate,
-            SlotCache slotCache) {
-        return new CachingSlotStorage(new JdbcSlotStorage(dpJdbcTemplate, dpTransactionTemplate), slotCache);
+            SlotCache slotCache, QuotaProperties quota) {
+        return new CachingSlotStorage(new JdbcSlotStorage(dpJdbcTemplate, dpTransactionTemplate, quota), slotCache);
     }
 }

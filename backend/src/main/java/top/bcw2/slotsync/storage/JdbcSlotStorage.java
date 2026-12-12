@@ -15,6 +15,8 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import top.bcw2.slotsync.oauth.QuotaProperties;
+
 /// MySQL 实现（方言 SQL 收口于此）。
 ///
 /// 版本号 = `slot_version.id`（数据库自增 id）。写路径：先 `INSERT ... ON DUPLICATE KEY` 确保 slot 行
@@ -37,10 +39,13 @@ public class JdbcSlotStorage implements SlotStorage {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final QuotaProperties quota;
 
-    public JdbcSlotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate) {
+    public JdbcSlotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate,
+            QuotaProperties quota) {
         this.jdbc = dpJdbcTemplate;
         this.tx = dpTransactionTemplate;
+        this.quota = quota;
     }
 
     @Override
@@ -265,20 +270,53 @@ public class JdbcSlotStorage implements SlotStorage {
 
     /// 回收内容字节。base 生命周期守卫（issue #18）：回收某个 checkpoint 前，先把依赖它的 delta
     /// **物化成全量**，整批在一个事务里完成——要么全部自包含，要么什么都不改。
+    ///
+    /// 物化后若超过用户配额，整体回滚、checkpoint 保留，并记录 attempts / last_error 供下轮扫描参考。
     @Override
     public void reclaimContents(List<Long> versionIds) {
-        tx.executeWithoutResult(status -> {
-            for (Long id : versionIds) {
-                List<Long> dependents = jdbc.queryForList(
-                        "SELECT id FROM slot_version WHERE base_version = ?", Long.class, id);
-                for (Long dependent : dependents) {
-                    materializeRow(dependent);
+        try {
+            tx.executeWithoutResult(status -> {
+                for (Long id : versionIds) {
+                    List<Long> dependents = jdbc.queryForList(
+                            "SELECT id FROM slot_version WHERE base_version = ?", Long.class, id);
+                    for (Long dependent : dependents) {
+                        materializeRow(dependent);
+                    }
                 }
-            }
-            for (Long id : versionIds) {
-                jdbc.update("UPDATE slot_version SET content = NULL, content_reclaimed = 1 WHERE id = ?", id);
-            }
-        });
+                // 配额按**物化后**的保留字节判定，不是当前值；超限整体回滚。
+                for (String user : usersOf(versionIds)) {
+                    long used = totalBytes(user);
+                    if (used > this.quota.getMaxUserBytes()) {
+                        throw new QuotaExceededException(user, used, this.quota.getMaxUserBytes());
+                    }
+                }
+                for (Long id : versionIds) {
+                    jdbc.update("UPDATE slot_version SET content = NULL, content_reclaimed = 1 WHERE id = ?", id);
+                }
+            });
+        } catch (QuotaExceededException ex) {
+            recordReclaimFailure(versionIds, ex.getMessage());
+            throw ex;
+        }
+    }
+
+    private List<String> usersOf(List<Long> versionIds) {
+        if (versionIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(versionIds.size(), "?"));
+        return jdbc.queryForList(
+                "SELECT DISTINCT user_id FROM slot_version WHERE id IN (" + placeholders + ")",
+                String.class, versionIds.toArray());
+    }
+
+    /// 回滚后记录一次失败：checkpoint 保留，下轮扫描会看到 attempts / last_error。
+    private void recordReclaimFailure(List<Long> versionIds, String error) {
+        for (Long id : versionIds) {
+            jdbc.update(
+                    "UPDATE slot_version SET reclaim_attempts = reclaim_attempts + 1, reclaim_last_error = ? WHERE id = ?",
+                    error, id);
+        }
     }
 
     @Override
