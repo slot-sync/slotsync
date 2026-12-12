@@ -81,9 +81,9 @@ public class JdbcDynamicClientRepository implements DynamicClientRepository {
                 .requireProofKey(rs.getBoolean("require_proof_key"))
                 .requireAuthorizationConsent(rs.getBoolean("require_authorization_consent"));
         String template = rs.getString("scope_template");
-        if (StringUtils.hasText(template)) {
-            clientSettings.setting(ScopeTemplate.SETTING_KEY, template);
-        }
+        // 空串也要写进 setting：动态 client 的「没有模板」是明确登记的空模板（fail closed），
+        // 与 yaml 静态 client（没有这个 key、不受模板约束）区分开。
+        clientSettings.setting(ScopeTemplate.SETTING_KEY, template == null ? "" : template);
         RegisteredClient.Builder builder = RegisteredClient.withId(rs.getString("id"))
                 .clientId(rs.getString("client_id"))
                 .clientIdIssuedAt(instant(rs.getTimestamp("client_id_issued_at")))

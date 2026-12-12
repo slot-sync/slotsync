@@ -103,9 +103,10 @@ public class ClientRegistrationService {
         ClientSettings.Builder clientSettings = ClientSettings.builder()
                 .requireProofKey(true)
                 .requireAuthorizationConsent(true);
-        if (template != null) {
-            clientSettings.setting(ScopeTemplate.SETTING_KEY, template.asString());
-        }
+        // 没传 scope 的 client 显式登记成空模板（一个 cid 权限点都申请不到），
+        // 不能退化成「没有这个键 = 不受模板约束」。
+        clientSettings.setting(ScopeTemplate.SETTING_KEY,
+                template == null ? ScopeTemplate.NONE.asString() : template.asString());
         RegisteredClient.Builder builder = RegisteredClient.withId(UUID.randomUUID().toString())
                 .clientId(clientId)
                 .clientIdIssuedAt(Instant.now())

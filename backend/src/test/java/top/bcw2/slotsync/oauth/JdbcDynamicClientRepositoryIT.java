@@ -80,11 +80,13 @@ class JdbcDynamicClientRepositoryIT {
     }
 
     @Test
-    void aClientWithoutAScopeTemplateHasNoTemplateSetting() {
+    void aClientWithoutAScopeTemplateReadsBackAsAnEmptyTemplate() {
         this.repository.save(client("cli-3", null));
 
         RegisteredClient found = this.repository.findByClientId("cli-3").orElseThrow();
-        assertThat(ScopeTemplate.of(found)).isNull();
+        // 空模板不是「没有模板」：动态 client 读回后必须 fail closed，一个 cid 权限点都不许
+        assertThat(ScopeTemplate.of(found)).isSameAs(ScopeTemplate.NONE);
+        assertThat(ScopeTemplate.of(found).allows("client:alpha:read")).isFalse();
     }
 
     @Test

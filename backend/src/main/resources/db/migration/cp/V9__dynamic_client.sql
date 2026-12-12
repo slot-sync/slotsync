@@ -17,7 +17,9 @@ CREATE TABLE oauth_client (
     redirect_uris varchar(2000) NOT NULL,
     authorization_grant_types varchar(255) NOT NULL,
     -- RFC 7591 的 scope 字段：本项目的权限点按 cid 动态申请，注册时只能声明模板
-    -- （cid 段允许 `*` 通配，见 ScopeTemplate）。空串 = 不限制，只校验 scope 形态。
+    -- （cid 段允许 `*` 通配，见 ScopeTemplate）。空串 = 明确登记成空模板（一个 cid
+    -- 权限点都申请不到）；不受模板约束的只有 yaml 静态 client（它的 client 不在本表，
+    -- 由 ScopeTemplate 按「有没有这个 setting」区分）。
     scope_template varchar(1000) NOT NULL DEFAULT '',
     require_proof_key boolean NOT NULL DEFAULT true,
     require_authorization_consent boolean NOT NULL DEFAULT true,

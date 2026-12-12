@@ -93,6 +93,21 @@ class CidScopeValidatorTest {
                 .doesNotThrowAnyException();
     }
 
+    /// 动态注册时没传 scope 的 client（空模板）：任何 cid 权限点都拒绝，只剩 openid 可用。
+    @Test
+    void emptyTemplateRejectsEveryCidScope() {
+        ClientSettings settings = ClientSettings.builder()
+                .setting(ScopeTemplate.SETTING_KEY, "")
+                .build();
+
+        assertThatCode(() -> CidScopeValidator.INSTANCE.accept(context(Set.of("openid"), settings)))
+                .doesNotThrowAnyException();
+        assertThatThrownBy(() -> CidScopeValidator.INSTANCE.accept(context(Set.of("client:alpha:read"), settings)))
+                .isInstanceOf(OAuth2AuthorizationCodeRequestAuthenticationException.class)
+                .satisfies(ex -> assertThat(((OAuth2AuthorizationCodeRequestAuthenticationException) ex)
+                        .getError().getErrorCode()).isEqualTo(OAuth2ErrorCodes.INVALID_SCOPE));
+    }
+
     private static OAuth2AuthorizationCodeRequestAuthenticationContext context(Set<String> scopes) {
         return OAuth2AuthorizationCodeRequestAuthenticationContext.with(token(scopes))
                 .registeredClient(registeredClient(null))

@@ -27,6 +27,11 @@ public final class ScopeTemplate {
     /// `ClientSettings` 里的自定义键：模板字符串（空格分隔，原样保存）。
     public static final String SETTING_KEY = "scope-template";
 
+    /// 明确登记成「没有模板」：动态注册时没传 `scope` 的 client 用这个，授权时一个 cid
+    /// 权限点都申请不到（`openid` 不受模板约束）。与 `null` 区分——`null` 表示 client 身上
+    /// 根本没有这个键，即 yaml 静态 client，不受模板约束。
+    public static final ScopeTemplate NONE = new ScopeTemplate(List.of(), List.of());
+
     private static final Pattern TEMPLATE_PATTERN = Pattern.compile("client:([A-Za-z0-9._*-]{1,128}):(read|write)");
 
     /// 正则元字符：模板里除 `*` 外只允许 cid 字符集，理论上只剩 `.` 需要转义，
@@ -42,13 +47,14 @@ public final class ScopeTemplate {
         this.rules = rules;
     }
 
-    /// 从已登记的 client 读模板；没有（yaml 静态 client 或老数据）返回 null。
+    /// 从已登记的 client 读模板：yaml 静态 client 身上没有这个键 → null（不受模板约束）；
+    /// 动态注册的 client 一定带着这个键，取值为空串即 {@link #NONE}（一个 cid 权限点都不许）。
     public static ScopeTemplate of(RegisteredClient client) {
-        if (client == null) {
+        if (client == null || !client.getClientSettings().getSettings().containsKey(SETTING_KEY)) {
             return null;
         }
         String value = client.getClientSettings().getSetting(SETTING_KEY);
-        return StringUtils.hasText(value) ? parse(value) : null;
+        return StringUtils.hasText(value) ? parse(value) : NONE;
     }
 
     /// 解析空格分隔的模板串；任一模板非法 → {@link IllegalArgumentException}，

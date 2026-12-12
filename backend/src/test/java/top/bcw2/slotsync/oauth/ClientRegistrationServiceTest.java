@@ -52,7 +52,9 @@ class ClientRegistrationServiceTest {
         assertThat(stored.getClientAuthenticationMethods()).containsExactly(ClientAuthenticationMethod.NONE);
         assertThat(stored.getClientSettings().isRequireProofKey()).isTrue();
         assertThat(stored.getClientSettings().isRequireAuthorizationConsent()).isTrue();
-        assertThat((String) stored.getClientSettings().getSetting(ScopeTemplate.SETTING_KEY)).isNull();
+        // 没传 scope 的 client 显式登记成空模板（fail closed）：授权时一个 cid 权限点都申请不到
+        assertThat(ScopeTemplate.of(stored)).isSameAs(ScopeTemplate.NONE);
+        assertThat(ScopeTemplate.of(stored).allows("client:anything:read")).isFalse();
         assertThat(stored.getScopes()).isEmpty();
     }
 

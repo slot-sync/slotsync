@@ -72,8 +72,19 @@ class ScopeTemplateTest {
     @Test
     void templateIsReadBackFromClientSettings() {
         assertThat(ScopeTemplate.of(client(clientSettings(null)))).isNull();
-        assertThat(ScopeTemplate.of(client(clientSettings("")))).isNull();
+        assertThat(ScopeTemplate.of(client(clientSettings("")))).isSameAs(ScopeTemplate.NONE);
         assertThat(ScopeTemplate.of(client(clientSettings("client:*:read")))).isNotNull();
+    }
+
+    @Test
+    void emptyTemplateAllowsNothing() {
+        // 动态注册时没传 scope 的 client：键在、值为空 → 明确「没有模板」，一个 cid 权限点都不许
+        ScopeTemplate template = ScopeTemplate.of(client(clientSettings("")));
+
+        assertThat(template.asString()).isEmpty();
+        assertThat(template.allows("client:alpha:read")).isFalse();
+        assertThat(template.allows("client:alpha:write")).isFalse();
+        assertThat(template.allows("openid")).isFalse();
     }
 
     @Test
