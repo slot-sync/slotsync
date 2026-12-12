@@ -30,7 +30,7 @@ auth.status            // 'authenticated' | 'expired' | 'anonymous'
 - refresh 自动续期；p1 refresh 不轮换。
 - token 存 localStorage，键含 clientId + cid；PKCE 中间态存 sessionStorage。注入模式不落持久化存储。
 - **回调路由：应用自选路径 + 预注册**——redirect_uri 由应用定（构造参数 `redirectUri`，与服务端预注册表一致），SDK 不约定硬编码路径；SDK 在构造时检测当前 URL 匹配 redirectUri 且 query 含 `code`/`state`，消费换 token，清参数（history.replaceState）后跳回发起页（发起页经 `state` 恢复）。
-- **非 p1：动态注册（RFC 7591）+ SDK 托管自动注册**——`clientId` 变可选，缺省时 SDK 首次启动调注册端点（提交 redirectUri）获取 client_id 并持久化复用；应用零改动或删一行常量，redirectUri/回调消费/数据 API 均不变。
+- **非 p1：动态注册（RFC 7591）+ SDK 托管自动注册**——`clientId` 变可选，缺省时 SDK 首次启动调注册端点 `POST /oauth2/register`（服务端已支持：RFC 7591，public client，`token_endpoint_auth_method=none`，提交 redirectUri；见 issue #32）获取 client_id 并持久化复用；应用零改动或删一行常量，redirectUri/回调消费/数据 API 均不变。SDK 侧的自动注册与持久化仍是计划（issue #33）。
 
 ## 3. 数据
 

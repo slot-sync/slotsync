@@ -20,7 +20,8 @@ import top.bcw2.slotsync.cp.Pagination;
 
 /// token 生命周期管理（control-plane-v1.md §3）：列出本人活跃 token、单条吊销。
 ///
-/// 只暴露元数据，不返回任何 token 明文；`label` 当前无来源（SDK 未传设备标识），恒为 null。
+/// 只暴露元数据，不返回任何 token 明文；`label` 是 token 颁发时请求里的设备标识
+/// （`token_label` 表），客户端没带就是 null——不猜、不补默认值。
 @RestController
 @RequestMapping("/cp/v1/tokens")
 public class TokenController {
@@ -58,7 +59,7 @@ public class TokenController {
 
     private static TokenView view(TokenRepository.TokenRow row) {
         return new TokenView(row.id(), format(row.createdAt()), format(row.lastUsedAt()),
-                null, row.scopes());
+                row.label(), row.scopes());
     }
 
     /// 时间戳字段缺值时为 null（例如 token 从未被使用过 → last_used_at 为 null）。

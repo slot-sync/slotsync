@@ -11,10 +11,13 @@ backend/bin/
 # Config
 backend/src/main/resources/application.yml
 
+# Others
 .vscode
 backend/logs
 dump.rdb
 .gradle-home
+# 本地解包的第三方源码（.tmp-* 目录只在排查框架行为时存在，不入库）
+.tmp-*/
 
 # frontend/wenui/.gitignore
 frontend/webui/node_modules/
