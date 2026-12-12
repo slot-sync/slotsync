@@ -14,6 +14,7 @@ class TotpGeneratorTest {
 
     @Test
     void generatesRfc6238Vectors() {
+        // 哪来的奇妙数字……（？
         // T=59s → 计数器 1，SHA-1 截断成 6 位是 287082。
         assertThat(TotpGenerator.code(RFC_SECRET, Instant.ofEpochSecond(59))).isEqualTo("287082");
         // 同一个 30 秒窗口内不变（窗口是 [30s, 60s)）。
