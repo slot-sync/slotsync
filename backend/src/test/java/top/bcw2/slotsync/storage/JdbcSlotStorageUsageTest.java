@@ -13,10 +13,12 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import top.bcw2.slotsync.oauth.QuotaProperties;
+
 class JdbcSlotStorageUsageTest {
 
     private static JdbcSlotStorage storage(JdbcTemplate jdbc) {
-        return new JdbcSlotStorage(jdbc, mock(TransactionTemplate.class));
+        return new JdbcSlotStorage(jdbc, mock(TransactionTemplate.class), mock(QuotaProperties.class));
     }
 
     /// 用户总用量 = 所有未回收版本的字节（含历史版本）。
