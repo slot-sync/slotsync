@@ -6,6 +6,9 @@ export interface CachedSlot {
   value: Uint8Array;
   size: number;
   updated_at: string;
+  /** The checkpoint this value can be patched against (issue #18). */
+  checkpointVersion?: number;
+  checkpointValue?: Uint8Array;
 }
 
 const STORE = 'slots';
