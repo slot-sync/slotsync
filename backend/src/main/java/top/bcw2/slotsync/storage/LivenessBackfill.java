@@ -116,9 +116,7 @@ public class LivenessBackfill implements ApplicationRunner {
                 this.dp.update("UPDATE slot_version SET incarnation_id = ? "
                         + "WHERE user_id = ? AND cid = ? AND sid = ? AND incarnation_id IS NULL",
                         incarnationId, userId, cid, sid);
-                this.dp.update("UPDATE slot_heat SET incarnation_id = ? "
-                        + "WHERE user_id = ? AND cid = ? AND sid = ? AND incarnation_id IS NULL",
-                        incarnationId, userId, cid, sid);
+                // slot_heat 按名字聚合，不再挂 incarnation（V10），不需要回填。
                 filled[0] = true;
             });
             if (filled[0]) {

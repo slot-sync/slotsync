@@ -178,3 +178,13 @@ CREATE TABLE slot_incarnation (
   更大的全局版本号），但写入热点问题留到后续迁移。
 - `409 slot_deleting`：按 §10.3 忽略，代码里本来就没有这个状态。
 
+### 12.6 后续修正（2026-12-12 评论）
+
+- **`slot_heat` 按名字聚合**：同一个 sid 删除后重建仍算同一个 slot，热力图不按 incarnation
+  区分；V10 把表重建回 `(user_id, cid, sid, day)` 主键，同一名字/同一天的多行按 hits 求和。
+  回收 incarnation 时不删热力；只有整个 cid 身份回收时才随身份清掉。
+- **配额不提前释放**：retired 但尚未被 GC 回收的数据仍占物理空间，仍计入 `total_bytes`；
+  GC 删掉后才下降（issue #12 B7）。
+- **旧身份迟到写**：同名 cid 删除再注册后，一笔仍携带旧 cid_id 的写如果控制面已经返回新身份，
+  直接 `404 cid_not_found` 放弃，绝不把旧数据写进新身份（B8）。
+

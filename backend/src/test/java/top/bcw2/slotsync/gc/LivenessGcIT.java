@@ -161,9 +161,9 @@ class LivenessGcIT {
                 .containsExactly(newIncarnation);
     }
 
-    /// B6：配额按存续 incarnation 算——删除后立即不占配额，不必等 GC。
+    /// B7：配额按库里真正存着的字节算——删除后、GC 前仍然占配额；GC 后释放。
     @Test
-    void retiredDataNoLongerCountsAgainstQuota() {
+    void retiredDataStillCountsAgainstQuotaUntilReclaimed() {
         this.db.createCid("u1", "c1");
         this.storage.put("u1", "c1", "s1", bytes("0123456789"));
 
@@ -172,10 +172,28 @@ class LivenessGcIT {
 
         this.storage.delete("u1", "c1", "s1");
 
-        assertThat(this.storage.totalBytes("u1", "c1")).isZero();
-        assertThat(this.storage.totalBytes("u1")).isZero();
+        // retired 数据仍在库里，读路径不可见但配额不提前释放
+        assertThat(this.storage.totalBytes("u1", "c1")).isEqualTo(10);
+        assertThat(this.storage.totalBytes("u1")).isEqualTo(10);
         this.gc.purgeOnce();
         assertThat(this.storage.totalBytes("u1")).isZero();
+    }
+
+    /// 热力图按 slot 名字聚合：同一个 sid 重建后历史活动仍然算在同一个 slot 上。
+    @Test
+    void heatIsAggregatedAcrossIncarnationsOfTheSameSlot() {
+        this.db.createCid("u1", "c1");
+        this.storage.put("u1", "c1", "s1", bytes("one"));
+        this.storage.delete("u1", "c1", "s1");
+        this.storage.put("u1", "c1", "s1", bytes("two"));
+
+        assertThat(this.storage.heatmap("u1", "c1",
+                java.time.LocalDate.now().minusDays(1), java.time.LocalDate.now()).get(0).count())
+                .isEqualTo(2);
+        this.gc.purgeOnce();
+        assertThat(this.storage.heatmap("u1", "c1",
+                java.time.LocalDate.now().minusDays(1), java.time.LocalDate.now()).get(0).count())
+                .isEqualTo(2);
     }
 
     /// B7：用户删除的 slot（retired incarnation）在活 cid 下也会被物理回收；

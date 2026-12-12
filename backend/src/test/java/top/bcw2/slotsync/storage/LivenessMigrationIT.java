@@ -158,7 +158,8 @@ class LivenessMigrationIT {
 
             Long incarnationId = db.liveness().liveIncarnation(cidId, "s1").orElseThrow();
             assertThat(db.dp().queryForObject(
-                    "SELECT incarnation_id FROM slot_heat", Long.class)).isEqualTo(incarnationId);
+                    "SELECT incarnation_id FROM slot", Long.class)).isEqualTo(incarnationId);
+            assertThat(db.dp().queryForObject("SELECT hits FROM slot_heat", Long.class)).isEqualTo(3L);
         }
     }
 

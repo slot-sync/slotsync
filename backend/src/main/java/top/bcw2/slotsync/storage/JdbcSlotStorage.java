@@ -108,11 +108,12 @@ public class JdbcSlotStorage implements SlotStorage {
             this.jdbc.update(
                     "UPDATE slot SET version = ?, size = ?, updated_at = ? WHERE incarnation_id = ?",
                     version, size, ts, incarnationId);
-            // 7) 写活动按 (incarnation, 日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
+            // 7) 写活动按 (user, cid, sid, 日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
+            // 热力图是「同一个 slot 名字」的活动，不按 incarnation 区分（issue #12 评论）。
             this.jdbc.update(
-                    "INSERT INTO slot_heat (user_id, cid, sid, incarnation_id, day, hits) VALUES (?, ?, ?, ?, ?, 1) "
+                    "INSERT INTO slot_heat (user_id, cid, sid, day, hits) VALUES (?, ?, ?, ?, 1) "
                             + "ON DUPLICATE KEY UPDATE hits = hits + 1",
-                    userId, cid, sid, incarnationId, LocalDate.now());
+                    userId, cid, sid, LocalDate.now());
             return version;
         });
     }
@@ -131,7 +132,9 @@ public class JdbcSlotStorage implements SlotStorage {
         String authoritative = this.identities.cidId(userId, cid)
                 .orElseThrow(() -> new CidGoneException(userId, cid));
         if (authoritative.equals(storedCidId)) {
-            return storedCidId; // 本次请求读到的是旧身份；库里的身份仍有效
+            // 本次请求读到的是旧身份（例如同名 cid 删掉再注册的窄窗口）：
+            // 绝不能把旧身份的数据写进新身份，直接放弃，让客户端重试并重新查控制面。
+            throw new CidGoneException(userId, cid);
         }
         // 旧身份已死：清掉它名下的 incarnation/数据行，再把 liveness 行换成新身份。
         this.liveness.purgeIdentity(storedCidId);
@@ -294,12 +297,13 @@ public class JdbcSlotStorage implements SlotStorage {
     }
 
     /// 保留字节 = 实际落库字节之和（`stored_size`：全量 = size，delta = delta 长度）。
-    /// 只算存续 incarnation：已删除（retired）的数据对用户不可见，也不占配额。
+    /// 已删除（retired）但还没被 GC 回收的数据仍占物理空间，也仍然计入配额——
+    /// 回收是异步的，配额是「库里真正存着的字节」，不能因为读路径不可见就提前释放。
     @Override
     public long totalBytes(String userId, String cid) {
         Long sum = this.jdbc.queryForObject(
                 "SELECT COALESCE(SUM(v.stored_size), 0) FROM slot_version v "
-                        + "JOIN slot_incarnation i ON i.id = v.incarnation_id AND i.retired = 0 "
+                        + "JOIN slot_incarnation i ON i.id = v.incarnation_id "
                         + "JOIN cid_liveness l ON l.cid_id = i.cid_id "
                         + "WHERE l.user_id = ? AND l.cid = ? AND v.content_reclaimed = 0",
                 Long.class, userId, cid);
@@ -310,7 +314,6 @@ public class JdbcSlotStorage implements SlotStorage {
     public long totalBytes(String userId) {
         Long sum = this.jdbc.queryForObject(
                 "SELECT COALESCE(SUM(v.stored_size), 0) FROM slot_version v "
-                        + "JOIN slot_incarnation i ON i.id = v.incarnation_id AND i.retired = 0 "
                         + "WHERE v.user_id = ? AND v.content_reclaimed = 0",
                 Long.class, userId);
         return sum == null ? 0L : sum;
@@ -319,14 +322,12 @@ public class JdbcSlotStorage implements SlotStorage {
     @Override
     public List<HeatmapDay> heatmap(String userId, String cid, LocalDate start, LocalDate end) {
         StringBuilder sql = new StringBuilder(
-                "SELECT h.day, SUM(h.hits) AS hits FROM slot_heat h "
-                        + "JOIN slot_incarnation i ON i.id = h.incarnation_id AND i.retired = 0 "
-                        + "JOIN cid_liveness l ON l.cid_id = i.cid_id "
-                        + "WHERE l.user_id = ? AND h.day BETWEEN ? AND ?");
+                "SELECT day, SUM(hits) AS hits FROM slot_heat "
+                        + "WHERE user_id = ? AND day BETWEEN ? AND ?");
         if (cid != null) {
-            sql.append(" AND l.cid = ?");
+            sql.append(" AND cid = ?");
         }
-        sql.append(" GROUP BY h.day ORDER BY h.day");
+        sql.append(" GROUP BY day ORDER BY day");
         List<Object> args = new ArrayList<>();
         args.add(userId);
         args.add(start);

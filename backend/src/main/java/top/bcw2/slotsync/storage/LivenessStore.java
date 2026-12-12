@@ -175,19 +175,21 @@ public class LivenessStore {
 
     /// 按「子 → 父」删掉某个 incarnation 的全部数据行，最后删 incarnation 行本身。
     ///
+    /// 热力图不在这里删：它是按 slot 名字聚合的活动历史，同一个 sid 重建后仍算同一个
+    /// slot（issue #12 评论）。只有整个 cid 身份被回收时才清（见 [purgeIdentity]）。
+    ///
     /// 外键 RESTRICT 是兜底：顺序错了会直接被数据库拒绝（GC 视为失败、下轮重试）。
     public void purgeIncarnation(long incarnationId) {
-        this.jdbc.update("DELETE FROM slot_heat WHERE incarnation_id = ?", incarnationId);
         this.jdbc.update("DELETE FROM slot_version WHERE incarnation_id = ?", incarnationId);
         this.jdbc.update("DELETE FROM slot WHERE incarnation_id = ?", incarnationId);
         this.jdbc.update("DELETE FROM slot_incarnation WHERE id = ?", incarnationId);
     }
 
-    /// 删掉某个 cid_id 下**所有** incarnation 的数据行（不含 cid_liveness 行元数据）。
+    /// 删掉某个 cid_id 下**所有** incarnation 的数据行与热力图历史（不含 cid_liveness 行元数据）。
     public void purgeIdentity(String cidId) {
         this.jdbc.update(
-                "DELETE FROM slot_heat WHERE incarnation_id IN "
-                        + "(SELECT id FROM slot_incarnation WHERE cid_id = ?)", cidId);
+                "DELETE h FROM slot_heat h JOIN cid_liveness l "
+                        + "ON l.user_id = h.user_id AND l.cid = h.cid WHERE l.cid_id = ?", cidId);
         this.jdbc.update(
                 "DELETE FROM slot_version WHERE incarnation_id IN "
                         + "(SELECT id FROM slot_incarnation WHERE cid_id = ?)", cidId);
@@ -201,8 +203,7 @@ public class LivenessStore {
     ///
     /// 只在「这个 cid 已经换了身份」时用：这些行属于旧身份，绝不能再挂到新身份上。
     public void purgeUnbackfilledRows(String userId, String cid) {
-        this.jdbc.update("DELETE FROM slot_heat WHERE user_id = ? AND cid = ? AND incarnation_id IS NULL",
-                userId, cid);
+        this.jdbc.update("DELETE FROM slot_heat WHERE user_id = ? AND cid = ?", userId, cid);
         this.jdbc.update("DELETE FROM slot_version WHERE user_id = ? AND cid = ? AND incarnation_id IS NULL",
                 userId, cid);
         this.jdbc.update("DELETE FROM slot WHERE user_id = ? AND cid = ? AND incarnation_id IS NULL",
