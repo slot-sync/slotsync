@@ -41,12 +41,16 @@ version_of() {
   sed -n 's/.*"version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" | head -n1
 }
 
+incarnation_of() {
+  sed -n 's/.*"incarnation"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" | head -n1
+}
+
 PATH_SLOT="/dp/v1/clients/${CID}/slots/${SID}"
 PATH_LIST="/dp/v1/clients/${CID}/slots?start=0&end=100"
 
 printf 'issue #12 protocol check: %s cid=%s sid=%s\n' "$BASE" "$CID" "$SID"
 
-# D1：首次写 → 读回（ETag = 版本号）
+# D1：首次写 → 读回（ETag = "<incarnation>:<version>"）
 status="$(request PUT "$PATH_SLOT" "$WORK/put1" --data-binary 'old-value')"
 expect "$status" 200 "D1 PUT first write"
 status="$(curl -sS -D "$WORK/get1.headers" -o "$WORK/get1.body" -w '%{http_code}' \
@@ -54,11 +58,12 @@ status="$(curl -sS -D "$WORK/get1.headers" -o "$WORK/get1.body" -w '%{http_code}
 expect "$status" 200 "D1 GET current value"
 if [ "$(cat "$WORK/get1.body")" = 'old-value' ]; then pass 'D1 body round-trips'; else fail 'D1 body mismatch'; fi
 first_version="$(version_of "$WORK/put1")"
+first_incarnation="$(incarnation_of "$WORK/put1")"
 etag="$(sed -n 's/^[Ee][Tt][Aa][Gg]:[[:space:]]*//p' "$WORK/get1.headers" | tr -d '"\r' | head -n1)"
-if [ -n "$first_version" ] && [ "$etag" = "$first_version" ]; then
-  pass "D1 ETag equals version ($etag)"
+if [ -n "$first_version" ] && [ -n "$first_incarnation" ] && [ "$etag" = "${first_incarnation}:${first_version}" ]; then
+  pass "D1 ETag equals incarnation:version ($etag)"
 else
-  fail "D1 ETag mismatch: version='$first_version' etag='$etag'"
+  fail "D1 ETag mismatch: version='$first_version' incarnation='$first_incarnation' etag='$etag'"
 fi
 
 # D2：删除 → 立即 404 / 列表 0（retire 提交后读路径看不到）
@@ -75,19 +80,29 @@ else
   pass 'D2 deleted slot is not listed'
 fi
 
-# D3：删除后重建 → 新版本号严格更大，旧值不可见
+# D3：删除后重建 → 新 incarnation，版本号从 1 重新开始，旧值不可见
 status="$(request PUT "$PATH_SLOT" "$WORK/put3" --data-binary 'new-value')"
 expect "$status" 200 "D3 PUT after delete"
 second_version="$(version_of "$WORK/put3")"
-if [ -n "$first_version" ] && [ -n "$second_version" ] && [ "$second_version" -gt "$first_version" ]; then
-  pass "D3 rebuilt version is greater ($first_version -> $second_version)"
+second_incarnation="$(incarnation_of "$WORK/put3")"
+if [ "$second_version" = '1' ]; then
+  pass 'D3 rebuilt version starts at 1'
 else
-  fail "D3 version did not advance: '$first_version' -> '$second_version'"
+  fail "D3 rebuilt version is not 1: '$second_version'"
+fi
+if [ -n "$first_incarnation" ] && [ -n "$second_incarnation" ] && [ "$second_incarnation" -gt "$first_incarnation" ]; then
+  pass "D3 rebuilt incarnation is fresh ($first_incarnation -> $second_incarnation)"
+else
+  fail "D3 incarnation did not advance: '$first_incarnation' -> '$second_incarnation'"
 fi
 status="$(request GET "$PATH_SLOT" "$WORK/get3")"
 expect "$status" 200 "D3 GET rebuilt value"
 if [ "$(cat "$WORK/get3")" = 'new-value' ]; then pass 'D3 rebuilt body is new value'; else fail 'D3 rebuilt body mismatch'; fi
-if [ -n "$etag" ] && [ "$etag" = "$second_version" ]; then fail 'D3 ETag reused old version'; else pass 'D3 ETag moved to new version'; fi
+if [ -n "$etag" ] && [ "$etag" = "${second_incarnation}:${second_version}" ]; then
+  fail 'D3 ETag reused the old version token'
+else
+  pass 'D3 ETag moved to the new incarnation'
+fi
 
 # D4：未知 slot 是 404 slot_not_found，DELETE 幂等 204；不存在的 cid 在授权层就是 403
 # （token 的 scope 只覆盖自己的 cid），不会泄漏「这个 cid 是否存在」。

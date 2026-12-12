@@ -9,7 +9,7 @@
 ## 2. 职责
 
 - 本地缓存（IndexedDB）
-- **列表对账**：定时拉 slot 列表，比对本地 `(slot, version)`：落后的逐个 GET，新增的拉取，本地有而列表无的清除本地缓存（删除发现）
+- **列表对账**：定时拉 slot 列表，比对本地 `(slot, incarnation, version)`：落后的逐个 GET，新增的拉取，本地有而列表无的清除本地缓存（删除发现）。版本号按 incarnation 重置，比较必须带 incarnation。
 - `429` 退避、网络重连（重连后下一轮对账自然追平）
 - 对应用暴露稳定 API（见 `sdk-api.md`）
 - p1 不做：离线读写队列、diff 解包、本地合并策略、changes feed 接入（替换对账轮询，性能优化）、推送传输（SSE/WS）接入

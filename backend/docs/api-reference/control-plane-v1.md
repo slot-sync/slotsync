@@ -36,7 +36,7 @@
 | `GET` | `/cp/v1/clients/{cid}/policy` | 读 cid 策略 | body = 策略 JSON（带 `v` 版本字段，当前 `v=1`：回看窗口/存活门槛/top 数量/排序依据） |
 | `PUT` | `/cp/v1/clients/{cid}/policy` | 改 cid 策略（仅用户经 WebUI） | body 同上，**全部字段必传**（服务端不预设初值，默认值在 SDK 配置合并）；`v` 缺失或未知、字段非法 → `400`；服务端 GC 按此执行 |
 | `GET` | `/cp/v1/usage` | 配额用量 | user 总量（已用/上限）；用量查询仅控制面，不进数据面协议 |
-| `GET` | `/cp/v1/heatmap` | 同步活动热力图 | `?start=&end=&cid=` 均可选；响应 `{"days": [{"date": "YYYY-MM-DD", "count": N}]}`；缺省最近 84 天（12 周）、该用户全部 cid；只读热力图聚合表 `slot_heat`，不扫版本元数据 |
+| `GET` | `/cp/v1/heatmap` | 同步活动热力图 | `?start=&end=&cid=` 均可选；响应 `{"days": [{"date": "YYYY-MM-DD", "count": N}]}`；缺省最近 84 天（12 周）、该用户全部 cid；只读热力图聚合表 `slot_heat`，不扫版本元数据。按 slot 名字聚合：同一个 sid 删除后重建仍算同一个 slot，历史活动继续累计 |
 
 > **控制面删除语义（账号/cid）**：吊销全部 OAuth token + 失效全部会话 + 删除命名空间在**同一事务**内完成（凭证即时失效 + 不可见）；dp 数据由 liveness GC cron 异步回收，**最长一个 GC 周期**（GC 周期 = 服务端参数 `slotsync.gc.liveness-interval-ms`，默认 10 分钟）。数据面在 `cid_liveness` 记录控制面分配的 `cid_id`，GC **只枚举 `cid_liveness` / `slot_incarnation`，不扫数据行**，逐个 `cid_id` 问控制面「这个身份还在吗」；控制面删除后答案变 false，数据面按「子 → 父」回收。账号级删除不需要额外枚举：该用户所有 cid_id 都会查不到。**写侧的迟到拦截靠命名空间行**：控制面删 cid 时同事务删掉 `client_namespace` 行，数据面写入前查该表，cid 不存在 → `404 cid_not_found`。删除提交后仍可能有一笔已经通过检查的写补出一个死身份，但集合有界、不再增长，下一轮 GC 会清掉。**不承诺列表/用量立刻收敛**：已删条目在回收前可能仍出现在列表与用量中，GC 后自然消失。
 > slot 值读写/删除走数据面协议；控制面管账号、凭证、cid 生命周期与策略、slot 元数据与用量。
@@ -50,7 +50,7 @@
 
 | Method | Path | 语义 | 要点 |
 | --- | --- | --- | --- |
-| `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions` | 版本列表 | `{"versions": [{version, created_at, size, is_checkpoint, content_available}], "total"}`，分页；**存续 slot 的元数据不被 GC 裁剪，列表完整**；slot 已删除 → `404` |
+| `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions` | 版本列表 | `{"versions": [{version, incarnation, created_at, size, is_checkpoint, content_available}], "total"}`，分页；**存续 slot 的元数据不被 GC 裁剪，列表完整**；slot 已删除 → `404` |
 | `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions/{version}` | 按版本读值 | body=value（opaque bytes）；内容已回收 → `410`（元数据仍在）；版本不存在 → `404` |
 
 - **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪，只能无限稀疏**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）。**用户 DELETE slot（数据面）立即 retire 当前 incarnation：读路径（列表/读值/历史）立刻看不到；物理数据行由 liveness GC 异步回收**；**用户 DELETE cid/账号（控制面）= 凭证即时失效 + 不可见 + 最长一个 GC 周期内回收**（用户可删除性优先于历史完整）。

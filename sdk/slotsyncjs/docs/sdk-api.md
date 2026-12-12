@@ -44,13 +44,14 @@ list(range?: { start: number, end: number }): Promise<{ slots: SlotMeta[], total
 
 interface SlotMeta {
   sid: string
-  version: number      // 当前版本号（对账用；get/put 不暴露版本）
+  version: number      // 当前 incarnation 内的版本号（从 1 开始）
+  incarnation: number  // 删除后重建会换一个 incarnation；比较版本要带上它
   size: number         // 字节数
   updated_at: string   // ISO 8601 UTC
 }
 ```
 
-- 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.version` 供应用自行对账/展示。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
+- 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.(version, incarnation)` 供应用自行对账/展示。**版本比较必须用 `(incarnation, version)` 元组**：删除后重建的 slot 版本从 1 重新开始。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
 - `get` 为 **stale-while-revalidate**：有缓存立即返回，同时后台 GET 刷新；刷新到的版本变化经 `subscribe` 分发。断网时缓存存在则返回缓存，无缓存抛 `NetworkError`；后台刷新失败静默保留缓存。
 - `delete` 对已不存在的 slot（`slot_not_found`）按幂等成功处理；`cid_not_found` 仍抛 `CidDeletedError`。
 
@@ -60,7 +61,7 @@ interface SlotMeta {
 subscribe(sid, cb): Unsubscribe    // 内部列表对账轮询 + 本地分发
 ```
 
-- 生命周期：第一个 `subscribe` 启动轮询，最后一个退订停止。每次轮询分页拉全 slot 列表，按 `(sid, version)` 对账；新增/变更逐个 GET 入缓存并分发，本地有而列表无的槽位清缓存并回调 `null`。
+- 生命周期：第一个 `subscribe` 启动轮询，最后一个退订停止。每次轮询分页拉全 slot 列表，按 `(sid, incarnation, version)` 对账；新增/变更逐个 GET 入缓存并分发，本地有而列表无的槽位清缓存并回调 `null`。
 - 页面隐藏时轮询降频（5×）；429 按 `Retry-After` 退避，缺失时指数退避；401/403/cid 删除时停止轮询，下一次 `subscribe` 可重新拉起。
 - `subscribeAll`：**加入 API 但不在 p1**（p1 应用应用 `list()` + 逐个 subscribe 替代）。
 

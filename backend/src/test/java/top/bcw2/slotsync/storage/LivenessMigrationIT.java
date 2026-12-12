@@ -158,7 +158,14 @@ class LivenessMigrationIT {
 
             Long incarnationId = db.liveness().liveIncarnation(cidId, "s1").orElseThrow();
             assertThat(db.dp().queryForObject(
-                    "SELECT incarnation_id FROM slot_heat", Long.class)).isEqualTo(incarnationId);
+                    "SELECT incarnation_id FROM slot", Long.class)).isEqualTo(incarnationId);
+            assertThat(db.dp().queryForObject("SELECT hits FROM slot_heat", Long.class)).isEqualTo(3L);
+            // E3：存量版本号保持原全局 id，不因迁移重新编号
+            Long rowId = db.dp().queryForObject(
+                    "SELECT id FROM slot_version WHERE cid = 'c1'", Long.class);
+            Long publicVersion = db.dp().queryForObject(
+                    "SELECT version FROM slot_version WHERE cid = 'c1'", Long.class);
+            assertThat(publicVersion).isEqualTo(rowId);
         }
     }
 

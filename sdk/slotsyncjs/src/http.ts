@@ -6,6 +6,7 @@ import {
   SlotSyncError,
 } from './errors.js';
 import type { Policy, SlotListResponse } from './types.js';
+import { parseVersionToken, type VersionRef, versionToken } from './version.js';
 
 export interface HttpClientOptions {
   baseUrl: string;
@@ -30,13 +31,13 @@ interface RequestOptions {
 export interface PatchResponse {
   notModified: boolean;
   encoding?: string;
-  valueVersion?: number;
+  valueVersion?: VersionRef;
   body?: Uint8Array;
 }
 
 /** The current base checkpoint (issue #18). */
 export interface CheckpointResponse {
-  version: number;
+  version: VersionRef;
   body: Uint8Array;
 }
 
@@ -47,13 +48,6 @@ interface ErrorBody {
 
 function encodeSegment(value: string): string {
   return encodeURIComponent(value);
-}
-
-function parseVersion(etag: string | null): number {
-  if (!etag) return 0;
-  const normalized = etag.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
-  const version = Number(normalized);
-  return Number.isFinite(version) ? version : 0;
 }
 
 function parseRetryAfter(value: string | null): number {
@@ -98,7 +92,7 @@ export class HttpClient {
     this.options = options;
   }
 
-  async getSlot(sid: string): Promise<{ value: Uint8Array; version: number } | null> {
+  async getSlot(sid: string): Promise<{ value: Uint8Array; version: VersionRef } | null> {
     const response = await this.request(
       `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}`,
       { method: 'GET' },
@@ -108,11 +102,11 @@ export class HttpClient {
 
     return {
       value: new Uint8Array(await response.arrayBuffer()),
-      version: parseVersion(response.headers.get('ETag')),
+      version: parseVersionToken(response.headers.get('ETag')),
     };
   }
 
-  async putSlot(sid: string, value: Uint8Array): Promise<number> {
+  async putSlot(sid: string, value: Uint8Array): Promise<VersionRef> {
     // Copy into a plain ArrayBuffer: TS 5.9's DOM BodyInit no longer accepts
     // Uint8Array<ArrayBufferLike> directly.
     const payload = new ArrayBuffer(value.byteLength);
@@ -129,12 +123,19 @@ export class HttpClient {
 
     if (!response) throw new SlotSyncError('Unexpected empty response from PUT.', { code: 'invalid_response' });
 
-    const body = (await response.json().catch(() => null)) as { version?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as {
+      version?: unknown;
+      incarnation?: unknown;
+    } | null;
     const version = body?.version;
+    const incarnation = body?.incarnation;
     if (typeof version !== 'number' || !Number.isInteger(version)) {
       throw new SlotSyncError('PUT response is missing a numeric version.', { code: 'invalid_response' });
     }
-    return version;
+    return {
+      version,
+      incarnation: typeof incarnation === 'number' && Number.isInteger(incarnation) ? incarnation : 0,
+    };
   }
 
   async deleteSlot(sid: string): Promise<void> {
@@ -178,17 +179,17 @@ export class HttpClient {
   }
 
   /** Delta read (issue #18). The caller applies a `zstd-patch` to its checkpoint. */
-  async patchSlot(sid: string, base: number, current: number): Promise<PatchResponse> {
+  async patchSlot(sid: string, base: VersionRef, current: VersionRef): Promise<PatchResponse> {
     const path =
       `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}/patch`
-      + `?base=${encodeURIComponent(String(base))}&current=${encodeURIComponent(String(current))}`;
+      + `?base=${encodeURIComponent(versionToken(base))}&current=${encodeURIComponent(versionToken(current))}`;
     const response = await this.request(path, { method: 'GET' }, { allowNotModified: true });
     if (!response) throw new SlotSyncError('Unexpected empty patch response.', { code: 'invalid_response' });
     if (response.status === 304) return { notModified: true };
     return {
       notModified: false,
       encoding: response.headers.get('X-Encoding') ?? 'full',
-      valueVersion: parseVersion(response.headers.get('X-Value-Version')),
+      valueVersion: parseVersionToken(response.headers.get('X-Value-Version')),
       body: new Uint8Array(await response.arrayBuffer()),
     };
   }
@@ -202,7 +203,7 @@ export class HttpClient {
     if (!response) throw new SlotSyncError('Unexpected empty checkpoint response.', { code: 'invalid_response' });
     if (response.status === 204) return null;
     return {
-      version: parseVersion(response.headers.get('X-Version')),
+      version: parseVersionToken(response.headers.get('X-Version')),
       body: new Uint8Array(await response.arrayBuffer()),
     };
   }

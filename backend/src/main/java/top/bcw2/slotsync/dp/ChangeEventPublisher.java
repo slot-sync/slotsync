@@ -7,6 +7,8 @@ import org.springframework.stereotype.Service;
 
 import tools.jackson.databind.ObjectMapper;
 
+import top.bcw2.slotsync.storage.VersionRef;
+
 /// 变更事件发布：dp 写/删路径把变更发到 Redis pub/sub，由各实例的 SSE 连接扇出。
 ///
 /// 失败只记日志、不影响写路径（变更流不保证送达，客户端重连做列表对账）。
@@ -26,12 +28,12 @@ public class ChangeEventPublisher {
         this.mapper = mapper;
     }
 
-    public void upsert(String userId, String cid, String sid, long version) {
-        publish(new ChangeEvent(userId, cid, "upsert", sid, version));
+    public void upsert(String userId, String cid, String sid, VersionRef version) {
+        publish(new ChangeEvent(userId, cid, "upsert", sid, version.version(), version.incarnation()));
     }
 
     public void delete(String userId, String cid, String sid) {
-        publish(new ChangeEvent(userId, cid, "delete", sid, null));
+        publish(new ChangeEvent(userId, cid, "delete", sid, null, null));
     }
 
     private void publish(ChangeEvent event) {

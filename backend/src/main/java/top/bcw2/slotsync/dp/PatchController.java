@@ -19,6 +19,7 @@ import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
 import top.bcw2.slotsync.storage.StoredVersion;
 import top.bcw2.slotsync.storage.VersionContent;
+import top.bcw2.slotsync.storage.VersionRef;
 
 /// 数据面增量读（protocol-v1.md 之外的 #18 补充）：`/patch` 与 `/checkpoint`。
 ///
@@ -59,34 +60,45 @@ public class PatchController {
 
     @GetMapping("/patch")
     public ResponseEntity<?> patch(@PathVariable String cid, @PathVariable String sid,
-            @RequestParam("base") long base, @RequestParam("current") long current) {
+            @RequestParam("base") String baseToken, @RequestParam("current") String currentToken) {
         String user = currentUser();
         if (!cidExists(user, cid, this.cidChecker)) {
             return cidNotFound();
+        }
+        VersionRef base;
+        VersionRef current;
+        try {
+            base = VersionRef.parse(baseToken);
+            current = VersionRef.parse(currentToken);
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest()
+                    .body(new ApiError("invalid_request", "base/current must be <incarnation>:<version>"));
         }
         SlotValue value = this.storage.get(user, cid, sid);
         if (value == null) {
             return slotNotFound();
         }
-        long serverVersion = value.version();
-        if (current == serverVersion) {
+        VersionRef serverVersion = value.version();
+        if (current.equals(serverVersion)) {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).build();
         }
-        Optional<StoredVersion> stored = this.storage.storedVersion(user, cid, sid, serverVersion);
+        Optional<StoredVersion> stored = this.storage.storedVersion(user, cid, sid, serverVersion.version());
         if (stored.isPresent()
                 && "zstd_delta".equals(stored.get().encoding())
                 && stored.get().baseVersion() != null
-                && stored.get().baseVersion() == base) {
+                && base.version() == stored.get().baseVersion()
+                && base.incarnation() == stored.get().incarnation()) {
             return ResponseEntity.ok()
                     .header("X-Encoding", "zstd-patch")
-                    .header("X-Base-Version", String.valueOf(stored.get().baseVersion()))
-                    .header("X-Value-Version", String.valueOf(serverVersion))
+                    .header("X-Base-Version",
+                            new VersionRef(stored.get().incarnation(), stored.get().baseVersion()).token())
+                    .header("X-Value-Version", serverVersion.token())
                     .contentType(MediaType.APPLICATION_OCTET_STREAM)
                     .body(stored.get().stored());
         }
         return ResponseEntity.ok()
                 .header("X-Encoding", "full")
-                .header("X-Value-Version", String.valueOf(serverVersion))
+                .header("X-Value-Version", serverVersion.token())
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(value.content() == null ? new byte[0] : value.content());
     }
@@ -97,7 +109,8 @@ public class PatchController {
         if (!cidExists(user, cid, this.cidChecker)) {
             return cidNotFound();
         }
-        if (this.storage.get(user, cid, sid) == null) {
+        SlotValue current = this.storage.get(user, cid, sid);
+        if (current == null) {
             return slotNotFound();
         }
         Optional<Long> checkpoint = this.storage.latestCheckpoint(user, cid, sid);
@@ -109,7 +122,7 @@ public class PatchController {
             return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
         }
         return ResponseEntity.ok()
-                .header("X-Version", String.valueOf(checkpoint.get()))
+                .header("X-Version", new VersionRef(current.version().incarnation(), checkpoint.get()).token())
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(content.content());
     }

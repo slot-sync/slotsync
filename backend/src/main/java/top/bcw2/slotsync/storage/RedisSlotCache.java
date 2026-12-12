@@ -23,7 +23,9 @@ public class RedisSlotCache implements SlotCache {
     }
 
     static String key(String userId, String cid, String sid) {
-        return "dp:slot:"
+        // v2：值前缀从 `<version>:` 改成 `<incarnation>:<version>|`；旧键不再兼容，
+        // 换前缀让升级后不会读到旧格式的缓存条目。
+        return "dp:slot:v2:"
                 + ENC.encodeToString(userId.getBytes(StandardCharsets.UTF_8)) + ":"
                 + ENC.encodeToString(cid.getBytes(StandardCharsets.UTF_8)) + ":"
                 + ENC.encodeToString(sid.getBytes(StandardCharsets.UTF_8));
@@ -38,7 +40,7 @@ public class RedisSlotCache implements SlotCache {
             }
             int sep = -1;
             for (int i = 0; i < raw.length; i++) {
-                if (raw[i] == ':') {
+                if (raw[i] == '|') {
                     sep = i;
                     break;
                 }
@@ -46,7 +48,7 @@ public class RedisSlotCache implements SlotCache {
             if (sep < 0) {
                 return null;
             }
-            long version = Long.parseLong(new String(raw, 0, sep, StandardCharsets.UTF_8));
+            VersionRef version = VersionRef.parse(new String(raw, 0, sep, StandardCharsets.UTF_8));
             return new SlotValue(version, Arrays.copyOfRange(raw, sep + 1, raw.length));
         } catch (RuntimeException e) {
             log.warn("slot cache get failed, falling back to MySQL: {}", e.toString());
@@ -57,7 +59,7 @@ public class RedisSlotCache implements SlotCache {
     @Override
     public void put(String userId, String cid, String sid, SlotValue value) {
         try {
-            byte[] prefix = (value.version() + ":").getBytes(StandardCharsets.UTF_8);
+            byte[] prefix = (value.version().token() + "|").getBytes(StandardCharsets.UTF_8);
             byte[] content = value.content() == null ? new byte[0] : value.content();
             byte[] raw = new byte[prefix.length + content.length];
             System.arraycopy(prefix, 0, raw, 0, prefix.length);

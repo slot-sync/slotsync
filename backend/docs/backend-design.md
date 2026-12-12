@@ -33,9 +33,9 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 
 ### 2.1 存储约束（schema 实现时定，自动迁移）
 
-- **寻址约束**：数据按身份寻址——`cid` 名字不是身份，控制面在注册时分配的 `cid_id` + 数据面分配的 per-incarnation id 才是；同一 `(cid_id, sid)` 至多一个非 retired 的 incarnation。版本号每 slot 单调递增，分配权威在持久层（Redis 仅缓存）。
+- **寻址约束**：数据按身份寻址——`cid` 名字不是身份，控制面在注册时分配的 `cid_id` + 数据面分配的 per-incarnation id 才是；同一 `(cid_id, sid)` 至多一个非 retired 的 incarnation。版本号在每个 incarnation 内从 1 开始单调递增，分配权威在持久层（Redis 仅缓存）；客户端比较版本必须带上 incarnation。
 - **版本元数据约束**：存续 slot 的版本元数据不被 GC 裁剪，内容列可被 GC 置空；用户 DELETE slot 只 retire 当前 incarnation（读路径立即不可见），数据行由 liveness GC 异步回收；DELETE cid/账号由 GC 按 cid_id 回收。
-- **热力图聚合表**：写活动按 (incarnation, 日期) 预聚合，版本创建时同步 +1（与双写同事务）；热力图查询只读聚合表，不扫版本元数据全表；incarnation 回收时一并清理。
+- **热力图聚合表**：写活动按 (user, cid, slot, 日期) 预聚合，版本创建时同步 +1（与双写同事务）；热力图查询只读聚合表，不扫版本元数据全表。**按 slot 名字聚合，不区分 incarnation**：同一个 sid 删除后重建仍是同一个 slot，历史活动继续累计；只有整个 cid 身份被 GC 回收时才随身份清掉。
 - **控制面库内容**：账号/凭证、OAuth client 预注册表、cid 策略、用户配额上限、授权中间态与 token（Authorization Server 的 JDBC schema）；用户配额上限非 p1（p1 yaml 写死，管理员面板 phase 落库）。配额已用量是数据面派生值（数据库字节汇总，Redis 缓存不计入），可手动触发从数据全量重算。**口径 = 保留内容字节合计**：`slot_version` 里所有未回收版本的 `size` 之和（含历史版本），不是「每个 slot 最新版本大小之和」——后者会漏掉历史版本占用的字节，等于给「反复写新版本」开配额后门。
 - **Redis 约束**：全部键均为可重建缓存（当前值/版本号/历史索引/配额用量），丢失不丢数据；限流状态由限流库托管（见 §4），不自建计数键；无推送通道，不需要 pub/sub 键。
 - schema 变更要求**自动迁移**（启动时检测并升级，不手工改表）。

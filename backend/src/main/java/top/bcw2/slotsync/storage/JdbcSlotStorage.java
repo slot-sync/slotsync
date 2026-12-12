@@ -19,9 +19,11 @@ import top.bcw2.slotsync.oauth.QuotaProperties;
 
 /// MySQL 实现（方言 SQL 收口于此）。
 ///
-/// 版本号 = `slot_version.id`（数据库自增 id）。写路径：先确保 data-plane 身份与 incarnation
-/// 存在（issue #12），再用 `INSERT ... ON DUPLICATE KEY` 确保 slot 行存在并加锁，接着插入版本行
-/// 取回自增 id，最后把 slot 指向该 id。自增 id 按服务端接收顺序分配，即 LWW 的
+/// 对外版本号 = `(incarnation, slot_version.version)`：`version` 在每个 incarnation 内从 1
+/// 开始单调递增；`slot_version.id` 只是内部自增主键（checkpoint/delta 引用用）。
+/// 写路径：先确保 data-plane 身份与 incarnation 存在（issue #12），再用
+/// `INSERT ... ON DUPLICATE KEY` 确保 slot 行存在并加锁，接着插入版本行取回内部 id 给
+/// `slot.version` 指针，最后把 slot 指向它。版本号按服务端接收顺序分配，即 LWW 的
 /// 「服务端接收顺序」仲裁。
 ///
 /// **身份寻址（issue #12）**：`cid` 名字不是身份，`(cid_id, sid)` 的当前 `slot_incarnation`
@@ -58,7 +60,7 @@ public class JdbcSlotStorage implements SlotStorage {
     }
 
     @Override
-    public long put(String userId, String cid, String sid, byte[] content) {
+    public VersionRef put(String userId, String cid, String sid, byte[] content) {
         Instant now = Instant.now();
         Timestamp ts = Timestamp.from(now);
         int size = content.length;
@@ -71,49 +73,55 @@ public class JdbcSlotStorage implements SlotStorage {
             String cidId = ensureCid(userId, cid, requestedCidId, now);
             // 2) 解析当前存续 incarnation；没有就新建（slot 删除后重建会得到新的 incarnation）
             long incarnationId = this.liveness.resolveOrCreateIncarnation(cidId, sid, now);
-            // 3) 确保 slot 行存在并持有行锁（首次插入 version=0 占位；已存在则 no-op 更新加锁）
+            // 3) 版本号在 incarnation 内从 1 开始单调递增；liveness 行锁已串行化同 cid 的写。
+            long version = this.jdbc.queryForObject(
+                    "SELECT COALESCE(MAX(version), 0) + 1 FROM slot_version WHERE incarnation_id = ?",
+                    Long.class, incarnationId);
+            // 4) 确保 slot 行存在并持有行锁（`slot.version` 是内部 id 指针，首次插入 0 占位）
             this.jdbc.update(
                     "INSERT INTO slot (user_id, cid, sid, incarnation_id, version, size, created_at, updated_at) "
                             + "VALUES (?, ?, ?, ?, 0, 0, ?, ?) "
                             + "ON DUPLICATE KEY UPDATE user_id = user_id",
                     userId, cid, sid, incarnationId, ts, ts);
-            // 4) 选编码：以当前 incarnation 里最新 checkpoint（全量）为参考压 delta；压不动就存全量。
+            // 5) 选编码：以当前 incarnation 里最新 checkpoint（全量）为参考压 delta；压不动就存全量。
             Stored stored = encode(incarnationId, content);
-            // 5) 插入版本行，取回数据库自增 id 作为新版本号/ETag
+            // 6) 插入版本行，取回内部自增 id 给 `slot.version` 指针；对外版本号是 version。
             KeyHolder keyHolder = new GeneratedKeyHolder();
             this.jdbc.update(con -> {
                 PreparedStatement ps = con.prepareStatement(
-                        "INSERT INTO slot_version (user_id, cid, sid, incarnation_id, content, size, created_at, "
-                                + "encoding, base_version, stored_size) "
-                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO slot_version (user_id, cid, sid, incarnation_id, version, content, size, "
+                                + "created_at, encoding, base_version, stored_size) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         Statement.RETURN_GENERATED_KEYS);
                 ps.setString(1, userId);
                 ps.setString(2, cid);
                 ps.setString(3, sid);
                 ps.setLong(4, incarnationId);
-                ps.setBytes(5, stored.content());
-                ps.setLong(6, size);
-                ps.setTimestamp(7, ts);
-                ps.setString(8, stored.encoding());
+                ps.setLong(5, version);
+                ps.setBytes(6, stored.content());
+                ps.setLong(7, size);
+                ps.setTimestamp(8, ts);
+                ps.setString(9, stored.encoding());
                 if (stored.baseVersion() == null) {
-                    ps.setNull(9, java.sql.Types.BIGINT);
+                    ps.setNull(10, java.sql.Types.BIGINT);
                 } else {
-                    ps.setLong(9, stored.baseVersion());
+                    ps.setLong(10, stored.baseVersion());
                 }
-                ps.setLong(10, stored.storedSize());
+                ps.setLong(11, stored.storedSize());
                 return ps;
             }, keyHolder);
-            long version = keyHolder.getKey().longValue();
-            // 6) 把 slot 指向新版本
+            long rowId = keyHolder.getKey().longValue();
+            // 7) 把 slot 指向新版本（内部 id），对外返回 (incarnation, version)
             this.jdbc.update(
                     "UPDATE slot SET version = ?, size = ?, updated_at = ? WHERE incarnation_id = ?",
-                    version, size, ts, incarnationId);
-            // 7) 写活动按 (incarnation, 日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
+                    rowId, size, ts, incarnationId);
+            // 8) 写活动按 (user, cid, sid, 日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
+            // 热力图是「同一个 slot 名字」的活动，不按 incarnation 区分（issue #12 评论）。
             this.jdbc.update(
-                    "INSERT INTO slot_heat (user_id, cid, sid, incarnation_id, day, hits) VALUES (?, ?, ?, ?, ?, 1) "
+                    "INSERT INTO slot_heat (user_id, cid, sid, day, hits) VALUES (?, ?, ?, ?, 1) "
                             + "ON DUPLICATE KEY UPDATE hits = hits + 1",
-                    userId, cid, sid, incarnationId, LocalDate.now());
-            return version;
+                    userId, cid, sid, LocalDate.now());
+            return new VersionRef(incarnationId, version);
         });
     }
 
@@ -131,7 +139,9 @@ public class JdbcSlotStorage implements SlotStorage {
         String authoritative = this.identities.cidId(userId, cid)
                 .orElseThrow(() -> new CidGoneException(userId, cid));
         if (authoritative.equals(storedCidId)) {
-            return storedCidId; // 本次请求读到的是旧身份；库里的身份仍有效
+            // 本次请求读到的是旧身份（例如同名 cid 删掉再注册的窄窗口）：
+            // 绝不能把旧身份的数据写进新身份，直接放弃，让客户端重试并重新查控制面。
+            throw new CidGoneException(userId, cid);
         }
         // 旧身份已死：清掉它名下的 incarnation/数据行，再把 liveness 行换成新身份。
         this.liveness.purgeIdentity(storedCidId);
@@ -147,9 +157,9 @@ public class JdbcSlotStorage implements SlotStorage {
     /// 决定这个版本存全量还是 delta（只在当前 incarnation 内找参考 checkpoint）。
     private Stored encode(long incarnationId, byte[] content) {
         List<Checkpoint> checkpoints = this.jdbc.query(
-                "SELECT id, content FROM slot_version WHERE incarnation_id = ? "
-                        + "AND is_checkpoint = 1 AND content IS NOT NULL ORDER BY id DESC LIMIT 1",
-                (rs, rowNum) -> new Checkpoint(rs.getLong("id"), rs.getBytes("content")),
+                "SELECT version, content FROM slot_version WHERE incarnation_id = ? "
+                        + "AND is_checkpoint = 1 AND content IS NOT NULL ORDER BY version DESC LIMIT 1",
+                (rs, rowNum) -> new Checkpoint(rs.getLong("version"), rs.getBytes("content")),
                 incarnationId);
         if (checkpoints.isEmpty()) {
             return new Stored(content, ENCODING_FULL, null, content.length);
@@ -159,7 +169,7 @@ public class JdbcSlotStorage implements SlotStorage {
         if (delta.length >= content.length) {
             return new Stored(content, ENCODING_FULL, null, content.length);
         }
-        return new Stored(delta, ENCODING_DELTA, base.id(), delta.length);
+        return new Stored(delta, ENCODING_DELTA, base.version(), delta.length);
     }
 
     @Override
@@ -169,12 +179,12 @@ public class JdbcSlotStorage implements SlotStorage {
             return null;
         }
         List<SlotValue> rows = this.jdbc.query(
-                "SELECT v.id, v.content, v.encoding, v.base_version, v.size FROM slot s "
+                "SELECT v.version, v.content, v.encoding, v.base_version, v.size FROM slot s "
                         + "JOIN slot_version v ON v.id = s.version "
                         + "WHERE s.incarnation_id = ?",
                 (rs, rowNum) -> new SlotValue(
-                        rs.getLong("id"),
-                        restore(rs.getBytes("content"), rs.getString("encoding"),
+                        new VersionRef(incarnationId, rs.getLong("version")),
+                        restore(incarnationId, rs.getBytes("content"), rs.getString("encoding"),
                                 rs.getObject("base_version", Long.class), rs.getLong("size"))),
                 incarnationId);
         return rows.isEmpty() ? null : rows.get(0);
@@ -191,14 +201,15 @@ public class JdbcSlotStorage implements SlotStorage {
     public SlotPage list(String userId, String cid, int offset, int limit) {
         // 一个 cid 下每个 sid 各有一个 live incarnation；按 liveness/incarnation 过滤即可。
         List<SlotMeta> items = this.jdbc.query(
-                "SELECT s.sid, s.version, s.size, s.updated_at FROM slot s "
+                "SELECT s.sid, s.incarnation_id, v.version, s.size, s.updated_at FROM slot s "
+                        + "JOIN slot_version v ON v.id = s.version "
                         + "JOIN slot_incarnation i ON i.id = s.incarnation_id "
                         + "JOIN cid_liveness l ON l.cid_id = i.cid_id "
                         + "WHERE l.user_id = ? AND l.cid = ? AND i.retired = 0 "
                         + "ORDER BY s.sid LIMIT ? OFFSET ?",
                 (rs, rowNum) -> SlotMeta.of(
                         rs.getString("sid"),
-                        rs.getLong("version"),
+                        new VersionRef(rs.getLong("incarnation_id"), rs.getLong("version")),
                         rs.getLong("size"),
                         rs.getTimestamp("updated_at").toInstant()),
                 userId, cid, limit, offset);
@@ -218,10 +229,11 @@ public class JdbcSlotStorage implements SlotStorage {
             return new VersionPage(List.of(), 0);
         }
         List<VersionMeta> items = this.jdbc.query(
-                "SELECT id, created_at, size, is_checkpoint, content_reclaimed FROM slot_version "
-                        + "WHERE incarnation_id = ? ORDER BY id LIMIT ? OFFSET ?",
+                "SELECT version, incarnation_id, created_at, size, is_checkpoint, content_reclaimed "
+                        + "FROM slot_version WHERE incarnation_id = ? ORDER BY version LIMIT ? OFFSET ?",
                 (rs, rowNum) -> VersionMeta.of(
-                        rs.getLong("id"),
+                        rs.getLong("version"),
+                        rs.getLong("incarnation_id"),
                         rs.getTimestamp("created_at").toInstant(),
                         rs.getLong("size"),
                         rs.getBoolean("is_checkpoint"),
@@ -241,13 +253,13 @@ public class JdbcSlotStorage implements SlotStorage {
         }
         List<VersionContent> rows = this.jdbc.query(
                 "SELECT content, encoding, base_version, size, content_reclaimed FROM slot_version "
-                        + "WHERE incarnation_id = ? AND id = ?",
+                        + "WHERE incarnation_id = ? AND version = ?",
                 (rs, rowNum) -> {
                     byte[] stored = rs.getBytes("content");
                     if (stored == null) {
                         return VersionContent.reclaimed();
                     }
-                    byte[] content = restore(stored, rs.getString("encoding"),
+                    byte[] content = restore(incarnationId, stored, rs.getString("encoding"),
                             rs.getObject("base_version", Long.class), rs.getLong("size"));
                     return content == null ? VersionContent.reclaimed() : VersionContent.found(content);
                 },
@@ -294,12 +306,13 @@ public class JdbcSlotStorage implements SlotStorage {
     }
 
     /// 保留字节 = 实际落库字节之和（`stored_size`：全量 = size，delta = delta 长度）。
-    /// 只算存续 incarnation：已删除（retired）的数据对用户不可见，也不占配额。
+    /// 已删除（retired）但还没被 GC 回收的数据仍占物理空间，也仍然计入配额——
+    /// 回收是异步的，配额是「库里真正存着的字节」，不能因为读路径不可见就提前释放。
     @Override
     public long totalBytes(String userId, String cid) {
         Long sum = this.jdbc.queryForObject(
                 "SELECT COALESCE(SUM(v.stored_size), 0) FROM slot_version v "
-                        + "JOIN slot_incarnation i ON i.id = v.incarnation_id AND i.retired = 0 "
+                        + "JOIN slot_incarnation i ON i.id = v.incarnation_id "
                         + "JOIN cid_liveness l ON l.cid_id = i.cid_id "
                         + "WHERE l.user_id = ? AND l.cid = ? AND v.content_reclaimed = 0",
                 Long.class, userId, cid);
@@ -310,7 +323,6 @@ public class JdbcSlotStorage implements SlotStorage {
     public long totalBytes(String userId) {
         Long sum = this.jdbc.queryForObject(
                 "SELECT COALESCE(SUM(v.stored_size), 0) FROM slot_version v "
-                        + "JOIN slot_incarnation i ON i.id = v.incarnation_id AND i.retired = 0 "
                         + "WHERE v.user_id = ? AND v.content_reclaimed = 0",
                 Long.class, userId);
         return sum == null ? 0L : sum;
@@ -319,14 +331,12 @@ public class JdbcSlotStorage implements SlotStorage {
     @Override
     public List<HeatmapDay> heatmap(String userId, String cid, LocalDate start, LocalDate end) {
         StringBuilder sql = new StringBuilder(
-                "SELECT h.day, SUM(h.hits) AS hits FROM slot_heat h "
-                        + "JOIN slot_incarnation i ON i.id = h.incarnation_id AND i.retired = 0 "
-                        + "JOIN cid_liveness l ON l.cid_id = i.cid_id "
-                        + "WHERE l.user_id = ? AND h.day BETWEEN ? AND ?");
+                "SELECT day, SUM(hits) AS hits FROM slot_heat "
+                        + "WHERE user_id = ? AND day BETWEEN ? AND ?");
         if (cid != null) {
-            sql.append(" AND l.cid = ?");
+            sql.append(" AND cid = ?");
         }
-        sql.append(" GROUP BY h.day ORDER BY h.day");
+        sql.append(" GROUP BY day ORDER BY day");
         List<Object> args = new ArrayList<>();
         args.add(userId);
         args.add(start);
@@ -360,10 +370,18 @@ public class JdbcSlotStorage implements SlotStorage {
         try {
             this.tx.executeWithoutResult(status -> {
                 for (Long id : versionIds) {
-                    List<Long> dependents = this.jdbc.queryForList(
-                            "SELECT id FROM slot_version WHERE base_version = ?", Long.class, id);
-                    for (Long dependent : dependents) {
-                        materializeRow(dependent);
+                    List<VersionKey> keys = this.jdbc.query(
+                            "SELECT incarnation_id, version FROM slot_version WHERE id = ?",
+                            (rs, rowNum) -> new VersionKey(
+                                    rs.getLong("incarnation_id"), rs.getLong("version")),
+                            id);
+                    for (VersionKey key : keys) {
+                        List<Long> dependents = this.jdbc.queryForList(
+                                "SELECT id FROM slot_version WHERE incarnation_id = ? AND base_version = ?",
+                                Long.class, key.incarnationId(), key.version());
+                        for (Long dependent : dependents) {
+                            materializeRow(dependent);
+                        }
                     }
                 }
                 // 配额按**物化后**的保留字节判定，不是当前值；超限整体回滚。
@@ -409,14 +427,14 @@ public class JdbcSlotStorage implements SlotStorage {
             return Optional.empty();
         }
         List<StoredVersion> rows = this.jdbc.query(
-                "SELECT id, encoding, base_version, size, content FROM slot_version "
-                        + "WHERE incarnation_id = ? AND id = ?",
+                "SELECT version, encoding, base_version, size, content FROM slot_version "
+                        + "WHERE incarnation_id = ? AND version = ?",
                 (rs, rowNum) -> {
                     byte[] stored = rs.getBytes("content");
                     if (stored == null) {
                         return null;
                     }
-                    return new StoredVersion(rs.getLong("id"), rs.getString("encoding"),
+                    return new StoredVersion(rs.getLong("version"), incarnationId, rs.getString("encoding"),
                             rs.getObject("base_version", Long.class), rs.getLong("size"), stored);
                 },
                 incarnationId, version);
@@ -430,13 +448,22 @@ public class JdbcSlotStorage implements SlotStorage {
             return List.of();
         }
         return this.jdbc.queryForList(
-                "SELECT id FROM slot_version WHERE incarnation_id = ? AND base_version = ? ORDER BY id",
+                "SELECT version FROM slot_version WHERE incarnation_id = ? AND base_version = ? ORDER BY version",
                 Long.class, incarnationId, baseVersion);
     }
 
     @Override
     public void materialize(String userId, String cid, String sid, long version) {
-        materializeRow(version);
+        Long incarnationId = this.liveness.liveIncarnationForUser(userId, cid, sid).orElse(null);
+        if (incarnationId == null) {
+            return;
+        }
+        List<Long> rows = this.jdbc.queryForList(
+                "SELECT id FROM slot_version WHERE incarnation_id = ? AND version = ?",
+                Long.class, incarnationId, version);
+        if (!rows.isEmpty()) {
+            materializeRow(rows.get(0));
+        }
     }
 
     @Override
@@ -445,7 +472,7 @@ public class JdbcSlotStorage implements SlotStorage {
         if (incarnationId == null) {
             return;
         }
-        this.jdbc.update("DELETE FROM slot_version WHERE incarnation_id = ? AND id = ?",
+        this.jdbc.update("DELETE FROM slot_version WHERE incarnation_id = ? AND version = ?",
                 incarnationId, version);
     }
 
@@ -456,7 +483,7 @@ public class JdbcSlotStorage implements SlotStorage {
             return Optional.empty();
         }
         List<Long> rows = this.jdbc.queryForList(
-                "SELECT MAX(id) FROM slot_version WHERE incarnation_id = ? AND is_checkpoint = 1",
+                "SELECT MAX(version) FROM slot_version WHERE incarnation_id = ? AND is_checkpoint = 1",
                 Long.class, incarnationId);
         return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
     }
@@ -464,8 +491,9 @@ public class JdbcSlotStorage implements SlotStorage {
     /// 把一个 delta 版本还原成全量存回去（checkpoint 物化用）。
     private void materializeRow(long id) {
         List<Row> rows = this.jdbc.query(
-                "SELECT encoding, base_version, content, size FROM slot_version WHERE id = ?",
+                "SELECT incarnation_id, encoding, base_version, content, size FROM slot_version WHERE id = ?",
                 (rs, rowNum) -> new Row(
+                        rs.getLong("incarnation_id"),
                         rs.getString("encoding"),
                         rs.getObject("base_version", Long.class),
                         rs.getBytes("content"),
@@ -478,7 +506,7 @@ public class JdbcSlotStorage implements SlotStorage {
         if (!ENCODING_DELTA.equals(row.encoding()) || row.content() == null) {
             return;
         }
-        byte[] base = rawContent(row.baseVersion());
+        byte[] base = rawContent(row.incarnationId(), row.baseVersion());
         if (base == null) {
             return; // 参考不可用：保持 delta（读路径会返回 reclaimed）
         }
@@ -489,34 +517,37 @@ public class JdbcSlotStorage implements SlotStorage {
     }
 
     /// 还原一个版本的完整内容；delta 参考不可用时返回 null。
-    private byte[] restore(byte[] stored, String encoding, Long baseVersion, long size) {
+    private byte[] restore(long incarnationId, byte[] stored, String encoding, Long baseVersion, long size) {
         if (stored == null) {
             return null;
         }
         if (!ENCODING_DELTA.equals(encoding)) {
             return stored;
         }
-        byte[] base = rawContent(baseVersion);
+        byte[] base = rawContent(incarnationId, baseVersion);
         return base == null ? null : Zstd.decompress(stored, base, (int) size);
     }
 
-    /// 版本 id 是全局主键，按 id 取参考即可（同一 incarnation 的参考由写入路径保证）。
-    private byte[] rawContent(Long version) {
+    /// 参考 checkpoint 用同 incarnation 的公开版本号定位。
+    private byte[] rawContent(long incarnationId, Long version) {
         if (version == null) {
             return null;
         }
         List<byte[]> rows = this.jdbc.query(
-                "SELECT content FROM slot_version WHERE id = ?",
-                (rs, rowNum) -> rs.getBytes("content"), version);
+                "SELECT content FROM slot_version WHERE incarnation_id = ? AND version = ?",
+                (rs, rowNum) -> rs.getBytes("content"), incarnationId, version);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    private record Checkpoint(long id, byte[] content) {
+    private record Checkpoint(long version, byte[] content) {
     }
 
     private record Stored(byte[] content, String encoding, Long baseVersion, long storedSize) {
     }
 
-    private record Row(String encoding, Long baseVersion, byte[] content, long size) {
+    private record VersionKey(long incarnationId, long version) {
+    }
+
+    private record Row(long incarnationId, String encoding, Long baseVersion, byte[] content, long size) {
     }
 }

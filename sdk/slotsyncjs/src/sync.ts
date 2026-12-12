@@ -2,6 +2,7 @@ import { CidDeletedError, RateLimitedError, ScopeDeniedError, SlotSyncError } fr
 import type { DataApi } from './data.js';
 import type { EventBus } from './events.js';
 import type { SlotMeta } from './types.js';
+import { compareVersions, versionEquals, type VersionRef } from './version.js';
 import { ChangeStream } from './stream.js';
 
 export type SlotSubscriber = (value: Uint8Array | null) => void;
@@ -156,9 +157,9 @@ export class SyncEngine {
   }
 
   /** Skip frames whose version is not newer than the local cache (§6.5). */
-  private async onUpsert(sid: string, version: number): Promise<void> {
+  private async onUpsert(sid: string, version: VersionRef): Promise<void> {
     const local = await this.options.data.cachedVersion(sid);
-    if (local !== null && version <= local) {
+    if (local !== null && compareVersions(version, local) <= 0) {
       return;
     }
     await this.options.data.refreshSlot(sid);
@@ -225,7 +226,8 @@ export class SyncEngine {
 
     for (const meta of remote.values()) {
       const cached = local.get(meta.sid);
-      if (!cached || cached.version !== meta.version) {
+      const metaVersion: VersionRef = { incarnation: meta.incarnation, version: meta.version };
+      if (!cached || !versionEquals(cached.version, metaVersion)) {
         await this.options.data.refreshSlot(meta.sid);
       }
     }

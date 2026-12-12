@@ -4,6 +4,7 @@ export type SlotValue = string | Uint8Array;
 export interface SlotMeta {
   sid: string;
   version: number;
+  incarnation: number;
   size: number;
   updated_at: string;
 }
