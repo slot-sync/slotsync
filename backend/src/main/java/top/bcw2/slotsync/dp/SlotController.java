@@ -23,6 +23,7 @@ import top.bcw2.slotsync.policy.LazyRetentionScanner;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
+import top.bcw2.slotsync.storage.VersionRef;
 
 /// 数据面 slot 读写（protocol-v1.md §1）。
 ///
@@ -75,7 +76,7 @@ public class SlotController {
         return CidScopes.isCid(cid) && this.cidChecker.exists(user, cid);
     }
 
-    /// 盲写，返回新版本号。
+    /// 盲写，返回新版本号 `{version, incarnation}`。
     @SuppressWarnings("deprecation")
     @PutMapping("/{sid}")
     public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
@@ -91,7 +92,7 @@ public class SlotController {
             return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                     .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }
-        long version;
+        VersionRef version;
         try {
             version = storage.put(user, cid, sid, content);
         } catch (top.bcw2.slotsync.storage.CidGoneException ex) {
@@ -99,10 +100,12 @@ public class SlotController {
             return cidNotFound();
         }
         this.events.upsert(user, cid, sid, version);
-        return ResponseEntity.ok(java.util.Map.of("version", version));
+        return ResponseEntity.ok(java.util.Map.of(
+                "version", version.version(),
+                "incarnation", version.incarnation()));
     }
 
-    /// 读当前值；`ETag` = 版本号。
+    /// 读当前值；`ETag` = `"<incarnation>:<version>"`。
     @GetMapping("/{sid}")
     public ResponseEntity<?> get(@PathVariable String cid, @PathVariable String sid) {
         String user = currentUser();
@@ -117,7 +120,9 @@ public class SlotController {
                     .body(new ApiError("slot_not_found", "slot does not exist"));
         }
         return ResponseEntity.ok()
-                .header("ETag", String.valueOf(value.version()))
+                .header("ETag", value.version().token())
+                .header("X-Version", String.valueOf(value.version().version()))
+                .header("X-Incarnation", String.valueOf(value.version().incarnation()))
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(value.content() == null ? new byte[0] : value.content());
     }

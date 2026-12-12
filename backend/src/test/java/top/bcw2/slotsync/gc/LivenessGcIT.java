@@ -17,6 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import top.bcw2.slotsync.dp.NamespaceCidChecker;
 import top.bcw2.slotsync.it.TestDatabases;
 import top.bcw2.slotsync.storage.JdbcSlotStorage;
+import top.bcw2.slotsync.storage.VersionRef;
 
 /// B1–B8：GC 轮次（issue #12）。
 ///
@@ -177,6 +178,25 @@ class LivenessGcIT {
         assertThat(this.storage.totalBytes("u1")).isEqualTo(10);
         this.gc.purgeOnce();
         assertThat(this.storage.totalBytes("u1")).isZero();
+    }
+
+    /// B6：回收后重建同一个 (cid, sid)：新 incarnation 的版本号从 1 开始。
+    @Test
+    void recreatedSlotStartsAtVersionOne() {
+        this.db.createCid("u1", "c1");
+        VersionRef first = this.storage.put("u1", "c1", "s1", bytes("one"));
+        VersionRef second = this.storage.put("u1", "c1", "s1", bytes("two"));
+        assertThat(first.version()).isEqualTo(1);
+        assertThat(second.version()).isEqualTo(2);
+        assertThat(second.incarnation()).isEqualTo(first.incarnation());
+
+        this.storage.delete("u1", "c1", "s1");
+        this.gc.purgeOnce();
+
+        VersionRef recreated = this.storage.put("u1", "c1", "s1", bytes("new"));
+        assertThat(recreated.version()).isEqualTo(1);
+        assertThat(recreated.incarnation()).isGreaterThan(first.incarnation());
+        assertThat(this.storage.get("u1", "c1", "s1").version()).isEqualTo(recreated);
     }
 
     /// 热力图按 slot 名字聚合：同一个 sid 重建后历史活动仍然算在同一个 slot 上。

@@ -1,13 +1,14 @@
 import { SlotSyncError } from './errors.js';
+import type { VersionRef } from './version.js';
 
 export interface CachedSlot {
   sid: string;
-  version: number;
+  version: VersionRef;
   value: Uint8Array;
   size: number;
   updated_at: string;
   /** The checkpoint this value can be patched against (issue #18). */
-  checkpointVersion?: number;
+  checkpointVersion?: VersionRef;
   checkpointValue?: Uint8Array;
 }
 

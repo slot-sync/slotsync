@@ -21,8 +21,8 @@ public class CachingSlotStorage implements SlotStorage {
     }
 
     @Override
-    public long put(String userId, String cid, String sid, byte[] content) {
-        long version = delegate.put(userId, cid, sid, content);
+    public VersionRef put(String userId, String cid, String sid, byte[] content) {
+        VersionRef version = delegate.put(userId, cid, sid, content);
         cache.evict(userId, cid, sid);
         cache.put(userId, cid, sid, new SlotValue(version, content));
         return version;

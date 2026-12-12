@@ -50,7 +50,7 @@
 
 | Method | Path | 语义 | 要点 |
 | --- | --- | --- | --- |
-| `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions` | 版本列表 | `{"versions": [{version, created_at, size, is_checkpoint, content_available}], "total"}`，分页；**存续 slot 的元数据不被 GC 裁剪，列表完整**；slot 已删除 → `404` |
+| `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions` | 版本列表 | `{"versions": [{version, incarnation, created_at, size, is_checkpoint, content_available}], "total"}`，分页；**存续 slot 的元数据不被 GC 裁剪，列表完整**；slot 已删除 → `404` |
 | `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions/{version}` | 按版本读值 | body=value（opaque bytes）；内容已回收 → `410`（元数据仍在）；版本不存在 → `404` |
 
 - **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪，只能无限稀疏**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）。**用户 DELETE slot（数据面）立即 retire 当前 incarnation：读路径（列表/读值/历史）立刻看不到；物理数据行由 liveness GC 异步回收**；**用户 DELETE cid/账号（控制面）= 凭证即时失效 + 不可见 + 最长一个 GC 周期内回收**（用户可删除性优先于历史完整）。

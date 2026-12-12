@@ -1,9 +1,10 @@
 import { SlotSyncError } from './errors.js';
+import type { VersionRef } from './version.js';
 
 /** Callbacks the sync engine wires into the stream. */
 export interface ChangeStreamHandlers {
   onReady(): void;
-  onUpsert(sid: string, version: number): void;
+  onUpsert(sid: string, version: VersionRef): void;
   onDelete(sid: string): void;
   onFatal(reason: string): void;
   /** Stream ended (server close, network drop, close(), or open failure). */
@@ -14,6 +15,7 @@ interface ChangeFrame {
   op?: unknown;
   sid?: unknown;
   version?: unknown;
+  incarnation?: unknown;
 }
 
 /**
@@ -112,7 +114,10 @@ export class ChangeStream {
     if (parsed.op === 'delete') {
       this.handlers.onDelete(parsed.sid);
     } else if (parsed.op === 'upsert' && typeof parsed.version === 'number') {
-      this.handlers.onUpsert(parsed.sid, parsed.version);
+      this.handlers.onUpsert(parsed.sid, {
+        version: parsed.version,
+        incarnation: typeof parsed.incarnation === 'number' ? parsed.incarnation : 0,
+      });
     }
   }
 }

@@ -6,12 +6,14 @@ import java.util.Optional;
 
 /// 存储 backend 接口（MySQL 唯一数据源；方言 SQL 收口于实现类）。
 ///
-/// 寻址 = (user, cid, sid) 三元组；版本号 = `slot_version.id`（数据库自增 id）。
+/// 寻址 = (user, cid, sid) 三元组；对外版本号 = `(incarnation, version)`（见 [VersionRef]），
+/// `version` 在每个 incarnation 内从 1 开始。内部 checkpoint/delta 关系仍用
+/// `slot_version.id`，不暴露给客户端。
 /// 归属：W1 数据平面流，其他流不得改动本包文件。
 public interface SlotStorage {
 
     /// 盲写：分配下一版本号并落库，返回新版本号。
-    long put(String userId, String cid, String sid, byte[] content);
+    VersionRef put(String userId, String cid, String sid, byte[] content);
 
     /// 读当前值；slot 不存在（或已删除）返回 null。
     SlotValue get(String userId, String cid, String sid);

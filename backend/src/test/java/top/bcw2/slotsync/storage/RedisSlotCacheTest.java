@@ -9,7 +9,7 @@ class RedisSlotCacheTest {
 
     @Test
     void keyEncodesEachPartWithBase64Url() {
-        assertEquals("dp:slot:ZGV2LXVzZXI:YzE:czE", RedisSlotCache.key("dev-user", "c1", "s1"));
+        assertEquals("dp:slot:v2:ZGV2LXVzZXI:YzE:czE", RedisSlotCache.key("dev-user", "c1", "s1"));
     }
 
     @Test

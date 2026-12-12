@@ -14,6 +14,7 @@ import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
 import top.bcw2.slotsync.storage.VersionContent;
 import top.bcw2.slotsync.storage.VersionPage;
+import top.bcw2.slotsync.storage.VersionRef;
 import top.bcw2.slotsync.storage.VersionRow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -152,7 +153,7 @@ class RetentionEngineTest {
         }
 
         @Override
-        public long put(String user, String cid, String sid, byte[] content) {
+        public VersionRef put(String user, String cid, String sid, byte[] content) {
             throw new UnsupportedOperationException();
         }
 

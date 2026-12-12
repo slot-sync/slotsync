@@ -13,8 +13,8 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
-function slot(value: string, version: number): Response {
-  return new Response(value, { status: 200, headers: { ETag: String(version) } });
+function slot(value: string, incarnation: number, version: number): Response {
+  return new Response(value, { status: 200, headers: { ETag: `${incarnation}:${version}` } });
 }
 
 function makeClient(overrides: Partial<ConstructorParameters<typeof HttpClient>[0]> = {}) {
@@ -33,13 +33,13 @@ afterEach(() => {
 
 describe('HttpClient', () => {
   it('reads a slot value and version from ETag', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(slot('hello', 4));
+    const fetchMock = vi.fn().mockResolvedValue(slot('hello', 3, 4));
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await makeClient().getSlot('a');
 
     expect(new TextDecoder().decode(result?.value)).toBe('hello');
-    expect(result?.version).toBe(4);
+    expect(result?.version).toEqual({ incarnation: 3, version: 4 });
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer token');
   });
@@ -49,7 +49,7 @@ describe('HttpClient', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(json({ error: 'invalid_token', message: 'expired' }, 401))
-      .mockResolvedValueOnce(slot('fresh', 2));
+      .mockResolvedValueOnce(slot('fresh', 2, 2));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = makeClient({

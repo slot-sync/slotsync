@@ -171,11 +171,13 @@ CREATE TABLE slot_incarnation (
 - 回填遇到「cp 已分配新 cid_id、dp 还是旧身份」时先回收旧身份再落新行，否则改
   `cid_liveness.cid_id` 会被 `slot_incarnation` 外键拒绝。
 
-### 12.5 本轮未做
+### 12.5 版本号（已实现）
 
-- **版本号 per-incarnation / 客户端比较带 incarnation id**（§10.2 已确认的方向）：
-  版本仍是全局 `slot_version.id` 自增。它不影响本 issue 的回收正确性（删除后重建拿到的是
-  更大的全局版本号），但写入热点问题留到后续迁移。
+- `slot_version.id` 仍是内部自增主键（checkpoint/delta 引用）；新增 `slot_version.version`，
+  **每个 incarnation 内从 1 开始单调递增**，V11 迁移把存量行的版本回填为原全局 id（旧版本号不变）。
+- `base_version` 同时从内部 id 改成同 incarnation 的公开版本号。
+- 协议：PUT 返回 `{version, incarnation}`；GET/筛选/变更帧都带 `incarnation`；
+  `ETag` / `X-*-Version` 用 `"<incarnation>:<version>"`。客户端比较 `(incarnation, version)` 元组。
 - `409 slot_deleting`：按 §10.3 忽略，代码里本来就没有这个状态。
 
 ### 12.6 后续修正（2026-12-12 评论）

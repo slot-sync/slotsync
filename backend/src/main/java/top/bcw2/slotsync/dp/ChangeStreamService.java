@@ -213,7 +213,7 @@ public class ChangeStreamService implements MessageListener {
                 return "{\"op\":\"" + event.op() + "\",\"sid\":\"" + event.sid() + "\"}";
             }
             return "{\"op\":\"" + event.op() + "\",\"sid\":\"" + event.sid() + "\",\"version\":"
-                    + event.version() + "}";
+                    + event.version() + ",\"incarnation\":" + event.incarnation() + "}";
         }
     }
 }

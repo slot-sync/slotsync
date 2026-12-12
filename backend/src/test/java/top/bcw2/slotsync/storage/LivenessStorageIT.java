@@ -70,7 +70,7 @@ class LivenessStorageIT {
     void putLazilyCreatesLivenessIncarnationAndKeysEveryRow() {
         String cidId = this.db.createCid("u1", "c1");
 
-        long version = this.storage.put("u1", "c1", "s1", bytes("hello"));
+        VersionRef version = this.storage.put("u1", "c1", "s1", bytes("hello"));
 
         Map<String, Object> liveness = this.db.dp().queryForMap(
                 "SELECT user_id, cid, cid_id, alive FROM cid_liveness");
@@ -97,6 +97,8 @@ class LivenessStorageIT {
 
         assertThat(this.storage.get("u1", "c1", "s1").content()).isEqualTo(bytes("hello"));
         assertThat(this.storage.get("u1", "c1", "s1").version()).isEqualTo(version);
+        assertThat(version.version()).isEqualTo(1);
+        assertThat(version.incarnation()).isEqualTo(incarnationId);
     }
 
     /// A2：同一 slot 重复写复用同一个 incarnation（幂等；不会每次写都新建）。
@@ -104,8 +106,8 @@ class LivenessStorageIT {
     void repeatedPutsJoinTheSameIncarnation() {
         this.db.createCid("u1", "c1");
 
-        long first = this.storage.put("u1", "c1", "s1", bytes("one"));
-        long second = this.storage.put("u1", "c1", "s1", bytes("two"));
+        long first = this.storage.put("u1", "c1", "s1", bytes("one")).version();
+        long second = this.storage.put("u1", "c1", "s1", bytes("two")).version();
 
         assertThat(second).isGreaterThan(first);
         assertThat(this.db.count("cid_liveness")).isEqualTo(1);
@@ -122,7 +124,7 @@ class LivenessStorageIT {
         int writers = 8;
         ExecutorService pool = Executors.newFixedThreadPool(writers);
         CountDownLatch start = new CountDownLatch(1);
-        List<Future<Long>> futures = new ArrayList<>();
+        List<Future<VersionRef>> futures = new ArrayList<>();
         try {
             for (int i = 0; i < writers; i++) {
                 int index = i;
@@ -132,7 +134,7 @@ class LivenessStorageIT {
                 }));
             }
             start.countDown();
-            for (Future<Long> future : futures) {
+            for (Future<VersionRef> future : futures) {
                 future.get(30, TimeUnit.SECONDS);
             }
         } finally {
@@ -166,7 +168,7 @@ class LivenessStorageIT {
     @Test
     void deleteRetiresTheCurrentIncarnationAndHidesItFromReads() {
         this.db.createCid("u1", "c1");
-        long version = this.storage.put("u1", "c1", "s1", bytes("bye"));
+        VersionRef version = this.storage.put("u1", "c1", "s1", bytes("bye"));
 
         assertThat(this.storage.delete("u1", "c1", "s1")).isTrue();
 
@@ -180,7 +182,7 @@ class LivenessStorageIT {
         assertThat(this.storage.get("u1", "c1", "s1")).isNull();
         assertThat(this.storage.list("u1", "c1", 0, 100).total()).isZero();
         assertThat(this.storage.listVersions("u1", "c1", "s1", 0, 100).total()).isZero();
-        assertThat(this.storage.getVersion("u1", "c1", "s1", version).status())
+        assertThat(this.storage.getVersion("u1", "c1", "s1", version.version()).status())
                 .isEqualTo(VersionContent.Status.NOT_FOUND);
         // 幂等：再删一次不新建 incarnation，也不报错
         assertThat(this.storage.delete("u1", "c1", "s1")).isFalse();
@@ -238,8 +240,8 @@ class LivenessStorageIT {
 
         // 子行引用不存在的 incarnation：外键拒绝（A5）
         assertThatThrownBy(() -> this.db.dp().update(
-                "INSERT INTO slot_version (user_id, cid, sid, incarnation_id, content, size, created_at) "
-                        + "VALUES ('u1', 'c1', 's1', 999999999, X'00', 1, NOW(3))"))
+                "INSERT INTO slot_version (user_id, cid, sid, incarnation_id, version, content, size, created_at) "
+                        + "VALUES ('u1', 'c1', 's1', 999999999, 1, X'00', 1, NOW(3))"))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
