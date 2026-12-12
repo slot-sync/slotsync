@@ -35,6 +35,14 @@ public class ClientRepository {
         return rows.stream().findFirst();
     }
 
+    /// cid 的稳定身份（issue #12）：写路径拿它落数据面 `cid_liveness`。
+    public Optional<String> cidId(String userId, String cid) {
+        List<String> rows = this.jdbc.query(
+                "SELECT cid_id FROM client_namespace WHERE user_id = ? AND cid = ?",
+                (rs, rowNum) -> rs.getString("cid_id"), userId, cid);
+        return rows.stream().findFirst();
+    }
+
     public boolean exists(String userId, String cid) {
         Integer count = this.jdbc.queryForObject(
                 "SELECT COUNT(*) FROM client_namespace WHERE user_id = ? AND cid = ?", Integer.class, userId, cid);
