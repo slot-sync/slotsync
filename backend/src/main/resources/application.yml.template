@@ -32,6 +32,11 @@ slotsync:
           - http://127.0.0.1:5173/oauth/callback # 按实际前端回调地址修改
         require-proof-key: true
         require-consent: true # 打开确认页：按 cid 勾选授权；第三方 client 走细粒度 scope
+    # 动态客户端注册（RFC 7591）：`POST /oauth2/register`，只收公开客户端（token_endpoint_auth_method=none）。
+    # 端点匿名可访问——注册本身不授予任何数据权限，真正的边界是用户确认页；但仍按来源 IP 限流。
+    registration:
+      enabled: true
+      max-per-hour-per-ip: 60
   rate-limit:
     capacity: 600 # 用户级预算，600 次/分钟；不下发客户端
     refill-period: 1m

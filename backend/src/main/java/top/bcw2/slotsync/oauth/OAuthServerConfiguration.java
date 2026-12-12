@@ -58,14 +58,14 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import top.bcw2.slotsync.config.SecurityConfig;
 
-/// OAuth server 装配：`/oauth2/*` 四个框架端点 + 确认页 + 相关 bean。
+/// OAuth server 装配：`/oauth2/*` 四个框架端点 + 确认页 + 动态注册端点 + 相关 bean。
 ///
-/// 链顺序见 {@link SecurityConfig}（本类的链为 order 0）：本链只匹配 SAS 端点与
-/// `GET /oauth2/consent`，认证策略沿用表单登录（未登录 → `/login`）。
+/// 链顺序见 {@link SecurityConfig}（本类的链为 order 0）：本链只匹配 SAS 端点、
+/// `GET /oauth2/consent` 与 `POST /oauth2/register`，认证策略沿用表单登录（未登录 → `/login`）。
 /// 数据面 `/dp/**` 的 bearer 校验与 cid scope 在 `SecurityConfig` 的链 1。
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties({OAuthProperties.class, RateLimitProperties.class, QuotaProperties.class,
-        CorsProperties.class})
+        CorsProperties.class, ClientRegistrationProperties.class})
 public class OAuthServerConfiguration {
 
     /// yaml 静态 client 与动态注册 client（`oauth_client` 表）合成一个视图：
@@ -146,6 +146,12 @@ public class OAuthServerConfiguration {
         return new CidScopeAuthorizationManager();
     }
 
+    /// 注册端点的来源 IP 限额（`slotsync.oauth.registration.max-per-hour-per-ip`）。
+    @Bean
+    RegistrationRateLimiter registrationRateLimiter(ClientRegistrationProperties properties) {
+        return new RegistrationRateLimiter(properties.getMaxPerHourPerIp());
+    }
+
     @Bean
     AuthorizationServerSettings authorizationServerSettings(OAuthProperties properties) {
         AuthorizationServerSettings.Builder builder = AuthorizationServerSettings.builder();
@@ -182,11 +188,16 @@ public class OAuthServerConfiguration {
             OAuth2AuthorizationConsentService authorizationConsentService,
             OAuth2TokenGenerator<?> tokenGenerator,
             AuthorizationServerSettings authorizationServerSettings,
+            ClientRegistrationProperties registration,
             CorsConfigurationSource corsConfigurationSource) throws Exception {
         OAuth2AuthorizationServerConfigurer configurer = new OAuth2AuthorizationServerConfigurer();
         RequestMatcher endpoints = configurer.getEndpointsMatcher();
         RequestMatcher consentPage = PathPatternRequestMatcher.withDefaults().matcher("/oauth2/consent");
-        http.securityMatcher(new OrRequestMatcher(endpoints, consentPage))
+        // RFC 7591 注册端点由本项目自己实现（见 ClientRegistrationController），不在 SAS 的
+        // endpointsMatcher 里，单独并入本链的匹配范围。
+        RequestMatcher registrationEndpoint = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, ClientRegistrationController.ENDPOINT);
+        http.securityMatcher(new OrRequestMatcher(endpoints, consentPage, registrationEndpoint))
                 .with(configurer, server -> server
                         .registeredClientRepository(registeredClientRepository)
                         .authorizationService(authorizationService)
@@ -206,13 +217,22 @@ public class OAuthServerConfiguration {
                                 .authenticationProvider(
                                         new PublicClientIdAuthenticationProvider(registeredClientRepository)))
                         // OIDC：披露 discovery（/.well-known/openid-configuration）、userinfo 与 end_session 端点。
-                        // 元数据按项目实际能力收敛，见 OidcProviderMetadata。
+                        // 元数据按项目实际能力收敛，见 OidcProviderMetadata；动态注册启用时再追加
+                        // registration_endpoint（见 RegistrationMetadata）。
                         .oidc(oidc -> oidc.providerConfigurationEndpoint(endpoint -> endpoint
-                                .providerConfigurationCustomizer(OidcProviderMetadata.INSTANCE))))
+                                .providerConfigurationCustomizer(OidcProviderMetadata.INSTANCE
+                                        .andThen(RegistrationMetadata.openid(registration.isEnabled())))))
+                        // 授权服务器的 /.well-known/oauth-authorization-server 同样披露注册端点。
+                        .authorizationServerMetadataEndpoint(metadata -> metadata
+                                .authorizationServerMetadataCustomizer(
+                                        RegistrationMetadata.authorizationServer(registration.isEnabled()))))
                 .authorizeHttpRequests(authorization -> authorization
                         // RFC 7009：public client 只凭 token 吊销，请求不带客户端认证。
                         .requestMatchers(PathPatternRequestMatcher.withDefaults()
                                 .matcher(HttpMethod.POST, "/oauth2/revoke"))
+                        .permitAll()
+                        // RFC 7591 open registration：注册请求本身不带任何凭据。
+                        .requestMatchers(registrationEndpoint)
                         .permitAll()
                         .anyRequest().authenticated())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
@@ -232,7 +252,8 @@ public class OAuthServerConfiguration {
     }
 
     /// 免 CSRF 校验的端点：凭据放在请求体/请求头，浏览器不会自动附带，CSRF 对它们没有意义
-    /// （token/revoke/introspect 用 client 凭据，userinfo 用 Bearer，logout 用 id_token_hint）。
+    /// （token/revoke/introspect 用 client 凭据，userinfo 用 Bearer，logout 用 id_token_hint，
+    /// register 是 RFC 7591 的 JSON 请求体、客户端没有浏览器会话）。
     ///
     /// 确认页 `POST /oauth2/consent` 与授权端点 `POST /oauth2/authorize` **不在此列**：
     /// 它们由浏览器表单提交，必须带 CSRF 令牌，否则第三方页面可以诱导用户授权/创建 cid。
@@ -242,7 +263,9 @@ public class OAuthServerConfiguration {
                 PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/revoke"),
                 PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/oauth2/introspect"),
                 PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/userinfo"),
-                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/connect/logout"));
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/connect/logout"),
+                PathPatternRequestMatcher.withDefaults()
+                        .matcher(HttpMethod.POST, ClientRegistrationController.ENDPOINT));
     }
 
     private static RSAKey generateRsaKey() {
