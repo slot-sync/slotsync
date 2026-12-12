@@ -3,12 +3,19 @@ package top.bcw2.slotsync.config;
 import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.ObjectMapper;
 import top.bcw2.slotsync.common.ApiError;
+import top.bcw2.slotsync.cp.account.UserRepository;
+import top.bcw2.slotsync.cp.security.AuthAttemptFilter;
+import top.bcw2.slotsync.cp.security.AuthHardeningProperties;
+import top.bcw2.slotsync.cp.security.EmailVerificationGate;
+import top.bcw2.slotsync.cp.security.IpAttemptLimiter;
+import top.bcw2.slotsync.cp.security.PasskeyProperties;
 import top.bcw2.slotsync.oauth.CidScopeAuthorizationManager;
 import top.bcw2.slotsync.oauth.CsrfTokens;
 import top.bcw2.slotsync.oauth.OAuthErrorWriter;
 import top.bcw2.slotsync.oauth.QuotaFilter;
 import top.bcw2.slotsync.oauth.RateLimitFilter;
 
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
@@ -41,15 +48,23 @@ import top.bcw2.slotsync.cp.session.SessionTrackingSuccessHandler;
 /// bean 时整条自动配置退避，SAS 协议端点不再被任何过滤器服务（未登录 302 → /login，登录后 404）。
 /// 退避的只是安全链；yaml client 配置对应的 bean 级自动配置不受影响。
 ///
-/// 数据面与协议端点共用 SAS 的 `OAuth2AuthorizationService`（MySQL 控制面库，access token 存哈希），
-/// 资源服务器用 {@link OpaqueTokenIntrospector} 反查，cid 级权限由
+/// 数据面与协议端点共用 SAS 的 `OAuth2AuthorizationService`（MySQL 控制面库，access token 存哈希，
+/// refresh token 轮换），资源服务器用 {@link OpaqueTokenIntrospector} 反查，cid 级权限由
 /// {@link CidScopeAuthorizationManager} 判定；不足 → 403 `insufficient_scope`。
+///
+/// p2 的两道闸门挂在链内、授权之前：按 IP 的认证尝试上限（{@link AuthAttemptFilter}）和
+/// 待验证账号的资源闸门（{@link EmailVerificationGate}）。它们不是 `@Component`——
+/// 一旦成为容器里的 `Filter` bean，Boot 会把它们自动注册到整条 servlet 链上，
+/// 跑到 SecurityContext 建立之前，等于失效。
 @Configuration
+@EnableConfigurationProperties({AuthHardeningProperties.class, PasskeyProperties.class})
 public class SecurityConfig {
 
     /// 链 1：数据面 `/dp/**`，opaque bearer token，无状态（不建会话）。
     /// - 无 token / token 无效或已吊销 → 401 + `invalid_token`（RFC 6750 带 WWW-Authenticate）；
     /// - token 缺少目标 cid 的 `client:{cid}:read|write` → 403 + `insufficient_scope`；
+    /// - token 所属账号仍待邮箱验证 → 403 + `email_verification_required`
+    ///   （待验证账号拿得到 token，但不能读资源）；
     /// - CORS 走全局 `CorsConfigurationSource`（SDK ↔ 网关跨域由 Spring Security 处理）。
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 1)
@@ -57,12 +72,16 @@ public class SecurityConfig {
             OpaqueTokenIntrospector opaqueTokenIntrospector,
             CidScopeAuthorizationManager cidScopeAuthorizationManager,
             RateLimitFilter rateLimitFilter,
-            QuotaFilter quotaFilter) throws Exception {
+            QuotaFilter quotaFilter,
+            UserRepository userRepository,
+            AuthHardeningProperties hardening) throws Exception {
         http.securityMatcher("/dp/**")
             .cors(Customizer.withDefaults())
             .authorizeHttpRequests(a -> a.anyRequest().access(cidScopeAuthorizationManager))
             // 限流/配额必须挂在链内：链外的 servlet filter 拿不到已认证的 SecurityContext。
             // 放在授权之后，未认证(401)/scope 不足(403)的请求不消耗用户预算。
+            .addFilterBefore(new EmailVerificationGate(userRepository, hardening, objectMapper),
+                    AuthorizationFilter.class)
             .addFilterAfter(rateLimitFilter, AuthorizationFilter.class)
             .addFilterAfter(quotaFilter, RateLimitFilter.class)
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -81,12 +100,16 @@ public class SecurityConfig {
 
     /// 链 2：控制面 `/cp/**`，session 认证，仅同源 WebUI，不开 CORS。
     /// 无会话 → 401 + 统一错误体 `unauthorized`（control-plane-v1.md §5；
-    /// cp 仅 JSON，不给浏览器重定向）。注册/登录是唯一的匿名入口。
+    /// cp 仅 JSON，不给浏览器重定向）。
+    ///
+    /// 匿名入口就是注册、登录（密码 / passkey）、邮箱验证与自助恢复这几条；
+    /// 管理端 `/cp/v1/management/**` 也放行到这里，由 operator 令牌在 controller 里自证。
     /// CSRF：SameSite=Lax + 仅 JSON + GET 幂等；显式 token 后置，先 disable 显式校验。
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 2)
     SecurityFilterChain cpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
-            SessionService sessions, RateLimitFilter rateLimitFilter) throws Exception {
+            SessionService sessions, RateLimitFilter rateLimitFilter, IpAttemptLimiter ipAttemptLimiter,
+            AuthHardeningProperties hardening, UserRepository userRepository) throws Exception {
         http.securityMatcher("/cp/**")
             .authorizeHttpRequests(a -> a
                     .requestMatchers(PathPatternRequestMatcher.withDefaults()
@@ -95,10 +118,32 @@ public class SecurityConfig {
                     .requestMatchers(PathPatternRequestMatcher.withDefaults()
                             .matcher(HttpMethod.POST, "/cp/v1/account/login"))
                     .permitAll()
+                    .requestMatchers(PathPatternRequestMatcher.withDefaults()
+                            .matcher(HttpMethod.POST, "/cp/v1/account/passkey/login/options"),
+                            PathPatternRequestMatcher.withDefaults()
+                                    .matcher(HttpMethod.POST, "/cp/v1/account/passkey/login/finish"))
+                    .permitAll()
+                    .requestMatchers(PathPatternRequestMatcher.withDefaults()
+                            .matcher(HttpMethod.POST, "/cp/v1/account/verify-email"),
+                            PathPatternRequestMatcher.withDefaults()
+                                    .matcher(HttpMethod.POST, "/cp/v1/account/verify-email/resend"),
+                            PathPatternRequestMatcher.withDefaults()
+                                    .matcher(HttpMethod.POST, "/cp/v1/account/password-reset"),
+                            PathPatternRequestMatcher.withDefaults()
+                                    .matcher(HttpMethod.POST, "/cp/v1/account/password-reset/confirm"))
+                    .permitAll()
+                    .requestMatchers(PathPatternRequestMatcher.withDefaults()
+                            .matcher("/cp/v1/management/**"))
+                    .permitAll()
                     .anyRequest().authenticated())
             .addFilterAfter(new SessionTouchFilter(sessions), SecurityContextHolderFilter.class)
             // 控制面同样按 user 维度限流（WebUI 轮询与列表对账共享用户预算）。
             .addFilterAfter(rateLimitFilter, AuthorizationFilter.class)
+            // 认证尝试上限（IP）与待验证闸门：都在授权之前，拿到的是已认证的 SecurityContext。
+            .addFilterBefore(new AuthAttemptFilter(ipAttemptLimiter, hardening, objectMapper),
+                    AuthorizationFilter.class)
+            .addFilterBefore(new EmailVerificationGate(userRepository, hardening, objectMapper),
+                    AuthorizationFilter.class)
             .csrf(c -> c.disable())
             .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) ->
                     writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
