@@ -48,29 +48,29 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           npm version "$VERSION" --no-git-tag-version --allow-same-version
-          echo "publishing slotsyncjs $(node -p "require('./package.json').version")"
+          echo "publishing @slot-sync/slotsyncjs $(node -p "require('./package.json').version")"
 
       - name: Reject an already published version
         working-directory: sdk/slotsyncjs
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          if npm view "slotsyncjs@$VERSION" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
-            echo "::error::slotsyncjs@$VERSION is already published; npm versions are immutable"
+          if npm view "@slot-sync/slotsyncjs@$VERSION" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "::error::@slot-sync/slotsyncjs@$VERSION is already published; npm versions are immutable"
             exit 1
           fi
 
       - name: Lint
-        run: pnpm --filter slotsyncjs lint
+        run: pnpm --filter @slot-sync/slotsyncjs lint
 
       - name: Typecheck
-        run: pnpm --filter slotsyncjs typecheck
+        run: pnpm --filter @slot-sync/slotsyncjs typecheck
 
       - name: Unit tests
-        run: pnpm --filter slotsyncjs test
+        run: pnpm --filter @slot-sync/slotsyncjs test
 
       - name: Build
-        run: pnpm --filter slotsyncjs build
+        run: pnpm --filter @slot-sync/slotsyncjs build
 
       - name: Configure npm authentication
         working-directory: sdk/slotsyncjs
