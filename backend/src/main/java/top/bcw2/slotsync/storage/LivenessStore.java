@@ -1,0 +1,215 @@
+package top.bcw2.slotsync.storage;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+
+/// 数据面 liveness / incarnation 的 SQL 收口（issue #12）。
+///
+/// 三张表的关系：
+/// - `cid_liveness`：`(user_id, cid)` → `cid_id`（控制面分配的稳定身份）。写路径懒创建；
+///   GC 枚举它，再按 `cid_id` 问控制面「还活着吗」。
+/// - `slot_incarnation`：`(cid_id, sid)` 的每次生命周期。slot 删除只把当前行置 `retired=1`，
+///   数据行保留给 GC；之后写路径会开一个新 incarnation。
+/// - `slot` / `slot_version` / `slot_heat`：都带 `incarnation_id` 外键（RESTRICT）。
+///
+/// 并发序列化点：写/删/回收都先 `SELECT ... FOR UPDATE` 锁住 `cid_liveness` 那一行，
+/// 于是同一 cid 下的「解析或新建 incarnation」「retire」「回收」天然串行。
+/// 不同 cid 之间不互相阻塞。
+///
+/// 本类只做 SQL，不管事务边界：调用方（[JdbcSlotStorage]、[top.bcw2.slotsync.gc.LivenessGc]）
+/// 用自己的 dp 事务包住这些方法。
+public class LivenessStore {
+
+    private final JdbcTemplate jdbc;
+
+    public LivenessStore(JdbcTemplate dpJdbcTemplate) {
+        this.jdbc = dpJdbcTemplate;
+    }
+
+    /// 锁住某个 `(user, cid)` 的 liveness 行（不存在返回 empty）。**必须在事务内调用。**
+    public Optional<String> lockCid(String userId, String cid) {
+        List<String> rows = this.jdbc.query(
+                "SELECT cid_id FROM cid_liveness WHERE user_id = ? AND cid = ? FOR UPDATE",
+                (rs, rowNum) -> rs.getString("cid_id"), userId, cid);
+        return rows.stream().findFirst();
+    }
+
+    /// 按 cid_id 锁住 liveness 行（GC 用；cid_id 全局唯一）。
+    public Optional<String> lockCidById(String cidId) {
+        List<String> rows = this.jdbc.query(
+                "SELECT cid_id FROM cid_liveness WHERE cid_id = ? FOR UPDATE",
+                (rs, rowNum) -> rs.getString("cid_id"), cidId);
+        return rows.stream().findFirst();
+    }
+
+    /// 懒创建并用当前事务锁住 liveness 行，返回库里实际记录的 `cid_id`。
+    ///
+    /// `ON DUPLICATE KEY UPDATE` 不会覆盖已有的 `cid_id`：同名 cid 删掉再注册时，
+    /// 旧行还在（等 GC），这里先拿到旧身份，由调用方判断是否过期。
+    public String lockOrCreateCid(String userId, String cid, String cidId, Instant now) {
+        this.jdbc.update(
+                "INSERT INTO cid_liveness (user_id, cid, cid_id, alive, created_at) VALUES (?, ?, ?, 1, ?) "
+                        + "ON DUPLICATE KEY UPDATE alive = 1",
+                userId, cid, cidId, Timestamp.from(now));
+        return lockCid(userId, cid).orElseThrow(() -> new IllegalStateException(
+                "cid_liveness row vanished after insert for user=" + userId + " cid=" + cid));
+    }
+
+    /// 标记存活（写路径每次写都会刷新；GC 只看控制面，不依赖这一列）。
+    public void markAlive(String userId, String cid) {
+        this.jdbc.update("UPDATE cid_liveness SET alive = 1 WHERE user_id = ? AND cid = ?", userId, cid);
+    }
+
+    /// 删掉 liveness 行（必须先清掉引用它的 incarnation，否则外键 RESTRICT 会拒绝）。
+    public void deleteCid(String userId, String cid) {
+        this.jdbc.update("DELETE FROM cid_liveness WHERE user_id = ? AND cid = ?", userId, cid);
+    }
+
+    /// 解析 `(cid_id, sid)` 的当前 incarnation（retired=0）；不存在返回 empty。
+    public Optional<Long> liveIncarnation(String cidId, String sid) {
+        List<Long> rows = this.jdbc.queryForList(
+                "SELECT id FROM slot_incarnation WHERE cid_id = ? AND sid = ? AND retired = 0 "
+                        + "ORDER BY incarnation DESC LIMIT 1",
+                Long.class, cidId, sid);
+        return rows.stream().findFirst();
+    }
+
+    /// 同 [liveIncarnation]，但在事务内加行锁（写/删的序列化点）。
+    public Optional<Long> lockLiveIncarnation(String cidId, String sid) {
+        List<Long> rows = this.jdbc.queryForList(
+                "SELECT id FROM slot_incarnation WHERE cid_id = ? AND sid = ? AND retired = 0 "
+                        + "ORDER BY incarnation DESC LIMIT 1 FOR UPDATE",
+                Long.class, cidId, sid);
+        return rows.stream().findFirst();
+    }
+
+    /// 读路径解析：`(user, cid, sid)` 当前存续的 incarnation；已删除/从未写过返回 empty。
+    ///
+    /// 不扫数据行：只查 liveness + incarnation 两张表。
+    public Optional<Long> liveIncarnationForUser(String userId, String cid, String sid) {
+        List<Long> rows = this.jdbc.queryForList(
+                "SELECT i.id FROM cid_liveness l "
+                        + "JOIN slot_incarnation i ON i.cid_id = l.cid_id "
+                        + "WHERE l.user_id = ? AND l.cid = ? AND i.sid = ? AND i.retired = 0 "
+                        + "ORDER BY i.incarnation DESC LIMIT 1",
+                Long.class, userId, cid, sid);
+        return rows.stream().findFirst();
+    }
+
+    /// 取当前 live incarnation，没有就新建一个。**调用方必须已锁住该 cid 的 liveness 行。**
+    ///
+    /// `incarnation` 取新建行的自增 `id`（全局单调、删除后不复用）。不用 `max+1`：
+    /// retired 行被 GC 删掉后 `max+1` 会复用编号，破坏「(cid_id, sid) 内单调」。
+    public long resolveOrCreateIncarnation(String cidId, String sid, Instant now) {
+        Optional<Long> live = lockLiveIncarnation(cidId, sid);
+        if (live.isPresent()) {
+            return live.get();
+        }
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        this.jdbc.update(connection -> {
+            PreparedStatement ps = connection.prepareStatement(
+                    "INSERT INTO slot_incarnation (cid_id, sid, incarnation, retired, created_at) "
+                            + "VALUES (?, ?, 0, 0, ?)",
+                    Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, cidId);
+            ps.setString(2, sid);
+            ps.setTimestamp(3, Timestamp.from(now));
+            return ps;
+        }, keyHolder);
+        long id = keyHolder.getKey().longValue();
+        this.jdbc.update("UPDATE slot_incarnation SET incarnation = ? WHERE id = ?", id, id);
+        return id;
+    }
+
+    /// 把当前 incarnation 置 retired=1（幂等）。返回删除前是否存在存续 incarnation。
+    public boolean retire(String userId, String cid, String sid) {
+        Optional<String> cidId = lockCid(userId, cid);
+        if (cidId.isEmpty()) {
+            return false;
+        }
+        Optional<Long> live = lockLiveIncarnation(cidId.get(), sid);
+        if (live.isEmpty()) {
+            return false;
+        }
+        return this.jdbc.update("UPDATE slot_incarnation SET retired = 1 WHERE id = ? AND retired = 0",
+                live.get()) > 0;
+    }
+
+    /// 全部数据面身份（GC 枚举用，不扫数据行）。
+    public List<CidIdentity> identities() {
+        return this.jdbc.query(
+                "SELECT user_id, cid, cid_id FROM cid_liveness ORDER BY user_id, cid",
+                (rs, rowNum) -> new CidIdentity(
+                        rs.getString("user_id"), rs.getString("cid"), rs.getString("cid_id")));
+    }
+
+    /// 待回收的 retired incarnation（按 id 升序，单轮限量保证收敛可控）。
+    public List<Long> retiredIncarnations(int limit) {
+        return this.jdbc.queryForList(
+                "SELECT id FROM slot_incarnation WHERE retired = 1 ORDER BY id LIMIT ?",
+                Long.class, limit);
+    }
+
+    /// 某个 incarnation 属于哪个 cid_id（GC 回收前加锁用）。
+    public Optional<String> incarnationCidId(long incarnationId) {
+        List<String> rows = this.jdbc.queryForList(
+                "SELECT cid_id FROM slot_incarnation WHERE id = ?", String.class, incarnationId);
+        return rows.stream().findFirst();
+    }
+
+    /// 该 incarnation 是否仍存在且已 retired（GC 回收前的复核）。
+    public boolean isRetired(long incarnationId) {
+        Integer count = this.jdbc.queryForObject(
+                "SELECT COUNT(*) FROM slot_incarnation WHERE id = ? AND retired = 1",
+                Integer.class, incarnationId);
+        return count != null && count > 0;
+    }
+
+    /// 按「子 → 父」删掉某个 incarnation 的全部数据行，最后删 incarnation 行本身。
+    ///
+    /// 外键 RESTRICT 是兜底：顺序错了会直接被数据库拒绝（GC 视为失败、下轮重试）。
+    public void purgeIncarnation(long incarnationId) {
+        this.jdbc.update("DELETE FROM slot_heat WHERE incarnation_id = ?", incarnationId);
+        this.jdbc.update("DELETE FROM slot_version WHERE incarnation_id = ?", incarnationId);
+        this.jdbc.update("DELETE FROM slot WHERE incarnation_id = ?", incarnationId);
+        this.jdbc.update("DELETE FROM slot_incarnation WHERE id = ?", incarnationId);
+    }
+
+    /// 删掉某个 cid_id 下**所有** incarnation 的数据行（不含 cid_liveness 行元数据）。
+    public void purgeIdentity(String cidId) {
+        this.jdbc.update(
+                "DELETE FROM slot_heat WHERE incarnation_id IN "
+                        + "(SELECT id FROM slot_incarnation WHERE cid_id = ?)", cidId);
+        this.jdbc.update(
+                "DELETE FROM slot_version WHERE incarnation_id IN "
+                        + "(SELECT id FROM slot_incarnation WHERE cid_id = ?)", cidId);
+        this.jdbc.update(
+                "DELETE FROM slot WHERE incarnation_id IN "
+                        + "(SELECT id FROM slot_incarnation WHERE cid_id = ?)", cidId);
+        this.jdbc.update("DELETE FROM slot_incarnation WHERE cid_id = ?", cidId);
+    }
+
+    /// 删掉某个 `(user, cid)` 下还没回填 incarnation 的旧数据行（V8 之前的存量）。
+    ///
+    /// 只在「这个 cid 已经换了身份」时用：这些行属于旧身份，绝不能再挂到新身份上。
+    public void purgeUnbackfilledRows(String userId, String cid) {
+        this.jdbc.update("DELETE FROM slot_heat WHERE user_id = ? AND cid = ? AND incarnation_id IS NULL",
+                userId, cid);
+        this.jdbc.update("DELETE FROM slot_version WHERE user_id = ? AND cid = ? AND incarnation_id IS NULL",
+                userId, cid);
+        this.jdbc.update("DELETE FROM slot WHERE user_id = ? AND cid = ? AND incarnation_id IS NULL",
+                userId, cid);
+    }
+
+    /// 数据面身份（GC 的枚举条目）。
+    public record CidIdentity(String userId, String cid, String cidId) {
+    }
+}

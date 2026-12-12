@@ -91,7 +91,13 @@ public class SlotController {
             return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                     .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }
-        long version = storage.put(user, cid, sid, content);
+        long version;
+        try {
+            version = storage.put(user, cid, sid, content);
+        } catch (top.bcw2.slotsync.storage.CidGoneException ex) {
+            // 检查之后、落库之前命名空间被删：与「一开始就不存在」同样按 404 返回。
+            return cidNotFound();
+        }
         this.events.upsert(user, cid, sid, version);
         return ResponseEntity.ok(java.util.Map.of("version", version));
     }

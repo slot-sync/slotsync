@@ -10,7 +10,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import top.bcw2.slotsync.cp.ApiException;
-import top.bcw2.slotsync.cp.TombstoneRepository;
 import top.bcw2.slotsync.cp.session.SessionService;
 import top.bcw2.slotsync.cp.token.TokenRepository;
 import top.bcw2.slotsync.oauth.CidScopes;
@@ -22,16 +21,17 @@ import top.bcw2.slotsync.storage.SlotStorage;
 
 /// cid 生命周期与策略（control-plane-v1.md §3）。
 ///
-/// 创建是「cid + 完整策略」的原子写；删除在同一个 cp 事务里删命名空间、吊销全部授权、
-/// 写 cid 级墓碑，事务提交后再失效会话（HttpSession 不参与数据库事务）。
+/// 创建是「cid + 完整策略」的原子写；删除在同一个 cp 事务里删命名空间、吊销全部授权，
+/// 事务提交后再失效会话（HttpSession 不参与数据库事务）。
+///
+/// 删除不再写墓碑（issue #12）：数据面按 `cid_liveness.cid_id` 自己枚举身份，
+/// GC 逐个问控制面「这个身份还在吗」，删掉命名空间就已经是权威的「已删除」信号。
 @Service
 public class ClientService {
 
     private final ClientRepository clients;
 
     private final TokenRepository tokens;
-
-    private final TombstoneRepository tombstones;
 
     private final SessionService sessions;
 
@@ -43,12 +43,10 @@ public class ClientService {
 
     private final ObjectMapper objectMapper;
 
-    public ClientService(ClientRepository clients, TokenRepository tokens, TombstoneRepository tombstones,
-            SessionService sessions, TransactionTemplate cpTransactionTemplate, SlotStorage storage,
-            ObjectMapper objectMapper) {
+    public ClientService(ClientRepository clients, TokenRepository tokens, SessionService sessions,
+            TransactionTemplate cpTransactionTemplate, SlotStorage storage, ObjectMapper objectMapper) {
         this.clients = clients;
         this.tokens = tokens;
-        this.tombstones = tombstones;
         this.sessions = sessions;
         this.tx = cpTransactionTemplate;
         this.storage = storage;
@@ -99,7 +97,10 @@ public class ClientService {
         }
     }
 
-    /// 删除 cid：删命名空间 + 吊销全部授权 + 写墓碑同一事务；随后失效全部会话。
+    /// 删除 cid：删命名空间 + 吊销全部授权同一事务；随后失效全部会话。
+    ///
+    /// 数据面回收由 liveness GC 异步做：dp 的 `cid_liveness` 记着控制面分配的 cid_id，
+    /// 这里删掉命名空间后，GC 问控制面的答案就会变成「已死」。
     public void delete(String userId, String cid) {
         boolean[] found = { false };
         this.tx.executeWithoutResult(status -> {
@@ -108,7 +109,6 @@ public class ClientService {
             }
             found[0] = true;
             this.tokens.deleteAll(userId);
-            this.tombstones.insert(userId, cid);
         });
         if (found[0]) {
             this.sessions.revokeAll(userId);

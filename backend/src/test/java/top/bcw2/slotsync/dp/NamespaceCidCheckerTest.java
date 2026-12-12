@@ -43,4 +43,16 @@ class NamespaceCidCheckerTest {
         verify(this.jdbc).queryForObject(sql.capture(), eq(Integer.class), eq("u1"), eq("c1"));
         assertTrue(sql.getValue().contains("client_namespace"), sql.getValue());
     }
+
+    /// GC 的身份存活查询按 cid_id 问，不是按名字（名字删掉再注册会换身份）。
+    @Test
+    void identityLivenessIsAskedByCidId() {
+        when(this.jdbc.queryForObject(anyString(), eq(Integer.class), eq("cid-id-1"))).thenReturn(1);
+
+        assertTrue(this.checker.existsById("cid-id-1"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(this.jdbc).queryForObject(sql.capture(), eq(Integer.class), eq("cid-id-1"));
+        assertTrue(sql.getValue().contains("cid_id"), sql.getValue());
+    }
 }

@@ -29,20 +29,20 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - **读路径**：Redis 命中直接返回；未命中回源 MySQL 并回填缓存。
 - **value 是 opaque bytes**：DB 层不得假设 JSON 结构，存 BLOB/TEXT，元数据用普通列，无方言 SQL。数据访问收口在 storage backend 接口后，MySQL/PG/SQLite 可互换（**p1 用 MySQL**，上生产迁移方便）。
 - **控制面库与数据库不耦合**：指表集合/迁移/访问路径的所有权不耦合，物理可同实例。p1 单 MySQL 实例 + 两个 schema，两条连接串、两个 DataSource、两个连接池、两套迁移历史；代码不依赖同一实例，拆机只需改两条连接串并 dump 一个 schema。
-- **跨库只读，不跨库开事务**：控制面读数据面（配额已用量、cid 概览统计），数据面读控制面（cid 命名空间存在性 → 迟到写入 404）。两边都是各自库上的短查询，不跨 schema 开事务，因此不会互相等锁。**任何端点只写一个库**，跨边界的写走墓碑 + 异步回收（§3.1）。
+- **跨库只读，不跨库开事务**：控制面读数据面（配额已用量、cid 概览统计），数据面读控制面（cid 命名空间 + cid_id → 迟到写入 404 / 身份校验）。两边都是各自库上的短查询，不跨 schema 开事务，因此不会互相等锁。**任何端点只写一个库**，跨边界的删除靠数据面 liveness GC 异步回收（§3.1）。
 
 ### 2.1 存储约束（schema 实现时定，自动迁移）
 
-- **寻址约束**：数据按 (user, cid, slot) 三元组定位，跨 cid 同名 slot 互不干扰；版本号每 slot 单调递增，分配权威在持久层（Redis 仅缓存）。
-- **版本元数据约束**：存续 slot 的版本元数据不被 GC 裁剪，内容列可被 GC 置空；用户 DELETE slot/cid 级联清空。
-- **热力图聚合表**：写活动密度按 (user, cid, slot, 日期) 预聚合，版本创建时同步 +1（与双写同事务）；热力图查询只读聚合表，不扫版本元数据全表；用户 DELETE slot/cid 级联清理。查询端点 `GET /cp/v1/heatmap`（见 `api-reference/control-plane-v1.md` §3），只读 `slot_heat`。
+- **寻址约束**：数据按身份寻址——`cid` 名字不是身份，控制面在注册时分配的 `cid_id` + 数据面分配的 per-incarnation id 才是；同一 `(cid_id, sid)` 至多一个非 retired 的 incarnation。版本号每 slot 单调递增，分配权威在持久层（Redis 仅缓存）。
+- **版本元数据约束**：存续 slot 的版本元数据不被 GC 裁剪，内容列可被 GC 置空；用户 DELETE slot 只 retire 当前 incarnation（读路径立即不可见），数据行由 liveness GC 异步回收；DELETE cid/账号由 GC 按 cid_id 回收。
+- **热力图聚合表**：写活动按 (incarnation, 日期) 预聚合，版本创建时同步 +1（与双写同事务）；热力图查询只读聚合表，不扫版本元数据全表；incarnation 回收时一并清理。
 - **控制面库内容**：账号/凭证、OAuth client 预注册表、cid 策略、用户配额上限、授权中间态与 token（Authorization Server 的 JDBC schema）；用户配额上限非 p1（p1 yaml 写死，管理员面板 phase 落库）。配额已用量是数据面派生值（数据库字节汇总，Redis 缓存不计入），可手动触发从数据全量重算。**口径 = 保留内容字节合计**：`slot_version` 里所有未回收版本的 `size` 之和（含历史版本），不是「每个 slot 最新版本大小之和」——后者会漏掉历史版本占用的字节，等于给「反复写新版本」开配额后门。
 - **Redis 约束**：全部键均为可重建缓存（当前值/版本号/历史索引/配额用量），丢失不丢数据；限流状态由限流库托管（见 §4），不自建计数键；无推送通道，不需要 pub/sub 键。
 - schema 变更要求**自动迁移**（启动时检测并升级，不手工改表）。
 
 ## 3. 保留策略（服务端执行策略，不进 slot 读写协议）
 
-- **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪；用户删除立即清空**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）；**用户 DELETE slot/cid 立即清空全部版本元数据与内容**（用户可删除性优先于历史完整）。
+- **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪；删除后读路径立即不可见**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）；**用户 DELETE slot 立即 retire 当前 incarnation**，读路径看不到，数据行由 liveness GC 异步回收；DELETE cid/账号同样由 GC 按身份回收。
 - **判据**：一个版本「活得越久」越可能是对的；很快被改掉的多半有问题，长期留存价值低。
 - **p1 保留规则按策略 spec v1 执行**（字段与执行语义以 `api-reference/policy-spec-v1.md` 为准，本文不复述）：每轮扫描选中即 checkpoint，GC 对 checkpoint 内容的行为按 `expire_checkpoint` 分类。**已知脆弱点**：纯时长规则会把「错但没人改」的值焊死成 checkpoint；多端 ack 确认是后续 phase 的补救路径，p1 不做。
 - **GC 保守起步，别太激进**：默认参数取保守值（SDK 侧），稀疏化逐步放开；分级参数化可借鉴 GFS 轮转 / S3 lifecycle。
@@ -51,13 +51,15 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - **策略按 cid 配置**：完整 policy 的传入要求见策略 spec（协议级，不依赖 SDK）；服务端 GC 扫描时读对应 cid 策略执行。
 - **承诺绑定控制面（以 slot 存续为前提）**：历史列表完整；内容可读性随稀疏化递减（已回收版本读值 410）；不进 slot 读写协议。
 
-### 3.1 删除回收（墓碑 GC，与 §3 的保留 GC 不是一回事）
+### 3.1 删除回收（数据面 liveness GC，与 §3 的保留 GC 不是一回事）
 
 - §3 讲的是**保留策略 GC**：对存续 slot 做稀疏化（只回收内容字节），调度 = cron + 懒扫描（见 §3）。
-- 删除回收 GC 消费控制面写的**删除墓碑**（`deletion_tombstone`，粒度 `(user, cid)`）：控制面删 cid / 注销账号时同事务写墓碑，GC 按周期把数据面残留删干净。顺序是**先清数据 → 复核残留 → 干净才删墓碑**——反过来（先删墓碑再清）会让清理窗口里的写入漏网，也没有线索留到下一轮。
-- 周期是服务端 yaml 参数（`slotsync.gc.tombstone-interval-ms`，默认 10 分钟）：控制面承诺的「最长一个 GC 周期内回收」指的就是它。
-- 账号级墓碑记为 `cid=''`（MySQL 唯一索引对 NULL 不去重），清理时覆盖该用户**所有** cid 的残留——注销账号不是只删一个 cid。
-- 墓碑只管**已经落库的数据**；写进来的那一侧由数据面写入前查控制面 `client_namespace` 拦掉（命名空间已删 → 404），两边合起来才做到「迟到写入不产生 orphan」。
+- 删除回收 GC 不再消费控制面墓碑（issue #12 已删掉 `deletion_tombstone`）。数据面在 `cid_liveness` 里记 `(user, cid) → cid_id`（控制面注册时分配），GC **只枚举 `cid_liveness` / `slot_incarnation`，不扫数据行**，逐个 `cid_id` 问控制面「这个身份还在吗」（`client_namespace.cid_id`）。控制面删 cid / 注销账号会把命名空间行删掉，答案变 false；数据面按「子 → 父」在一个 dp 事务里回收。
+- 为什么旧墓碑链不闭合：写在墓碑删除之后落库会变成永远无人认领的孤儿；把墓碑留久一点只是假设「检查到提交」有上界，而协议层没有上界。liveness 表让**每一轮 GC 都能在数据面本地枚举出身份**，不再依赖「墓碑还在」这个线索。
+- **slot 删除 = retire**：同事务把当前 `slot_incarnation` 置 `retired=1`（幂等），读路径立即看不到；数据行保留到 GC，之后写入会开新 incarnation（`incarnation` 取自增 id，删除后不复用）。
+- 周期是服务端 yaml 参数（`slotsync.gc.liveness-interval-ms`，默认 10 分钟）：控制面承诺的「最长一个 GC 周期内回收」指的就是它。单轮回收的 retired incarnation 数有上限（`liveness-max-incarnations-per-round`），保证收敛可控。
+- 账号级删除不需要单独枚举：cp 里该用户所有 `cid_id` 都会查不到，GC 逐个身份回收即可。
+- 写进来的那一侧由数据面写入前查控制面 `client_namespace` 拦掉（命名空间已删 → 404）；与 GC 合起来做到「迟到写入不产生永久 orphan」。删除提交后仍可能有一笔已经通过检查的写补出一个死身份，但集合有界、不再增长，下一轮 GC 会清掉。
 
 ## 4. 认证 / 限流 / 配额
 

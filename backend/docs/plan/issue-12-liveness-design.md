@@ -1,7 +1,7 @@
 # Issue #12 设计稿：数据面 liveness 表替换墓碑删除链
 
-> 状态：**草案，待评审**。本文先把模型、schema、迁移、测试映射和**不确定点**列清楚，
-> 过目后再改代码。文档里的具体 schema/锁/错误码是「实现注记」，不是契约。
+> 状态：**已实现（2026-12-12）**。schema/锁/错误码是实现注记，不是契约；
+> 实现中定下的细节见 §12。
 
 ## 1. 要解决的问题（为什么墓碑链不闭合）
 
@@ -106,10 +106,17 @@ CREATE TABLE slot_incarnation (
 ## 9. 测试映射
 
 - **A1-A7**：dp 存储层（懒创建、幂等、并发解析、命名空间失败、retire、约束两条、级联顺序）
+  → `storage/LivenessStorageIT`
 - **B1-B8**：GC 轮次（死 cid 清干净、只读存活结构、活 cid 不动、账号级、有界收敛、重建、配额上界、身份不复用）
+  → `gc/LivenessGcIT`
 - **C1-C6**：并发（删除后落库、写 vs 父删、并发 PUT/DELETE、双删、序列化失败注入、重试重查权威）
-- **D1-D4**：协议级（curl）
+  → `storage/LivenessConcurrencyIT`
+- **D1-D4**：协议级（curl）→ `scripts/issue-12-protocol-check.sh`（需运行中的应用 + cid scope token）
 - **E1-E5**：迁移（前置检查、空/有数据迁移、旧 slot 可读、约束生效、单向说明）
+  → `storage/LivenessMigrationIT`
+
+> 真库测试由 `SLOTSYNC_TEST_MYSQL_URL` 开关；CI 用 MySQL service container 跑，
+> 本地不设变量时整类跳过。
 
 ## 10. ✅ 已确认（bcw222，2026-12-11）
 
@@ -123,15 +130,51 @@ CREATE TABLE slot_incarnation (
 
 ### 剩余待定
 
-- `slot_heat` 改造后的寻址细节：历史行是否重新按 incarnation 键控（需要为每个历史 slot 回填 incarnation）。
-  已确认「要迁移」，具体键控形态在实现时定。
+- `slot_heat` 改造后的寻址细节：**已定**，按 `(incarnation_id, day)` 键控；存量行由
+  `LivenessBackfill` 回填 `incarnation_id`（V9 同时拆掉旧主键）。
 
 ## 11. 实施顺序
 
 1. ✅ 对齐 6 个不确定点（已完成）。
-2. **cp schema**：`client_namespace` 加 `cid_id`，创建 cid 时生成。
-3. **dp schema**（V7）：`cid_liveness` + `slot_incarnation` + 数据行按 incarnation 键控 + FK RESTRICT。
-4. 迁移：孤儿清理 → 回填 → 加约束 → 删 `deletion_tombstone`（单向，回滚靠备份）。
-5. 写路径 / slot 删除 / GC。
-6. A/B/C/D/E 测试。
+2. ✅ **cp schema**：`client_namespace` 加 `cid_id`，创建 cid 时生成（V6）。
+3. ✅ **dp schema**（V7/V8/V9）：`cid_liveness` + `slot_incarnation` + 数据行按 incarnation 键控 + FK RESTRICT。
+4. ✅ 迁移：孤儿清理 → 回填 → 加约束 → 删 `deletion_tombstone`（cp V7；单向，回滚靠备份）。
+5. ✅ 写路径 / slot 删除 / GC（`JdbcSlotStorage`、`LivenessStore`、`LivenessGc`）。
+6. ✅ A/B/C/E 用真库集成测试（`*Liveness*IT`），D 用 `scripts/issue-12-protocol-check.sh`（curl）。
+
+## 12. 实现注记（2026-12-12）
+
+### 12.1 锁与序列化点
+
+- 锚行用 **`cid_liveness` 的 `(user_id, cid)` 行**：写、retire、GC 回收都先 `SELECT ... FOR UPDATE`
+  锁它。同一 cid 串行、不同 cid 并行；GC 的跨 cid 回收只锁各自那一行。
+- `slot_incarnation` 的「解析或新建」在锁内完成；`retired=0` 的 live 行在 `(cid_id, sid)` 内
+  由这层锁保证至多一个（没有额外唯一索引，因为 MySQL 无法对「条件唯一」建键）。
+
+### 12.2 incarnation 编号
+
+- `incarnation` 直接取新建行的自增 `id`（全局单调、删除后不复用）。
+- 没有用设计注记里的 `max+1`：retired 行被 GC 删掉后 `max+1` 会复用编号，
+  破坏「`(cid_id, sid)` 内单调」。
+
+### 12.3 同名 cid 删除再注册
+
+- 库里旧身份的 `cid_liveness` 行可能还在等 GC，而控制面已经给了新 `cid_id`。
+  写路径在锁内**再问一次控制面**：控制面已换身份 → 旧身份确定已死，就地清掉它的数据
+  （子 → 父），再把 liveness 行换成新身份；控制面仍返回库里的旧身份 → 说明本次读到的是
+  过期答案，继续用库里的。GC 的删除也在事务内复核，避免误删重新注册后的新身份。
+
+### 12.4 迁移与回填
+
+- V9 只拆旧主键、加唯一键/索引，`incarnation_id` 保持可空：Flyway 先跑、`LivenessBackfill`
+  再回填，老库启动时不能假设列已有值。老库里的孤儿 slot 由回填直接清理（启动即清理）。
+- 回填遇到「cp 已分配新 cid_id、dp 还是旧身份」时先回收旧身份再落新行，否则改
+  `cid_liveness.cid_id` 会被 `slot_incarnation` 外键拒绝。
+
+### 12.5 本轮未做
+
+- **版本号 per-incarnation / 客户端比较带 incarnation id**（§10.2 已确认的方向）：
+  版本仍是全局 `slot_version.id` 自增。它不影响本 issue 的回收正确性（删除后重建拿到的是
+  更大的全局版本号），但写入热点问题留到后续迁移。
+- `409 slot_deleting`：按 §10.3 忽略，代码里本来就没有这个状态。
 

@@ -39,9 +39,11 @@ slotsync:
     max-object-bytes: 65536 # 单 slot 上限（64 KiB），超限 413
     max-user-bytes: 67108864 # 用户总配额（64 MiB），超限 507
   gc:
-    # 删除墓碑的 GC 周期：控制面删除 cid/账号后，数据面残留最长一个周期内被回收。
-    tombstone-interval-ms: 600000
-    tombstone-initial-delay-ms: 60000 # 启动后先等一会儿再跑，避开启动高峰
+    # 数据面 liveness GC 周期：控制面删除 cid/账号后，数据面残留最长一个周期内被回收。
+    liveness-interval-ms: 600000
+    liveness-initial-delay-ms: 60000 # 启动后先等一会儿再跑，避开启动高峰
+    # 单轮最多回收的 retired incarnation 数（避免一轮 GC 长时间占锁）
+    liveness-max-incarnations-per-round: 1000
     # 保留策略稀疏化周期（checkpoint 晋升 + 内容回收）
     retention-interval-ms: 3600000
     retention-initial-delay-ms: 120000
