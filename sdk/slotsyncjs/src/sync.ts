@@ -1,14 +1,11 @@
 import { CidDeletedError, RateLimitedError, ScopeDeniedError, SlotSyncError } from './errors.js';
 import type { DataApi } from './data.js';
 import type { EventBus } from './events.js';
-import type { SlotMeta } from './types.js';
-import { compareVersions, versionEquals, type VersionRef } from './version.js';
+import { compareVersions, type VersionRef } from './version.js';
 import { ChangeStream } from './stream.js';
 
 export type SlotSubscriber = (value: Uint8Array | null) => void;
 
-const PAGE_SIZE = 200;
-const MAX_PAGES_PER_ROUND = 10_000;
 const MAX_BACKOFF_MS = 5 * 60_000;
 
 export class Subscriptions {
@@ -41,6 +38,14 @@ export class Subscriptions {
     }
   }
 
+  has(sid: string): boolean {
+    return this.listeners.has(sid);
+  }
+
+  sids(): string[] {
+    return [...this.listeners.keys()];
+  }
+
   isEmpty(): boolean {
     return this.listeners.size === 0;
   }
@@ -55,9 +60,12 @@ interface SyncEngineOptions {
 }
 
 /**
- * Sync engine. Primary channel = the metadata change stream (protocol §6);
- * the list reconciliation runs on connect/reconnect to close any gap
- * (frames are best-effort and may be lost while disconnected).
+ * Sync engine. Primary channel = the metadata change stream (protocol §6).
+ *
+ * Subscription freshness is owed only to the slots the application subscribed to:
+ * on (re)connect we conditionally read those slots (`If-None-Match`), never walk
+ * the whole slot list (issue #46). A dropped connection ends the subscription;
+ * reconnecting starts a fresh one.
  */
 export class SyncEngine {
   private readonly options: SyncEngineOptions;
@@ -66,6 +74,8 @@ export class SyncEngine {
   private stopped = true;
   private connecting = false;
   private failures = 0;
+  /** Whether the current subscription generation has done its first per-slot refresh. */
+  private synced = false;
 
   constructor(options: SyncEngineOptions) {
     this.options = options;
@@ -88,8 +98,17 @@ export class SyncEngine {
   }
 
   subscribe(sid: string, listener: SlotSubscriber): () => void {
+    const alreadySubscribed = this.options.subscriptions.has(sid);
     const remove = this.options.subscriptions.add(sid, listener);
-    if (this.stopped) this.start();
+    if (this.stopped) {
+      this.start();
+    } else if (!alreadySubscribed) {
+      // New subscription on a running engine: resolve it with one conditional read.
+      // A slot deleted before this subscription must not produce a deletion callback.
+      void this.options.data.refreshSlot(sid, true).catch(() => {
+        // Transient failure: the reconnect/refresh path covers it.
+      });
+    }
 
     return () => {
       remove();
@@ -101,11 +120,13 @@ export class SyncEngine {
     if (!this.stopped) return;
     this.stopped = false;
     this.failures = 0;
+    this.synced = false;
     void this.connect();
   }
 
   private stop(): void {
     this.stopped = true;
+    this.synced = false;
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -114,17 +135,18 @@ export class SyncEngine {
     this.stream = null;
   }
 
-  /** One list reconciliation, then open the change stream (protocol §6.4). */
+  /** Refresh every subscribed slot, then open the change stream (protocol §6.4). */
   private async connect(): Promise<void> {
     if (this.stopped || this.connecting || this.stream !== null) return;
     this.connecting = true;
 
     try {
       try {
-        await this.round();
+        await this.refreshSubscribed(!this.synced);
+        this.synced = true;
       } catch (error) {
         if (this.handleFatal(error)) return;
-        // Transient failure on reconciliation: still try to open the stream.
+        // Transient failure on the per-slot refresh: still try to open the stream.
       }
       if (this.stopped) return;
 
@@ -135,10 +157,13 @@ export class SyncEngine {
             this.failures = 0;
           },
           onUpsert: (sid, version) => {
+            if (!this.options.subscriptions.has(sid)) return;
             void this.onUpsert(sid, version);
           },
           onDelete: (sid) => {
-            void this.options.data.dropLocal(sid);
+            if (this.options.subscriptions.has(sid)) {
+              void this.options.data.dropLocal(sid);
+            }
           },
           onFatal: () => {
             this.options.events.emit('cid-deleted', new CidDeletedError('cid deleted'));
@@ -202,39 +227,19 @@ export class SyncEngine {
     return false;
   }
 
-  /** Full metadata reconciliation: refresh changed slots, drop vanished ones. */
-  private async round(): Promise<void> {
-    const remote = new Map<string, SlotMeta>();
-    let start = 0;
-    let total = 0;
-
-    for (let page = 0; page < MAX_PAGES_PER_ROUND; page += 1) {
-      const result = await this.options.data.list({ start, end: start + PAGE_SIZE });
-      total = result.total;
-
-      for (const slot of result.slots) {
-        remote.set(slot.sid, slot);
-      }
-
-      if (result.slots.length === 0) break;
-      start += result.slots.length;
-      if (start >= total) break;
-    }
-
-    const localList = await this.options.data.localSlots();
-    const local = new Map(localList.map((slot) => [slot.sid, slot]));
-
-    for (const meta of remote.values()) {
-      const cached = local.get(meta.sid);
-      const metaVersion: VersionRef = { incarnation: meta.incarnation, version: meta.version };
-      if (!cached || !versionEquals(cached.version, metaVersion)) {
-        await this.options.data.refreshSlot(meta.sid);
-      }
-    }
-
-    for (const cached of localList) {
-      if (!remote.has(cached.sid)) {
-        await this.options.data.dropLocal(cached.sid);
+  /**
+   * Refresh exactly the subscribed slots, one conditional read each.
+   *
+   * @param suppressDeletedCallback first refresh of a subscription generation:
+   *   slots already deleted when the subscription starts produce no callback.
+   */
+  private async refreshSubscribed(suppressDeletedCallback: boolean): Promise<void> {
+    for (const sid of this.options.subscriptions.sids()) {
+      try {
+        await this.options.data.refreshSlot(sid, suppressDeletedCallback);
+      } catch (error) {
+        if (this.handleFatal(error)) return;
+        // One slot's transient failure must not block the others.
       }
     }
   }

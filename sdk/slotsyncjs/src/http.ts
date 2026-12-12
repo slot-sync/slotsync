@@ -27,6 +27,12 @@ interface RequestOptions {
   allowNotModified?: boolean;
 }
 
+/** Outcome of a single-slot read: value, not-modified, or absent. */
+export type SlotRead =
+  | { notModified: true }
+  | { notModified: false; value: Uint8Array; version: VersionRef }
+  | null;
+
 /** Delta read outcome (issue #18): `304`, a `zstd-patch`, or a `full` body. */
 export interface PatchResponse {
   notModified: boolean;
@@ -92,15 +98,19 @@ export class HttpClient {
     this.options = options;
   }
 
-  async getSlot(sid: string): Promise<{ value: Uint8Array; version: VersionRef } | null> {
+  async getSlot(sid: string, etag?: string): Promise<SlotRead> {
+    const headers: Record<string, string> = {};
+    if (etag) headers['If-None-Match'] = etag;
     const response = await this.request(
       `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}`,
-      { method: 'GET' },
-      { allowSlotNotFound: true },
+      { method: 'GET', headers },
+      { allowSlotNotFound: true, allowNotModified: true },
     );
     if (!response) return null;
+    if (response.status === 304) return { notModified: true };
 
     return {
+      notModified: false,
       value: new Uint8Array(await response.arrayBuffer()),
       version: parseVersionToken(response.headers.get('ETag')),
     };

@@ -65,6 +65,7 @@ describe('DataApi', () => {
       updated_at: '2026-12-07T00:00:00Z',
     });
     vi.mocked(http.getSlot).mockResolvedValue({
+      notModified: false,
       value: encode('new'),
       version: { incarnation: 1, version: 2 },
     });
@@ -78,6 +79,7 @@ describe('DataApi', () => {
     const http = fakeHttp();
     const { cache, data } = makeData(http);
     vi.mocked(http.getSlot).mockResolvedValue({
+      notModified: false,
       value: encode('network'),
       version: { incarnation: 7, version: 1 },
     });
@@ -97,6 +99,43 @@ describe('DataApi', () => {
     expect(dispatched).toContainEqual(['c', 'hello']);
   });
 
+  it('does not dispatch or touch the cache on a 304', async () => {
+    const http = fakeHttp();
+    const { cache, data, dispatched } = makeData(http);
+    cache.map.set('a', {
+      sid: 'a',
+      version: { incarnation: 1, version: 2 },
+      value: encode('same'),
+      size: 4,
+      updated_at: '2026-12-07T00:00:00Z',
+    });
+    vi.mocked(http.getSlot).mockResolvedValue({ notModified: true });
+
+    const refreshed = await data.refreshSlot('a');
+
+    expect(refreshed?.value).toEqual(encode('same'));
+    expect(dispatched).toEqual([]);
+    expect(cache.map.get('a')?.version).toEqual({ incarnation: 1, version: 2 });
+  });
+
+  it('suppresses the deletion callback for the first read of a subscription', async () => {
+    const http = fakeHttp();
+    const { cache, data, dispatched } = makeData(http);
+    cache.map.set('a', {
+      sid: 'a',
+      version: { incarnation: 1, version: 1 },
+      value: encode('stale'),
+      size: 5,
+      updated_at: '2026-12-07T00:00:00Z',
+    });
+    vi.mocked(http.getSlot).mockResolvedValue(null);
+
+    await data.refreshSlot('a', true);
+
+    expect(dispatched).toEqual([]);
+    expect(cache.map.has('a')).toBe(false);
+  });
+
   it('clears the cache and dispatches null on delete', async () => {
     const http = fakeHttp();
     const { cache, data, dispatched } = makeData(http);
@@ -113,5 +152,23 @@ describe('DataApi', () => {
 
     expect(cache.map.has('d')).toBe(false);
     expect(dispatched).toContainEqual(['d', null]);
+  });
+
+  it('a repeated delete does not fire a second deletion callback', async () => {
+    const http = fakeHttp();
+    const { cache, data, dispatched } = makeData(http);
+    cache.map.set('d', {
+      sid: 'd',
+      version: { incarnation: 1, version: 1 },
+      value: encode('gone'),
+      size: 4,
+      updated_at: '2026-12-07T00:00:00Z',
+    });
+    vi.mocked(http.deleteSlot).mockResolvedValue(undefined);
+
+    await data.delete('d');
+    await data.delete('d');
+
+    expect(dispatched.filter(([, value]) => value === null)).toHaveLength(1);
   });
 });

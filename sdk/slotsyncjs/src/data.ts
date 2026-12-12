@@ -1,6 +1,6 @@
 import type { SlotCache, CachedSlot } from './cache.js';
 import type { HttpClient } from './http.js';
-import { versionEquals, type VersionRef } from './version.js';
+import { versionEquals, versionToken, type VersionRef } from './version.js';
 import { decompressPatch } from './zstd.js';
 import type { SlotListResponse, SlotValue } from './types.js';
 
@@ -75,9 +75,11 @@ export class DataApi {
   }
 
   async delete(sid: string): Promise<void> {
+    const existed = await this.readCache(sid);
     await this.http.deleteSlot(sid);
     await this.deleteCache(sid);
-    this.dispatch(sid, null);
+    // A repeated delete (cache already gone) does not fire a second callback.
+    if (existed) this.dispatch(sid, null);
   }
 
   async list(range?: { start: number; end: number }): Promise<SlotListResponse> {
@@ -95,12 +97,17 @@ export class DataApi {
     return entry ? entry.version : null;
   }
 
-  /** Fetch one slot, update the cache, and notify subscribers on a version change. */
-  refreshSlot(sid: string): Promise<CachedSlot | null> {
+  /**
+   * Fetch one slot, update the cache, and notify subscribers on a version change.
+   *
+   * @param suppressDeletedCallback used for the first read of a fresh subscription:
+   *   a slot that was deleted before the subscription produces no callback.
+   */
+  refreshSlot(sid: string, suppressDeletedCallback = false): Promise<CachedSlot | null> {
     const existing = this.inflight.get(sid);
     if (existing) return existing;
 
-    const pending = this.fetchAndCache(sid).finally(() => {
+    const pending = this.fetchAndCache(sid, suppressDeletedCallback).finally(() => {
       this.inflight.delete(sid);
     });
     this.inflight.set(sid, pending);
@@ -122,14 +129,14 @@ export class DataApi {
     this.dispatch(sid, null);
   }
 
-  private async fetchAndCache(sid: string): Promise<CachedSlot | null> {
+  private async fetchAndCache(sid: string, suppressDeletedCallback: boolean): Promise<CachedSlot | null> {
     const previous = await this.readCache(sid);
     const entry = await this.fetchEntry(sid, previous);
 
     if (!entry) {
       if (previous) {
         await this.deleteCache(sid);
-        this.dispatch(sid, null);
+        if (!suppressDeletedCallback) this.dispatch(sid, null);
       }
       return null;
     }
@@ -165,8 +172,12 @@ export class DataApi {
       }
     }
 
-    const fetched = await this.http.getSlot(sid);
+    const fetched = await this.http.getSlot(
+      sid,
+      previous ? versionToken(previous.version) : undefined,
+    );
     if (!fetched) return null;
+    if (fetched.notModified) return previous;
     return this.withCheckpoint(sid, fetched.version, fetched.value);
   }
 

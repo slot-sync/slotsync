@@ -49,7 +49,7 @@ export interface SlotSyncOptions {
   cid: string;
   /** Policy overrides merged with SDK defaults before authorize. */
   policy?: PolicyConfig;
-  /** Reconciliation poll interval in milliseconds. */
+  /** Reconnect backoff base; subscriptions use conditional single-slot reads. */
   pollInterval?: number;
   /**
    * Token injection mode (e.g. WebUI). When accessToken is supplied, the SDK

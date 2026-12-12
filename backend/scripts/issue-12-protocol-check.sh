@@ -65,6 +65,10 @@ if [ -n "$first_version" ] && [ -n "$first_incarnation" ] && [ "$etag" = "${firs
 else
   fail "D1 ETag mismatch: version='$first_version' incarnation='$first_incarnation' etag='$etag'"
 fi
+status="$(curl -sS -o /dev/null -w '%{http_code}' \
+  -H "Authorization: Bearer ${SLOTSYNC_TOKEN}" \
+  -H "If-None-Match: ${etag}" "${BASE}${PATH_SLOT}")"
+expect "$status" 304 "D1 conditional GET (If-None-Match)"
 
 # D2：删除 → 立即 404 / 列表 0（retire 提交后读路径看不到）
 status="$(request DELETE "$PATH_SLOT" "$WORK/delete")"
