@@ -2,6 +2,7 @@ package top.bcw2.slotsync.storage;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 
 /// 存储 backend 接口（MySQL 唯一数据源；方言 SQL 收口于实现类）。
 ///
@@ -58,4 +59,19 @@ public interface SlotStorage {
 
     /// 回收内容字节（置空 content、标记 reclaimed；元数据保留）。
     void reclaimContents(List<Long> versionIds);
+
+    /// 某个版本的存储形态（编码 + 参考 + 原始落库字节）；不存在或内容已回收返回 empty。
+    Optional<StoredVersion> storedVersion(String userId, String cid, String sid, long version);
+
+    /// 以 `baseVersion` 为参考的 delta 版本（星形的 patches）。
+    List<Long> patches(String userId, String cid, String sid, long baseVersion);
+
+    /// 把 delta 版本物化成全量（base 生命周期：回收参考前调用）。
+    void materialize(String userId, String cid, String sid, long version);
+
+    /// 删除单个版本行。
+    void deleteVersion(String userId, String cid, String sid, long version);
+
+    /// 该 slot 当前最新的 checkpoint 版本号。
+    Optional<Long> latestCheckpoint(String userId, String cid, String sid);
 }

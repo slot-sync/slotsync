@@ -99,6 +99,32 @@ class RetentionSchedulerTest {
         }
 
         @Override
+        public java.util.Optional<top.bcw2.slotsync.storage.StoredVersion> storedVersion(
+                String user, String cid, String sid, long version) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<Long> patches(String user, String cid, String sid, long baseVersion) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void materialize(String user, String cid, String sid, long version) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void deleteVersion(String user, String cid, String sid, long version) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public java.util.Optional<Long> latestCheckpoint(String user, String cid, String sid) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public List<String> listCids(String user) {
             throw new UnsupportedOperationException();
         }
