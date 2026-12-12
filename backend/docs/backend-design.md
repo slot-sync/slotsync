@@ -63,10 +63,10 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 
 ## 4. 认证 / 限流 / 配额
 
-- **认证与授权**：网关兼 OAuth server（Spring Authorization Server）。邮箱密码注册/登录，授权码+PKCE 发 token（详见 `api-reference/oauth.md`）。数据面每请求校验 bearer token + 目标 cid 的 scope（`client:{cid}:read/write`），不足 → 403。token 可单独吊销。
+- **认证与授权**：网关兼 OAuth server（Spring Authorization Server）。邮箱密码注册/登录（另有 passkey 作为**替代密码**的登录方式；TOTP 作为可选第二因子），授权码+PKCE 发 token（详见 `api-reference/oauth.md`）。数据面每请求校验 bearer token + 目标 cid 的 scope（`client:{cid}:read/write`），不足 → 403。token 可单独吊销。
 - **登录/注册页与授权页合一**：同一个前端应用（`frontend/`）同时提供登录/注册与 OAuth 授权确认页，产物打进网关 jar 的 `static/`；没有前端产物时后端退化为服务端直出的确认页与提示页（详见 `api-reference/oauth.md` §4）。
-- **安全套件后置**（p1 之后）：按 IP 最大重试防爆破、passkey、邮箱发信验证+重置密码、风控。p1 登录为裸邮箱密码，公网部署下为已接受的风险。
-- **限流**：经典已解问题，库托管（Bucket4j / Resilience4j 一个 filter），不手搓。user 维度；必须登录故 IP 维度不做（匿名爆破面留给 p2 安全套件）。限流预算是用户级的，**不下发给客户端**；预算应相对宽裕，给列表对账轮询留额度；客户端按自己的配置自律匹配。
+- **安全套件已落地**（原 p1 之后的后置项，现为当前实现）：按 IP 的最大重试防爆破、账号失败锁定与运维手工解锁、passkey 登录（替代密码，不是第二因子）、邮箱发信验证与自助重置、改邮箱（新地址验证后生效）、refresh token 轮换与重放检测。p1 的「裸邮箱密码 + 匿名爆破面」是历史状态，该风险条款随之失效。策略开关与阈值（令牌有效期、重发上限、重试上限、锁定时长）在 `slotsync.security.*`，见 `api-reference/control-plane-v1.md` §1/§5。
+- **限流**：经典已解问题，库托管（Bucket4j / Resilience4j 一个 filter），不手搓。**user 维度**用于已登录流量；**IP 维度只用于匿名认证尝试**（登录端点，`AuthAttemptFilter` + `IpAttemptLimiter`）——这是 IP 维度唯一的存在处，与 user 维度互补而不是替代：匿名请求没有可归属的 user，而登录之外没有口令猜测面。限流预算是用户级的，**不下发给客户端**；预算应相对宽裕，给列表对账轮询留额度；客户端按自己的配置自律匹配。
 - **配额**：写路径字节数校验（按**实际接收到的字节数**计，chunked 传输同样计入，不信任 `Content-Length`），单 slot 上限超限 `413`；用户总字节配额超限 `507`（cid 细分出 p1）；限流 `429` 带 `Retry-After`。**p1 配额上限 yaml 写死**（单对象/用户总量）；已用量为数据面派生值（可全量重算）。配额判定只发生在数据面写路径（`/dp/v1/clients/**`），控制面端点不产生 `413`/`507`。
 - **管理员面板（非 p1）**：默认用户配额上限与改特定用户上限（届时上限落控制面库）；对特定用户全量校准配额的 API——从数据库重算实际字节用量，覆盖缓存/计数漂移。
 
