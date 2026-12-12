@@ -8,7 +8,7 @@ importers:
 
   frontend:
     dependencies:
-      slotsyncjs:
+      '@slot-sync/slotsyncjs':
         specifier: workspace:*
         version: link:../sdk/slotsyncjs
     devDependencies:
