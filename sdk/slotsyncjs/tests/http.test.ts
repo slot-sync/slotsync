@@ -38,10 +38,22 @@ describe('HttpClient', () => {
 
     const result = await makeClient().getSlot('a');
 
-    expect(new TextDecoder().decode(result?.value)).toBe('hello');
-    expect(result?.version).toEqual({ incarnation: 3, version: 4 });
+    if (!result || result.notModified) throw new Error('expected a value');
+    expect(new TextDecoder().decode(result.value)).toBe('hello');
+    expect(result.version).toEqual({ incarnation: 3, version: 4 });
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer token');
+  });
+
+  it('sends If-None-Match and returns notModified on 304', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 304 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await makeClient().getSlot('a', '3:4');
+
+    expect(result).toEqual({ notModified: true });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).get('If-None-Match')).toBe('3:4');
   });
 
   it('refreshes once and retries a 401 with the new token', async () => {
@@ -62,7 +74,8 @@ describe('HttpClient', () => {
 
     const result = await client.getSlot('a');
 
-    expect(new TextDecoder().decode(result?.value)).toBe('fresh');
+    if (!result || result.notModified) throw new Error('expected a value');
+    expect(new TextDecoder().decode(result.value)).toBe('fresh');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [, secondInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(new Headers(secondInit.headers).get('Authorization')).toBe('Bearer new');

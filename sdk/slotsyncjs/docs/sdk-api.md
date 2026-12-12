@@ -12,7 +12,7 @@ createSlotSync({
   cid,                 // client namespace，应用唯一 id（实例单 cid）
   policy?,             // 应用策略配置，与 SDK 内置默认值合并（section 浅合并，数组整体替换）；
                        // 合并产物经 authorize policy 扩展参数发给 WebUI 确认页，用户确认后生效
-  pollInterval?,       // 对账轮询间隔（毫秒），默认 30000；与 slot 数一起自律匹配服务端用户级限流预算
+  pollInterval?,       // 重连退避基准（毫秒），默认 30000；不再用于整轮列表对账
   accessToken?,        // token 注入模式（如 WebUI）：跳过 PKCE/持久化/失效清理，401 交宿主应用重签
   refreshToken?,
   expiresAt?,          // epoch 毫秒；与 accessToken 一起注入
@@ -58,11 +58,12 @@ interface SlotMeta {
 ## 4. 订阅
 
 ```ts
-subscribe(sid, cb): Unsubscribe    // 内部列表对账轮询 + 本地分发
+subscribe(sid, cb): Unsubscribe    // 变更流 + 对订阅 slot 的条件读
 ```
 
-- 生命周期：第一个 `subscribe` 启动轮询，最后一个退订停止。每次轮询分页拉全 slot 列表，按 `(sid, incarnation, version)` 对账；新增/变更逐个 GET 入缓存并分发，本地有而列表无的槽位清缓存并回调 `null`。
-- 页面隐藏时轮询降频（5×）；429 按 `Retry-After` 退避，缺失时指数退避；401/403/cid 删除时停止轮询，下一次 `subscribe` 可重新拉起。
+- 生命周期：第一个 `subscribe` 启动同步引擎，最后一个退订停止。**不再整轮拉 slot 列表**：每条订阅只对自己的 slot 做条件读（`If-None-Match: <incarnation>:<version>`），`304` 表示没变、不回调；`200` 且版本变化才回调；`404` 表示已删除，清缓存并回调一次 `null`。请求数随订阅数增长，不随 cid 的 slot 总数增长（issue #46）。
+- 重连后对当前订阅的 slot 各做一次条件读；连接断开即结束这一代订阅，断线期间发生的变化不属于任何订阅。订阅前就已删除的 slot 不会产生删除回调。
+- 页面隐藏/429/401/403 的处理不变：429 按 `Retry-After` 退避、缺失时指数退避；401/403/cid 删除时停止，下一次 `subscribe` 可重新拉起。
 - `subscribeAll`：**加入 API 但不在 p1**（p1 应用应用 `list()` + 逐个 subscribe 替代）。
 
 ## 5. 策略（数据面只读；修改仅限用户经 WebUI，SDK 无写入权限）

@@ -7,7 +7,7 @@
 | Method | Path | 语义 | 关键字段 |
 |---|---|---|---|
 | `PUT` | `/dp/v1/clients/{cid}/slots/{sid}` | 盲写，返回新版本 | 响应：`{version, incarnation}`（`version` 在每个 incarnation 内从 1 开始） |
-| `GET` | `/dp/v1/clients/{cid}/slots/{sid}` | 读当前值 | `ETag: "<incarnation>:<version>"`，body=value |
+| `GET` | `/dp/v1/clients/{cid}/slots/{sid}` | 读当前值 | `ETag: "<incarnation>:<version>"`，body=value；支持 `If-None-Match` 条件读，版本一致 → `304` 无 body |
 | `DELETE` | `/dp/v1/clients/{cid}/slots/{sid}` | 删除，立即清空该 slot 全部数据 | `204` 无 body |
 | `GET` | `/dp/v1/clients/{cid}/slots` | slot 列表（元数据+当前版本） | 同步对账的入口；不含历史；query `start:end` 分页（左闭右开），响应 `{slots, total}`（形态见下）；缺省 `start:end` 则只返回总条目数（`slots` 为空数组） |
 | `GET` | `/dp/v1/clients/{cid}/policy` | 读 cid 策略（只读） | 需 `client:{cid}:read`；body = 策略 JSON（带 `v` 版本字段，当前 `v=1`）；策略写入不在本协议内 |
@@ -26,6 +26,8 @@
 | `507` | `quota_exceeded` |
 
 **列表响应与分页**：`GET /dp/v1/clients/{cid}/slots` 响应为 `{"slots": [SlotMeta], "total": <int>}`，其中 `SlotMeta = {"sid": "<string>", "version": <int>, "incarnation": <int>, "size": <字节数 int>, "updated_at": "<时间戳>"}`。分页 query `start:end` 为**左闭右开** `[start, end)`，按 **sid 字典序升序**取下标区间；`total` 恒为当前总条目数（不受分页影响）；缺省 `start:end` 时 `slots` 为空数组，仅 `total` 有意义。
+
+**条件读（issue #46）**：`GET /dp/v1/clients/{cid}/slots/{sid}` 接受 `If-None-Match: "<incarnation>:<version>"`（也接受 ETag 列表与 `*`）。版本一致返回 `304 Not Modified`，带同一个 `ETag`、无 body；版本不同或缺失返回 `200` 与当前值。这是订阅按 slot 刷新（而不是整轮列表对账）的基础。
 
 **时间戳**：协议内所有时间戳字段均为 ISO 8601 UTC 字符串（如 `2026-12-04T08:00:00Z`）。
 
@@ -48,13 +50,13 @@
 - **LWW 是 p1 实现边界，不是能力约束。已知脆弱点**：并发写静默丢更新（后到的写覆盖先到的，客户端无感知）、无冲突检测。历史模型为每 slot 线性链，无分支无合并。
 - **扩展路径**：将来加 `If-Match` CAS，老客户端不带 header = 服务端按盲写 = LWW 原样保留，非 breaking change（类似 S3 2024 年加条件写）。
 
-## 3. 同步：列表对账轮询
+## 3. 同步：按订阅条件读
 
-- **同步机制 = slot 列表对账**：SDK 定时拉 `GET /dp/v1/clients/{cid}/slots`，本地缓存的 `(slot, incarnation, version)` 与列表比对：版本落后的逐个 GET 新值；列表新增的拉取；本地有而列表没有的即已删除，清本地缓存。新建/修改/删除全覆盖，无需变更日志。比较必须带上 `incarnation`：删除后重建的 slot 版本号会重新从 1 开始。
+- **slot 列表端点保留**：应用仍可显式 `list()` 做全量对账；**SDK 的 `subscribe` 不再整轮拉列表**（issue #46），改为按订阅的 slot 逐条条件读（§1 `If-None-Match`）：`304` 不回调、`200` 且版本变化才回调、`404` 清缓存并回调一次删除。请求数随订阅数增长，不随 cid 的 slot 总数增长。
 - **v1 服务端只发 full value**。diff 压缩整体推迟；SDK 对应用的契约是「给我完整文件 + 版本号」，将来协议加 delta 只是 SDK 内部换一个解包函数，应用无感。
-- **changes feed 后置**：增量变更流（seq/token/保留窗口/410 语义）是纯性能优化，后补时为新增端点，SDK 内部换轮询实现，应用契约不变。**p1 已知代价**：每轮对账成本随 slot 数线性增长，slot 数 × 轮询频率受用户级限流预算约束。
+- **changes feed 后置**：增量变更流（seq/token/保留窗口/410 语义）是纯性能优化，后补时为新增端点，SDK 内部换实现，应用契约不变。
 - **单对象 GET 以 `404` 表示不存在或已删除**，空值合法（`200` + 空 body）。
-- **轮询间隔由客户端自行配置，服务端不下发**：限流预算是用户级的，服务端给轮询留额度；客户端自律匹配，太密打 `429`。
+- **重连退避由客户端自行配置，服务端不下发**：限流预算是用户级的，服务端给订阅刷新留额度；客户端自律匹配，太密打 `429`。
 
 ## 4. 删除
 
