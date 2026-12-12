@@ -6,8 +6,8 @@
 
 | Method | Path | 语义 | 关键字段 |
 |---|---|---|---|
-| `PUT` | `/dp/v1/clients/{cid}/slots/{sid}` | 盲写，返回新版本 | 响应：`{version}` |
-| `GET` | `/dp/v1/clients/{cid}/slots/{sid}` | 读当前值 | `ETag: <version>`，body=value |
+| `PUT` | `/dp/v1/clients/{cid}/slots/{sid}` | 盲写，返回新版本 | 响应：`{version, incarnation}`（`version` 在每个 incarnation 内从 1 开始） |
+| `GET` | `/dp/v1/clients/{cid}/slots/{sid}` | 读当前值 | `ETag: "<incarnation>:<version>"`，body=value；支持 `If-None-Match` 条件读，版本一致 → `304` 无 body |
 | `DELETE` | `/dp/v1/clients/{cid}/slots/{sid}` | 删除，立即清空该 slot 全部数据 | `204` 无 body |
 | `GET` | `/dp/v1/clients/{cid}/slots` | slot 列表（元数据+当前版本） | 同步对账的入口；不含历史；query `start:end` 分页（左闭右开），响应 `{slots, total}`（形态见下）；缺省 `start:end` 则只返回总条目数（`slots` 为空数组） |
 | `GET` | `/dp/v1/clients/{cid}/policy` | 读 cid 策略（只读） | 需 `client:{cid}:read`；body = 策略 JSON（带 `v` 版本字段，当前 `v=1`）；策略写入不在本协议内 |
@@ -25,7 +25,9 @@
 | `429` | `rate_limited`（另带 `Retry-After` header） |
 | `507` | `quota_exceeded` |
 
-**列表响应与分页**：`GET /dp/v1/clients/{cid}/slots` 响应为 `{"slots": [SlotMeta], "total": <int>}`，其中 `SlotMeta = {"sid": "<string>", "version": <int>, "size": <字节数 int>, "updated_at": "<时间戳>"}`。分页 query `start:end` 为**左闭右开** `[start, end)`，按 **sid 字典序升序**取下标区间；`total` 恒为当前总条目数（不受分页影响）；缺省 `start:end` 时 `slots` 为空数组，仅 `total` 有意义。
+**列表响应与分页**：`GET /dp/v1/clients/{cid}/slots` 响应为 `{"slots": [SlotMeta], "total": <int>}`，其中 `SlotMeta = {"sid": "<string>", "version": <int>, "incarnation": <int>, "size": <字节数 int>, "updated_at": "<时间戳>"}`。分页 query `start:end` 为**左闭右开** `[start, end)`，按 **sid 字典序升序**取下标区间；`total` 恒为当前总条目数（不受分页影响）；缺省 `start:end` 时 `slots` 为空数组，仅 `total` 有意义。
+
+**条件读（issue #46）**：`GET /dp/v1/clients/{cid}/slots/{sid}` 接受 `If-None-Match: "<incarnation>:<version>"`（也接受 ETag 列表与 `*`）。版本一致返回 `304 Not Modified`，带同一个 `ETag`、无 body；版本不同或缺失返回 `200` 与当前值。这是订阅按 slot 刷新（而不是整轮列表对账）的基础。
 
 **时间戳**：协议内所有时间戳字段均为 ISO 8601 UTC 字符串（如 `2026-12-04T08:00:00Z`）。
 
@@ -43,22 +45,22 @@
 
 ## 2. 版本与并发
 
-- **版本号 = 每 slot 单调递增整数**，由服务端分配，同时作为 `ETag`。不用内容哈希：对账退化为整数比较，代价只是放弃内容去重，状态同步场景不值钱。
+- **版本号 = 每 incarnation 单调递增整数**，`version` 在每个 incarnation 内从 1 开始；删除 slot 后重建会得到新的 `incarnation`，版本号重新从 1 开始。服务端同时返回 `incarnation`，客户端比较必须用 `(incarnation, version)` 元组；`ETag` 与 `X-*-Version` 用 `"<incarnation>:<version>"` 复合串。不用内容哈希：对账退化为整数比较，代价只是放弃内容去重，状态同步场景不值钱。
 - **写冲突 v1 = LWW，仲裁者为服务端接收顺序**，不是设备时钟。跨端时钟偏差会让 LWW 退化成「钟快的设备赢」。
 - **LWW 是 p1 实现边界，不是能力约束。已知脆弱点**：并发写静默丢更新（后到的写覆盖先到的，客户端无感知）、无冲突检测。历史模型为每 slot 线性链，无分支无合并。
 - **扩展路径**：将来加 `If-Match` CAS，老客户端不带 header = 服务端按盲写 = LWW 原样保留，非 breaking change（类似 S3 2024 年加条件写）。
 
-## 3. 同步：列表对账轮询
+## 3. 同步：按订阅条件读
 
-- **同步机制 = slot 列表对账**：SDK 定时拉 `GET /dp/v1/clients/{cid}/slots`，本地缓存的 `(slot, version)` 与列表比对：版本落后的逐个 GET 新值；列表新增的拉取；本地有而列表没有的即已删除，清本地缓存。新建/修改/删除全覆盖，无需变更日志。
+- **slot 列表端点保留**：应用仍可显式 `list()` 做全量对账；**SDK 的 `subscribe` 不再整轮拉列表**（issue #46），改为按订阅的 slot 逐条条件读（§1 `If-None-Match`）：`304` 不回调、`200` 且版本变化才回调、`404` 清缓存并回调一次删除。请求数随订阅数增长，不随 cid 的 slot 总数增长。
 - **v1 服务端只发 full value**。diff 压缩整体推迟；SDK 对应用的契约是「给我完整文件 + 版本号」，将来协议加 delta 只是 SDK 内部换一个解包函数，应用无感。
-- **changes feed 后置**：增量变更流（seq/token/保留窗口/410 语义）是纯性能优化，后补时为新增端点，SDK 内部换轮询实现，应用契约不变。**p1 已知代价**：每轮对账成本随 slot 数线性增长，slot 数 × 轮询频率受用户级限流预算约束。
+- **changes feed 后置**：增量变更流（seq/token/保留窗口/410 语义）是纯性能优化，后补时为新增端点，SDK 内部换实现，应用契约不变。
 - **单对象 GET 以 `404` 表示不存在或已删除**，空值合法（`200` + 空 body）。
-- **轮询间隔由客户端自行配置，服务端不下发**：限流预算是用户级的，服务端给轮询留额度；客户端自律匹配，太密打 `429`。
+- **重连退避由客户端自行配置，服务端不下发**：限流预算是用户级的，服务端给订阅刷新留额度；客户端自律匹配，太密打 `429`。
 
 ## 4. 删除
 
-**DELETE slot 立即清空该 slot 的全部版本元数据与内容**（用户可删除性优先于历史完整）。删除后 GET 该 slot 返回 `404`；其他端经列表对账发现删除（本地有、列表无）。
+**DELETE slot 立即 retire 当前 incarnation：提交后该 slot 立即不可读**（GET 返回 `404`，列表不再包含），物理数据行由 GC 异步回收。之后 PUT 会创建新的 incarnation，版本号从 1 重新开始；其他端经列表对账发现删除（本地有、列表无）。
 
 ## 5. 协议不变量（必须写进 spec，不能只是实现行为）
 
@@ -86,7 +88,7 @@
 | event | data | 何时 |
 | --- | --- | --- |
 | `ready` | `{}` | 首帧，连接可用 |
-| `change` | `{"op":"upsert","sid":"<sid>","version":<n>}` | slot 新建或值更新 |
+| `change` | `{"op":"upsert","sid":"<sid>","version":<n>,"incarnation":<n>}` | slot 新建或值更新 |
 | `change` | `{"op":"delete","sid":"<sid>"}` | slot 删除 |
 | `fatal` | `{"reason":"cid_deleted"}` | cid 被删；随后服务端关闭流 |
 | （注释帧） | `: ping` | 心跳；客户端忽略 |
@@ -108,11 +110,11 @@
 ### 6.5 自写回显
 
 - 写者会收到自己产生的 `change` 帧；服务端不提供 origin 或 mutation-id 字段。
-- 客户端拿 `(sid, version)` 与本地已知版本比较：帧的版本 ≤ 本地版本则跳过。PUT 响应与推送帧乱序到达时该比较同样成立（帧版本 ≤ 响应版本）。
-- 该比较属于客户端契约。
+- 客户端拿 `(sid, incarnation, version)` 与本地已知版本比较：帧的 `(incarnation, version)` ≤ 本地版本则跳过。PUT 响应与推送帧乱序到达时该比较同样成立（帧版本 ≤ 响应版本）。
+- 该比较属于客户端契约。`incarnation` 让「删除后重建、版本从 1 重新开始」不会被误判成旧帧。
 
 ### 6.6 变更流不变量
 
-1. 帧的 `version` 与该 slot 当前版本一致；`delete` 之后同一 `sid` 不会出现 `upsert`，除非该 sid 被重建（重建从新版本号开始，客户端按 §6.5 自然接受）。
+1. 帧的 `(incarnation, version)` 与该 slot 当前版本一致；`delete` 之后同一 `sid` 不会出现 `upsert`，除非该 sid 被重建（重建从新 incarnation 的版本 1 开始，客户端按 §6.5 自然接受）。
 2. 不同用户的同名 cid 不会串流（按 `(user, cid)` 隔离）。
 3. 打开/关闭流不影响 slot 本身可读性：任何失败都可回退到列表对账 + 单对象 `GET`。

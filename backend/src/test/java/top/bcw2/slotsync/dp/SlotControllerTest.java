@@ -22,6 +22,7 @@ import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
 import top.bcw2.slotsync.storage.VersionContent;
 import top.bcw2.slotsync.storage.VersionPage;
+import top.bcw2.slotsync.storage.VersionRef;
 import top.bcw2.slotsync.storage.VersionRow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -46,7 +47,7 @@ class SlotControllerTest {
 
     @Test
     void getMissingSlotReturns404() {
-        ResponseEntity<?> response = controller.get("c1", "missing");
+        ResponseEntity<?> response = controller.get("c1", "missing", null);
         assertEquals(404, response.getStatusCode().value());
     }
 
@@ -73,7 +74,7 @@ class SlotControllerTest {
     @Test
     void malformedCidIsTreatedAsMissing() {
         // 形态非法的 cid 一律按不存在处理，否则会在非法 cid 命名的命名空间里留下数据。
-        assertEquals(404, controller.get("client:c1:read", "s1").getStatusCode().value());
+        assertEquals(404, controller.get("client:c1:read", "s1", null).getStatusCode().value());
         assertEquals(404, controller.put("a b", "s1", new byte[0]).getStatusCode().value());
         assertEquals(404, controller.delete("bad!cid", "s1").getStatusCode().value());
         assertEquals(404, controller.list("bad!cid", null, null).getStatusCode().value());
@@ -87,9 +88,32 @@ class SlotControllerTest {
                 mock(LazyRetentionScanner.class), mock(ChangeEventPublisher.class));
 
         assertEquals(404, controller.put("gone", "s1", new byte[0]).getStatusCode().value());
-        assertEquals(404, controller.get("gone", "s1").getStatusCode().value());
+        assertEquals(404, controller.get("gone", "s1", null).getStatusCode().value());
         assertEquals(404, controller.delete("gone", "s1").getStatusCode().value());
         assertEquals(404, controller.list("gone", null, null).getStatusCode().value());
+    }
+
+    @Test
+    void conditionalGetReturns304WhenTheCachedVersionIsCurrent() {
+        controller.put("c1", "s1", "x".getBytes(StandardCharsets.UTF_8));
+        ResponseEntity<?> first = controller.get("c1", "s1", null);
+        String etag = first.getHeaders().getETag();
+        assertEquals(200, first.getStatusCode().value());
+        assertEquals("\"1:1\"", etag);
+
+        ResponseEntity<?> second = controller.get("c1", "s1", etag);
+        assertEquals(304, second.getStatusCode().value());
+        assertEquals(etag, second.getHeaders().getETag());
+    }
+
+    @Test
+    void conditionalGetReturnsTheValueWhenTheVersionDiffers() {
+        controller.put("c1", "s1", "x".getBytes(StandardCharsets.UTF_8));
+        controller.put("c1", "s1", "y".getBytes(StandardCharsets.UTF_8));
+
+        ResponseEntity<?> response = controller.get("c1", "s1", "\"1:1\"");
+
+        assertEquals(200, response.getStatusCode().value());
     }
 
     @Test
@@ -126,10 +150,11 @@ class SlotControllerTest {
         }
 
         @Override
-        public long put(String user, String cid, String sid, byte[] content) {
+        public VersionRef put(String user, String cid, String sid, byte[] content) {
             long id = ++nextId;
-            map.put(key(user, cid, sid), new SlotValue(id, content));
-            return id;
+            VersionRef version = new VersionRef(1L, id);
+            map.put(key(user, cid, sid), new SlotValue(version, content));
+            return version;
         }
 
         @Override

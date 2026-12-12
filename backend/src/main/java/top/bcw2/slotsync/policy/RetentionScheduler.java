@@ -9,7 +9,7 @@ import org.springframework.stereotype.Service;
 
 /// 保留策略的定时驱动（「稀疏化」阶段）：按 cid 读策略 → 对每个 slot 做 checkpoint 晋升 + 内容回收。
 ///
-/// 与墓碑回收（gc.TombstoneGc）构成两阶段 cron（package-info 约定）；本阶段只处理**存续** cid 的版本稀疏化，
+/// 与 liveness GC（gc.LivenessGc）构成两阶段 cron（package-info 约定）；本阶段只处理**存续** cid 的版本稀疏化，
 /// 不负责已删除数据的物理回收。周期见 `slotsync.gc.retention-interval-ms`。
 ///
 /// 扫描经 [RetentionScanCoordinator] 执行，与懒扫描共用 per-cid 的 running/dirty 门控与

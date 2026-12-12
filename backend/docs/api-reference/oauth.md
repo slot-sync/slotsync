@@ -45,7 +45,7 @@ OIDC 与现有 OAuth 流的关系：
 - 数据面每请求校验目标 cid 的对应权限，不足 → `403`（`insufficient_scope`）。
 - SDK 为单 cid 实例，构造时必须传入 cid，默认申请该 cid 的读写；WebUI 自签本人全部 cid 的读写 scope token，编辑等操作时按所选 cid 构造 SDK 实例；细粒度勾选留给第三方 client 场景。
 - access token opaque，服务端存哈希（MySQL 控制面库），可单条吊销。有效期为服务端自身参数（yaml `slotsync.oauth.*` 可配）：**access token 默认 1h，refresh token 默认 30d，授权码 5min**。
-- **p1 refresh 不轮换**（刷新只换 access，refresh 固定至过期/吊销；`reuseRefreshTokens=true` 框架行为）。注意：SAS 7.2 默认不给 public client 签 refresh token，网关内置 `PublicClientRefreshTokenGenerator` 才使 public client 拿到 refresh；后续 phase 升级为**轮换 + 重放检测**（每次刷新发新 refresh 旧作废；检测到已作废 refresh 重放 → 吊销该授权全部 token）。
+- **refresh token 轮换 + 重放检测**：每次刷新签发新的 refresh token 并作废旧值（`reuseRefreshTokens=false`）；被换掉的旧值以哈希记入 `oauth2_refresh_rotation`，**有人拿旧值来换即判定重放，吊销整条 grant（authorization 行连同其 access token）**。注意：SAS 7.2 默认不给 public client 签 refresh token，网关内置 `PublicClientRefreshTokenGenerator` 才使 public client 拿到 refresh。
 - **cid 白名单在授权确认时固化**：`CidScopeValidator` 只校验 scope 语法形态（`client:{cid}:read|write`，cid 形态为 `[A-Za-z0-9._-]{1,128}`），不要求 cid 预先存在；confirm 页勾选即视为授权该 cid。**cid 形态非法时该 scope 不被授出**，数据面命中非法 cid 一律按 `404 cid_not_found` 处理（不落到非法命名的命名空间）。
 - **数据面判定**：`/dp/v1/clients/{cid}/**` 要求 bearer token 的 granted scopes 含 `client:{cid}:read`（或 `write`，write 蕴含 read）；token 无效/已吊销 → `401 invalid_token`，scope 不足 → `403 insufficient_scope` 且 `WWW-Authenticate: Bearer error="insufficient_scope"`。
 
@@ -68,7 +68,7 @@ OIDC 与现有 OAuth 流的关系：
 
 OAuth 端点错误遵循 RFC 6749 `error`/`error_description` JSON 形态（`invalid_request, invalid_client, invalid_grant, unauthorized_client, unsupported_grant_type, insufficient_scope`）。
 
-revoke 端点遵循 RFC 7009：无效/已吊销 token 也返回 `200`（幂等）；不支持的 `token_type_hint` → `400 unsupported_token_type`；**token 是唯一凭据**，不要求 client 认证（匿名可打，防爆破与风控后置）。
+revoke 端点遵循 RFC 7009：无效/已吊销 token 也返回 `200`（幂等）；不支持的 `token_type_hint` → `400 unsupported_token_type`；**token 是唯一凭据**，不要求 client 认证（匿名可打；按 IP 的认证尝试上限只钉在登录端点，revoke 不构成口令猜测面）。
 
 数据面 401/403 按 RFC 6750 带 `WWW-Authenticate`；`/cp/**` 无会话 → `401 unauthorized`（JSON 错误体，不重定向），与 `protocol-v1.md` 一致。
 

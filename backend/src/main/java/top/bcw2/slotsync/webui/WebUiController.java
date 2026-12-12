@@ -28,7 +28,10 @@ public class WebUiController {
         this.shell = shell;
     }
 
-    @GetMapping(path = { "/", "/login", "/register" }, produces = MediaType.TEXT_HTML_VALUE)
+    /// 邮件里的链接也落在同一份外壳上（邮箱验证、改邮箱、重置密码）。
+    /// 这些页面由前端读 `location.search` 里的 `token` 参数自己完成请求。
+    @GetMapping(path = { "/", "/login", "/register", "/forgot-password", "/reset-password", "/verify-email",
+            "/verify-email-change" }, produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<String> index(HttpServletRequest request) {
         String html = this.shell.html();
         if (html != null) {

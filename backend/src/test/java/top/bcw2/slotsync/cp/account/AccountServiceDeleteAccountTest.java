@@ -20,8 +20,9 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.cp.ApiException;
-import top.bcw2.slotsync.cp.TombstoneRepository;
 import top.bcw2.slotsync.cp.client.ClientRepository;
+import top.bcw2.slotsync.cp.security.AuthHardeningProperties;
+import top.bcw2.slotsync.cp.security.LockoutService;
 import top.bcw2.slotsync.cp.session.SessionService;
 import top.bcw2.slotsync.cp.token.TokenRepository;
 
@@ -32,17 +33,20 @@ class AccountServiceDeleteAccountTest {
     private final TransactionTemplate tx = mock(TransactionTemplate.class);
     private final TokenRepository tokens = mock(TokenRepository.class);
     private final ClientRepository clients = mock(ClientRepository.class);
-    private final TombstoneRepository tombstones = mock(TombstoneRepository.class);
     private final SessionService sessions = mock(SessionService.class);
+    private final LockoutService lockouts = mock(LockoutService.class);
+    private final TotpService totp = mock(TotpService.class);
+    private final EmailVerificationService emails = mock(EmailVerificationService.class);
+    private final AccountTokenRepository accountTokens = mock(AccountTokenRepository.class);
 
     private AccountService service;
 
     @BeforeEach
     void setUp() {
         this.service = new AccountService(this.users, this.passwordEncoder, this.tx, this.tokens, this.clients,
-                this.tombstones, this.sessions);
+                this.sessions, this.lockouts, this.totp, this.emails, this.accountTokens,
+                new AuthHardeningProperties());
         doAnswer(invocation -> {
-            // @SuppressWarnings("unchecked")
             Consumer<TransactionStatus> action = invocation.getArgument(0);
             action.accept(null);
             return null;
@@ -60,8 +64,10 @@ class AccountServiceDeleteAccountTest {
         verify(this.tokens).deleteAll("u1");
         verify(this.tokens).deleteConsents("u1");
         verify(this.clients).deleteAll("u1");
-        verify(this.tombstones).insert("u1", null);
         verify(this.sessions).revokeAll("u1");
+        // 一次性令牌与锁定状态一并清掉：账号没了，验证/重置链接和失败计数也不该留着。
+        verify(this.accountTokens).deleteAll("u1");
+        verify(this.lockouts).forget("u1");
     }
 
     @Test
@@ -74,7 +80,6 @@ class AccountServiceDeleteAccountTest {
         verify(this.tokens, never()).deleteAll(any());
         verify(this.tokens, never()).deleteConsents(any());
         verify(this.clients, never()).deleteAll(any());
-        verify(this.tombstones, never()).insert(any(), any());
         verify(this.sessions, never()).revokeAll(any());
     }
 }

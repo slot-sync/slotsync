@@ -4,6 +4,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -34,6 +35,14 @@ public class ClientRepository {
         return rows.stream().findFirst();
     }
 
+    /// cid 的稳定身份（issue #12）：写路径拿它落数据面 `cid_liveness`。
+    public Optional<String> cidId(String userId, String cid) {
+        List<String> rows = this.jdbc.query(
+                "SELECT cid_id FROM client_namespace WHERE user_id = ? AND cid = ?",
+                (rs, rowNum) -> rs.getString("cid_id"), userId, cid);
+        return rows.stream().findFirst();
+    }
+
     public boolean exists(String userId, String cid) {
         Integer count = this.jdbc.queryForObject(
                 "SELECT COUNT(*) FROM client_namespace WHERE user_id = ? AND cid = ?", Integer.class, userId, cid);
@@ -42,9 +51,9 @@ public class ClientRepository {
 
     public void insert(String userId, String cid, String policyJson) {
         Timestamp now = Timestamp.from(Instant.now());
-        this.jdbc.update("INSERT INTO client_namespace (user_id, cid, policy_json, created_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?)",
-                userId, cid, policyJson, now, now);
+        this.jdbc.update("INSERT INTO client_namespace (user_id, cid, cid_id, policy_json, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)",
+                userId, cid, UUID.randomUUID().toString(), policyJson, now, now);
     }
 
     public boolean updatePolicy(String userId, String cid, String policyJson) {

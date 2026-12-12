@@ -1,7 +1,7 @@
 # Issue #12 设计稿：数据面 liveness 表替换墓碑删除链
 
-> 状态：**草案，待评审**。本文先把模型、schema、迁移、测试映射和**不确定点**列清楚，
-> 过目后再改代码。文档里的具体 schema/锁/错误码是「实现注记」，不是契约。
+> 状态：**已实现（2026-12-12）**。schema/锁/错误码是实现注记，不是契约；
+> 实现中定下的细节见 §12。
 
 ## 1. 要解决的问题（为什么墓碑链不闭合）
 
@@ -106,27 +106,87 @@ CREATE TABLE slot_incarnation (
 ## 9. 测试映射
 
 - **A1-A7**：dp 存储层（懒创建、幂等、并发解析、命名空间失败、retire、约束两条、级联顺序）
+  → `storage/LivenessStorageIT`
 - **B1-B8**：GC 轮次（死 cid 清干净、只读存活结构、活 cid 不动、账号级、有界收敛、重建、配额上界、身份不复用）
+  → `gc/LivenessGcIT`
 - **C1-C6**：并发（删除后落库、写 vs 父删、并发 PUT/DELETE、双删、序列化失败注入、重试重查权威）
-- **D1-D4**：协议级（curl）
+  → `storage/LivenessConcurrencyIT`
+- **D1-D4**：协议级（curl）→ `scripts/issue-12-protocol-check.sh`（需运行中的应用 + cid scope token）
 - **E1-E5**：迁移（前置检查、空/有数据迁移、旧 slot 可读、约束生效、单向说明）
+  → `storage/LivenessMigrationIT`
 
-## 10. ⚠️ 待确认 / 不确定点
+> 真库测试由 `SLOTSYNC_TEST_MYSQL_URL` 开关；CI 用 MySQL service container 跑，
+> 本地不设变量时整类跳过。
 
-1. **cid_id 从哪来**：需要 cp 在注册时分配（`client_namespace` 加一列，或独立表）。这是 **W2 的 schema**，
-   要同学确认由谁改、迁移怎么走。
-2. **版本号语义**：issue 的 B6/D1 说「重建后 version 从 `1` 开始」。当前版本号是 `slot_version.id`
-   的**全局自增**（protocol 明写「版本号 = slot_version.id」）。如果改成 per-incarnation 从 1 开始，
-   是**协议变更**（SDK 的 ETag 比较要确认仍成立）。需要确认。
-3. **`409 slot_deleting`**：issue 的 Doc changes 提到这个状态，但当前协议/实现没有。是保留、还是删除？
-4. **迁移前置检查的策略**：发现孤儿是「报错中止」还是「先清再迁」？影响线上可行性。
-5. **`slot_heat` 的归属**：热力表按 (user, cid, sid, day)，改造后走 cid_id + incarnation，
-   历史热力数据要不要迁移？
-6. **账号级删除**：issue 说 cp 删除「移除身份」；账号级是删该用户全部 cid_id 吗？dp 侧怎么枚举。
+## 10. ✅ 已确认（bcw222，2026-12-11）
 
-## 11. 实施顺序建议
+1. **`cid_id` 从哪来**：控制面在 **cid 创建时生成并落库**（`client_namespace` 加 `cid_id`）；dp 只记录派生副本。
+2. **版本号语义**：全局自增是**写入热点**，正是本 issue 要移除的——版本改 **per-incarnation**；
+   **客户端的版本比较必须带上 incarnation id**（避免重建冲突）。需要 DB 迁移。
+3. **`409 slot_deleting`**：issue 要求删掉，忽略。
+4. **迁移前置检查**：启动时发现孤儿就**清理**（不中止）。
+5. **`slot_heat`**：历史数据**要迁移**（连同孤儿清理和新 GC 一起）。
+6. **账号级删除**：不需要枚举 `cid_id`——GC 扫 dp 的 cid，**cp 里已不存在的就回收**（负极性）。
 
-1. 先定本文的 6 个不确定点（和同学/issue 对齐）。
-2. 再动 schema（V5 迁移草案 + 前置检查）。
-3. 然后改写路径/删除/GC。
-4. 最后补 A/B/C/D/E 测试。
+### 剩余待定
+
+- `slot_heat` 改造后的寻址细节：**已定**，按 `(incarnation_id, day)` 键控；存量行由
+  `LivenessBackfill` 回填 `incarnation_id`（V9 同时拆掉旧主键）。
+
+## 11. 实施顺序
+
+1. ✅ 对齐 6 个不确定点（已完成）。
+2. ✅ **cp schema**：`client_namespace` 加 `cid_id`，创建 cid 时生成（V6）。
+3. ✅ **dp schema**（V7/V8/V9）：`cid_liveness` + `slot_incarnation` + 数据行按 incarnation 键控 + FK RESTRICT。
+4. ✅ 迁移：孤儿清理 → 回填 → 加约束 → 删 `deletion_tombstone`（cp V7；单向，回滚靠备份）。
+5. ✅ 写路径 / slot 删除 / GC（`JdbcSlotStorage`、`LivenessStore`、`LivenessGc`）。
+6. ✅ A/B/C/E 用真库集成测试（`*Liveness*IT`），D 用 `scripts/issue-12-protocol-check.sh`（curl）。
+
+## 12. 实现注记（2026-12-12）
+
+### 12.1 锁与序列化点
+
+- 锚行用 **`cid_liveness` 的 `(user_id, cid)` 行**：写、retire、GC 回收都先 `SELECT ... FOR UPDATE`
+  锁它。同一 cid 串行、不同 cid 并行；GC 的跨 cid 回收只锁各自那一行。
+- `slot_incarnation` 的「解析或新建」在锁内完成；`retired=0` 的 live 行在 `(cid_id, sid)` 内
+  由这层锁保证至多一个（没有额外唯一索引，因为 MySQL 无法对「条件唯一」建键）。
+
+### 12.2 incarnation 编号
+
+- `incarnation` 直接取新建行的自增 `id`（全局单调、删除后不复用）。
+- 没有用设计注记里的 `max+1`：retired 行被 GC 删掉后 `max+1` 会复用编号，
+  破坏「`(cid_id, sid)` 内单调」。
+
+### 12.3 同名 cid 删除再注册
+
+- 库里旧身份的 `cid_liveness` 行可能还在等 GC，而控制面已经给了新 `cid_id`。
+  写路径在锁内**再问一次控制面**：控制面已换身份 → 旧身份确定已死，就地清掉它的数据
+  （子 → 父），再把 liveness 行换成新身份；控制面仍返回库里的旧身份 → 说明本次读到的是
+  过期答案，继续用库里的。GC 的删除也在事务内复核，避免误删重新注册后的新身份。
+
+### 12.4 迁移与回填
+
+- V9 只拆旧主键、加唯一键/索引，`incarnation_id` 保持可空：Flyway 先跑、`LivenessBackfill`
+  再回填，老库启动时不能假设列已有值。老库里的孤儿 slot 由回填直接清理（启动即清理）。
+- 回填遇到「cp 已分配新 cid_id、dp 还是旧身份」时先回收旧身份再落新行，否则改
+  `cid_liveness.cid_id` 会被 `slot_incarnation` 外键拒绝。
+
+### 12.5 版本号（已实现）
+
+- `slot_version.id` 仍是内部自增主键（checkpoint/delta 引用）；新增 `slot_version.version`，
+  **每个 incarnation 内从 1 开始单调递增**，V11 迁移把存量行的版本回填为原全局 id（旧版本号不变）。
+- `base_version` 同时从内部 id 改成同 incarnation 的公开版本号。
+- 协议：PUT 返回 `{version, incarnation}`；GET/筛选/变更帧都带 `incarnation`；
+  `ETag` / `X-*-Version` 用 `"<incarnation>:<version>"`。客户端比较 `(incarnation, version)` 元组。
+- `409 slot_deleting`：按 §10.3 忽略，代码里本来就没有这个状态。
+
+### 12.6 后续修正（2026-12-12 评论）
+
+- **`slot_heat` 按名字聚合**：同一个 sid 删除后重建仍算同一个 slot，热力图不按 incarnation
+  区分；V10 把表重建回 `(user_id, cid, sid, day)` 主键，同一名字/同一天的多行按 hits 求和。
+  回收 incarnation 时不删热力；只有整个 cid 身份回收时才随身份清掉。
+- **配额不提前释放**：retired 但尚未被 GC 回收的数据仍占物理空间，仍计入 `total_bytes`；
+  GC 删掉后才下降（issue #12 B7）。
+- **旧身份迟到写**：同名 cid 删除再注册后，一笔仍携带旧 cid_id 的写如果控制面已经返回新身份，
+  直接 `404 cid_not_found` 放弃，绝不把旧数据写进新身份（B8）。
+

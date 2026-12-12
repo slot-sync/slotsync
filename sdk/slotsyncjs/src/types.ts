@@ -4,6 +4,7 @@ export type SlotValue = string | Uint8Array;
 export interface SlotMeta {
   sid: string;
   version: number;
+  incarnation: number;
   size: number;
   updated_at: string;
 }
@@ -48,7 +49,7 @@ export interface SlotSyncOptions {
   cid: string;
   /** Policy overrides merged with SDK defaults before authorize. */
   policy?: PolicyConfig;
-  /** Reconciliation poll interval in milliseconds. */
+  /** Reconnect backoff base; subscriptions use conditional single-slot reads. */
   pollInterval?: number;
   /**
    * Token injection mode (e.g. WebUI). When accessToken is supplied, the SDK

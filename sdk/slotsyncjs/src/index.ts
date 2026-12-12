@@ -27,6 +27,8 @@ export type {
 } from './types.js';
 export type { AuthStatus } from './auth.js';
 export type { SlotSyncEventMap, SlotSyncEventName, SlotSyncListener } from './events.js';
+export type { VersionRef } from './version.js';
+export { compareVersions, parseVersionToken, versionEquals, versionToken } from './version.js';
 export { DEFAULT_POLICY } from './policy-config.js';
 
 export interface SlotSync {

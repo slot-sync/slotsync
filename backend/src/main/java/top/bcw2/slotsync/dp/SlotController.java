@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -23,6 +24,7 @@ import top.bcw2.slotsync.policy.LazyRetentionScanner;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
+import top.bcw2.slotsync.storage.VersionRef;
 
 /// 数据面 slot 读写（protocol-v1.md §1）。
 ///
@@ -75,7 +77,7 @@ public class SlotController {
         return CidScopes.isCid(cid) && this.cidChecker.exists(user, cid);
     }
 
-    /// 盲写，返回新版本号。
+    /// 盲写，返回新版本号 `{version, incarnation}`。
     @SuppressWarnings("deprecation")
     @PutMapping("/{sid}")
     public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
@@ -91,14 +93,26 @@ public class SlotController {
             return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                     .body(new ApiError("payload_too_large", "slot content exceeds " + maxSlotBytes + " bytes"));
         }
-        long version = storage.put(user, cid, sid, content);
+        VersionRef version;
+        try {
+            version = storage.put(user, cid, sid, content);
+        } catch (top.bcw2.slotsync.storage.CidGoneException ex) {
+            // 检查之后、落库之前命名空间被删：与「一开始就不存在」同样按 404 返回。
+            return cidNotFound();
+        }
         this.events.upsert(user, cid, sid, version);
-        return ResponseEntity.ok(java.util.Map.of("version", version));
+        return ResponseEntity.ok(java.util.Map.of(
+                "version", version.version(),
+                "incarnation", version.incarnation()));
     }
 
-    /// 读当前值；`ETag` = 版本号。
+    /// 读当前值；`ETag` = `"<incarnation>:<version>"`。
+    ///
+    /// 支持 `If-None-Match` 条件读（issue #46）：客户端带本地 ETag，值没变直接 `304`，
+    /// 单对象条件读替代整轮列表对账。
     @GetMapping("/{sid}")
-    public ResponseEntity<?> get(@PathVariable String cid, @PathVariable String sid) {
+    public ResponseEntity<?> get(@PathVariable String cid, @PathVariable String sid,
+            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch) {
         String user = currentUser();
         if (!cidExists(user, cid)) {
             return cidNotFound();
@@ -110,10 +124,39 @@ public class SlotController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(new ApiError("slot_not_found", "slot does not exist"));
         }
+        VersionRef version = value.version();
+        if (matchesIfNoneMatch(ifNoneMatch, version)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .eTag(version.token())
+                    .build();
+        }
         return ResponseEntity.ok()
-                .header("ETag", String.valueOf(value.version()))
+                .eTag(version.token())
+                .header("X-Version", String.valueOf(version.version()))
+                .header("X-Incarnation", String.valueOf(version.incarnation()))
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(value.content() == null ? new byte[0] : value.content());
+    }
+
+    /// `If-None-Match` 可以是列表、`*`，也可以带 `W/` / 引号；逐项与当前版本比较。
+    private static boolean matchesIfNoneMatch(String header, VersionRef current) {
+        if (header == null || header.isBlank()) {
+            return false;
+        }
+        for (String candidate : header.split(",")) {
+            String trimmed = candidate.trim();
+            if ("*".equals(trimmed)) {
+                return true;
+            }
+            try {
+                if (VersionRef.parse(trimmed).equals(current)) {
+                    return true;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // 非法 / 旧格式 ETag：按不匹配处理，正常回 200。
+            }
+        }
+        return false;
     }
 
     /// 删除该 slot 全部数据（幂等：无论是否存在均 204）。

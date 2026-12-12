@@ -17,7 +17,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
-import top.bcw2.slotsync.cp.TombstoneRepository;
 import top.bcw2.slotsync.cp.session.SessionService;
 import top.bcw2.slotsync.cp.token.TokenRepository;
 import top.bcw2.slotsync.storage.SlotPage;
@@ -41,7 +40,7 @@ class ClientServiceStatsTest {
             action.accept(null);
             return null;
         }).when(tx).executeWithoutResult(any());
-        this.service = new ClientService(this.clients, mock(TokenRepository.class), mock(TombstoneRepository.class),
+        this.service = new ClientService(this.clients, mock(TokenRepository.class),
                 mock(SessionService.class), tx, this.storage, new ObjectMapper());
     }
 

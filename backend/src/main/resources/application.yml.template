@@ -39,9 +39,11 @@ slotsync:
     max-object-bytes: 65536 # 单 slot 上限（64 KiB），超限 413
     max-user-bytes: 67108864 # 用户总配额（64 MiB），超限 507
   gc:
-    # 删除墓碑的 GC 周期：控制面删除 cid/账号后，数据面残留最长一个周期内被回收。
-    tombstone-interval-ms: 600000
-    tombstone-initial-delay-ms: 60000 # 启动后先等一会儿再跑，避开启动高峰
+    # 数据面 liveness GC 周期：控制面删除 cid/账号后，数据面残留最长一个周期内被回收。
+    liveness-interval-ms: 600000
+    liveness-initial-delay-ms: 60000 # 启动后先等一会儿再跑，避开启动高峰
+    # 单轮最多回收的 retired incarnation 数（避免一轮 GC 长时间占锁）
+    liveness-max-incarnations-per-round: 1000
     # 保留策略稀疏化周期（checkpoint 晋升 + 内容回收）
     retention-interval-ms: 3600000
     retention-initial-delay-ms: 120000
@@ -49,6 +51,38 @@ slotsync:
     allowed-origins:
       - http://127.0.0.1:5173
       - http://localhost:5173
+  security:
+    # p2 安全套件：开关 + 阈值（需求项，见 control-plane-v1.md §1/§5）
+    email-verification-required: false # true = 注册后 pending，点邮件链接才激活；关闭时注册即 active
+    verification-token-ttl: 24h
+    verification-resend-limit: 3 # 同一账号在窗口内最多请求几次验证信，超限 429
+    verification-resend-window: 1h
+    reset-token-ttl: 1h
+    reset-resend-limit: 3 # 重置信重发上限
+    reset-resend-window: 1h
+    ip-max-attempts: 20 # 单 IP 在窗口内允许的认证失败次数，超限 423 login_locked
+    ip-window: 15m
+    account-max-failures: 5 # 单账号连续失败多少次后锁定
+    lockout-duration: 15m # 锁定时长；lockout-auto-release=false 时表示「锁定直到运维手工解锁」
+    lockout-auto-release: true
+    webui-base-url: http://127.0.0.1:5173 # 邮件里的验证/重置链接指到这里
+    operator-token: "" # 运维解锁令牌；空串 = /cp/v1/management/** 关闭（404）
+    client-ip-header: X-Forwarded-For
+    trust-client-ip-header: false # 直连部署必须 false；反代后面为 true（见 deployment/reverse-proxy.md）
+  passkey:
+    rp-id: 127.0.0.1 # WebAuthn RP ID，必须与部署域名一致；改了已注册凭证全部失效
+    rp-name: SlotSync
+    origins:
+      - http://127.0.0.1:5173
+    challenge-ttl: 5m
+  mail:
+    mode: console # console：验证/重置信打到日志（开发默认）；smtp：走 SMTP_HOST
+    from: SlotSync <no-reply@localhost>
+    smtp-host: 127.0.0.1
+    smtp-port: 25
+    smtp-username: ""
+    smtp-password: ""
+    starttls: false
 
 management:
   endpoints:

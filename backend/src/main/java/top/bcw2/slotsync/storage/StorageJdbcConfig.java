@@ -10,6 +10,9 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import top.bcw2.slotsync.cp.client.ClientRepository;
+import top.bcw2.slotsync.oauth.QuotaProperties;
+
 /// 数据面 JDBC 组件（dp 库专用）。
 ///
 /// Boot 的 JdbcTemplate / TransactionManager 自动配置因存在两个 DataSource
@@ -33,9 +36,24 @@ public class StorageJdbcConfig {
         return new TransactionTemplate(dpTransactionManager);
     }
 
+    /// liveness / incarnation 的 SQL 收口，写路径与 GC 共用。
+    @Bean
+    public LivenessStore livenessStore(@Qualifier("dpJdbcTemplate") JdbcTemplate dpJdbcTemplate) {
+        return new LivenessStore(dpJdbcTemplate);
+    }
+
+    /// 写路径的控制面身份查询（issue #12）：每次写都重新问 `client_namespace`。
+    @Bean
+    public CidIdentitySource cidIdentitySource(ClientRepository clientRepository) {
+        return clientRepository::cidId;
+    }
+
     @Bean
     public SlotStorage slotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate,
-            SlotCache slotCache) {
-        return new CachingSlotStorage(new JdbcSlotStorage(dpJdbcTemplate, dpTransactionTemplate), slotCache);
+            SlotCache slotCache, QuotaProperties quota, LivenessStore livenessStore,
+            CidIdentitySource cidIdentitySource) {
+        return new CachingSlotStorage(
+                new JdbcSlotStorage(dpJdbcTemplate, dpTransactionTemplate, quota, livenessStore, cidIdentitySource),
+                slotCache);
     }
 }

@@ -1,9 +1,27 @@
 import type { SlotCache, CachedSlot } from './cache.js';
 import type { HttpClient } from './http.js';
+import { versionEquals, versionToken, type VersionRef } from './version.js';
 import { decompressPatch } from './zstd.js';
 import type { SlotListResponse, SlotValue } from './types.js';
 
 export type SlotDispatch = (sid: string, value: Uint8Array | null) => void;
+
+/** Upgrade cache entries written before versions carried an incarnation. */
+function normalizeVersion(value: unknown): VersionRef {
+  if (typeof value === 'number') {
+    return { incarnation: 0, version: value };
+  }
+  if (value !== null && typeof value === 'object') {
+    const candidate = value as { incarnation?: unknown; version?: unknown };
+    if (typeof candidate.version === 'number') {
+      return {
+        incarnation: typeof candidate.incarnation === 'number' ? candidate.incarnation : 0,
+        version: candidate.version,
+      };
+    }
+  }
+  return { incarnation: 0, version: 0 };
+}
 
 function toBytes(value: SlotValue): Uint8Array {
   return typeof value === 'string' ? new TextEncoder().encode(value) : value;
@@ -57,9 +75,11 @@ export class DataApi {
   }
 
   async delete(sid: string): Promise<void> {
+    const existed = await this.readCache(sid);
     await this.http.deleteSlot(sid);
     await this.deleteCache(sid);
-    this.dispatch(sid, null);
+    // A repeated delete (cache already gone) does not fire a second callback.
+    if (existed) this.dispatch(sid, null);
   }
 
   async list(range?: { start: number; end: number }): Promise<SlotListResponse> {
@@ -72,17 +92,22 @@ export class DataApi {
   }
 
   /** Locally cached version for a slot, or null when it is not cached. */
-  async cachedVersion(sid: string): Promise<number | null> {
+  async cachedVersion(sid: string): Promise<VersionRef | null> {
     const entry = await this.readCache(sid);
     return entry ? entry.version : null;
   }
 
-  /** Fetch one slot, update the cache, and notify subscribers on a version change. */
-  refreshSlot(sid: string): Promise<CachedSlot | null> {
+  /**
+   * Fetch one slot, update the cache, and notify subscribers on a version change.
+   *
+   * @param suppressDeletedCallback used for the first read of a fresh subscription:
+   *   a slot that was deleted before the subscription produces no callback.
+   */
+  refreshSlot(sid: string, suppressDeletedCallback = false): Promise<CachedSlot | null> {
     const existing = this.inflight.get(sid);
     if (existing) return existing;
 
-    const pending = this.fetchAndCache(sid).finally(() => {
+    const pending = this.fetchAndCache(sid, suppressDeletedCallback).finally(() => {
       this.inflight.delete(sid);
     });
     this.inflight.set(sid, pending);
@@ -104,20 +129,20 @@ export class DataApi {
     this.dispatch(sid, null);
   }
 
-  private async fetchAndCache(sid: string): Promise<CachedSlot | null> {
+  private async fetchAndCache(sid: string, suppressDeletedCallback: boolean): Promise<CachedSlot | null> {
     const previous = await this.readCache(sid);
     const entry = await this.fetchEntry(sid, previous);
 
     if (!entry) {
       if (previous) {
         await this.deleteCache(sid);
-        this.dispatch(sid, null);
+        if (!suppressDeletedCallback) this.dispatch(sid, null);
       }
       return null;
     }
 
     await this.writeCache(entry);
-    if (!previous || previous.version !== entry.version) {
+    if (!previous || !versionEquals(previous.version, entry.version)) {
       this.dispatch(sid, entry.value);
     }
     return entry;
@@ -134,7 +159,7 @@ export class DataApi {
         const value = await decompressPatch(patch.body, previous.checkpointValue);
         return {
           sid,
-          version: patch.valueVersion ?? previous.version + 1,
+          version: patch.valueVersion ?? previous.version,
           value,
           size: value.byteLength,
           updated_at: new Date().toISOString(),
@@ -143,18 +168,22 @@ export class DataApi {
         };
       }
       if (patch.body) {
-        return this.withCheckpoint(sid, patch.valueVersion ?? previous.version + 1, patch.body);
+        return this.withCheckpoint(sid, patch.valueVersion ?? previous.version, patch.body);
       }
     }
 
-    const fetched = await this.http.getSlot(sid);
+    const fetched = await this.http.getSlot(
+      sid,
+      previous ? versionToken(previous.version) : undefined,
+    );
     if (!fetched) return null;
+    if (fetched.notModified) return previous;
     return this.withCheckpoint(sid, fetched.version, fetched.value);
   }
 
   /** Full value + the current checkpoint, so the next refresh can use the delta path. */
-  private async withCheckpoint(sid: string, version: number, value: Uint8Array): Promise<CachedSlot> {
-    let checkpoint: { version: number; body: Uint8Array } | null = null;
+  private async withCheckpoint(sid: string, version: VersionRef, value: Uint8Array): Promise<CachedSlot> {
+    let checkpoint: { version: VersionRef; body: Uint8Array } | null = null;
     try {
       checkpoint = await this.http.checkpointSlot(sid);
     } catch {
@@ -173,7 +202,16 @@ export class DataApi {
 
   private async readCache(sid: string): Promise<CachedSlot | null> {
     try {
-      return await this.cache.get(sid);
+      const entry = await this.cache.get(sid);
+      if (!entry) return null;
+      return {
+        ...entry,
+        version: normalizeVersion(entry.version),
+        checkpointVersion:
+          entry.checkpointVersion === undefined
+            ? undefined
+            : normalizeVersion(entry.checkpointVersion),
+      };
     } catch {
       return null;
     }
