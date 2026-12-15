@@ -72,13 +72,10 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 
 ## 5. 配置系统
 
-- **服务端自身参数可配置**：**p1 只支持 yaml**（json/toml 后补，解析层预留多格式接口）；默认值在实现配置解析时取合理值，不预先定初值。**cid 策略不在此列：服务端不预设初值，写入必须传入完整 policy**。
-- **合并语义**（参考 mix-space-lts/core `apps/core/src/modules/configs/configs.service.ts`，借语义不借存储形态）：
-  1. 生成默认配置；
-  2. 用户配置逐 section 浅合并覆盖默认值；
-  3. **数组整体替换，不合并**；
-  4. 读取收口在单一入口，配置变更后缓存失效重载。
-- 覆盖范围：GC 扫描 cron 周期、配额/限流阈值、OAuth client 预注册表等。cid 策略与客户端轮询间隔不在服务端配置范围。
+- **默认值内联在代码**：默认值唯一来源是各 `@ConfigurationProperties` 类的 Java 字段初始值；`application.yml.template` 中 `# >>> generated` 之后的 `slotsync.*` 区块由 `./gradlew generateConfigTemplate` 从代码默认值生成，`./gradlew checkConfigTemplate` 在 CI 中校验模板与生成结果一致（不一致则失败）。template 的语义即「全默认配置」，可作为配置修改基准或供审计。
+- **配置属于框架还是应用的判据**：**配置的语义生命周期属于本应用**（db、redis、业务参数等）→ 收进 `slotsync.*`（生成区）；**属于上游框架**（`server.servlet.session`、`management`/actuator 等）→ 手写保留在 template 前置区块。
+- **配置命名空间**：db、resid 按 cp/dp 分（`slotsync.dp.db/redis.*` / `slotsync.cp.db/redis.*`）
+- 覆盖范围：GC/保留扫描周期、配额/限流阈值、OAuth client 预注册表、数据库/Redis 连接参数等。cid 策略与客户端轮询间隔不在服务端配置范围。
 
 ## 6. 技术栈
 

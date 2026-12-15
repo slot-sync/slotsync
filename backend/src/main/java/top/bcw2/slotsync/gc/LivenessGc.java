@@ -5,11 +5,10 @@ import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import top.bcw2.slotsync.config.GcProperties;
 import top.bcw2.slotsync.dp.CidChecker;
 import top.bcw2.slotsync.storage.LivenessStore;
 import top.bcw2.slotsync.storage.LivenessStore.CidIdentity;
@@ -44,11 +43,11 @@ public class LivenessGc {
     private final int maxIncarnationsPerRound;
 
     public LivenessGc(LivenessStore liveness, CidChecker cidChecker, TransactionTemplate dpTransactionTemplate,
-            @Value("${slotsync.gc.liveness-max-incarnations-per-round:1000}") int maxIncarnationsPerRound) {
+            GcProperties gcProperties) {
         this.liveness = liveness;
         this.cidChecker = cidChecker;
         this.tx = dpTransactionTemplate;
-        this.maxIncarnationsPerRound = maxIncarnationsPerRound;
+        this.maxIncarnationsPerRound = gcProperties.getLivenessMaxIncarnationsPerRound();
     }
 
     /// 回收一轮：先清死身份，再清用户已删除的 slot。
@@ -87,9 +86,9 @@ public class LivenessGc {
 
     /// 定时驱动：一个 GC 周期跑一轮（默认 10 分钟，见 `slotsync.gc.liveness-interval-ms`）。
     ///
+    /// 调度注册见 [top.bcw2.slotsync.config.GcSchedulingConfig]。
+    ///
     /// 定时任务里吞掉异常：GC 挂掉不该拖垮整个应用；失败的身份还在，下轮继续。
-    @Scheduled(fixedDelayString = "${slotsync.gc.liveness-interval-ms:600000}",
-            initialDelayString = "${slotsync.gc.liveness-initial-delay-ms:60000}")
     public void scheduledPurge() {
         try {
             PurgeReport report = purgeOnce();

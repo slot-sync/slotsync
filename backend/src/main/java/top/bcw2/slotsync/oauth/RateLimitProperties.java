@@ -17,6 +17,9 @@ public class RateLimitProperties {
     /// 补充窗口（默认 1 分钟，即 120 次/分钟）。
     private Duration refillPeriod = Duration.ofMinutes(1);
 
+    /// 管理员是否豁免限流桶（尚未接入 RateLimitFilter）
+    private boolean exemptAdmin = false;
+
     public long getCapacity() {
         return capacity;
     }
@@ -31,5 +34,13 @@ public class RateLimitProperties {
 
     public void setRefillPeriod(Duration refillPeriod) {
         this.refillPeriod = refillPeriod;
+    }
+
+    public boolean isExemptAdmin() {
+        return exemptAdmin;
+    }
+
+    public void setExemptAdmin(boolean exemptAdmin) {
+        this.exemptAdmin = exemptAdmin;
     }
 }

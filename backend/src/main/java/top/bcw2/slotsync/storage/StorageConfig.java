@@ -5,13 +5,14 @@ import javax.sql.DataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import org.flywaydb.core.Flyway;
 
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /// 双 DataSource + 双 Flyway
 ///
-/// 连接参数为 dev literal（与 scripts/dev-up.sh 建的库/账号一致）；
-/// 配置化属 2b，届时本类换成配置绑定，业务代码无感。
+/// 连接参数来自 `slotsync.dp.db.*` / `slotsync.cp.db.*`（见 [DpDbProperties]、[CpDbProperties]）。
 ///
 /// 三个必须显式处理的点（2a 实证项）：
 ///
@@ -28,45 +29,49 @@ import org.springframework.context.annotation.Configuration;
 ///
 /// 任何端点只写一个库；跨边界的删除靠数据面 liveness GC 异步回收，不使用跨 schema 事务（§4.1 D3）。
 @Configuration
+@EnableConfigurationProperties({DpDbProperties.class, CpDbProperties.class})
 public class StorageConfig {
 
-    // dev literal（2b 换配置绑定）
-    private static final String JDBC_BASE = "jdbc:mysql://127.0.0.1:3306/";
-    private static final String USERNAME = "slotsync";
-    private static final String PASSWORD = "slotsync-dev";
-
     @Bean
-    public DataSource dpDataSource() {
-        return hikari(JDBC_BASE + "slotsync_dp", "slotsync-dp");
+    public DataSource dpDataSource(DpDbProperties properties) {
+        return hikari(properties, "slotsync-dp");
     }
 
     @Bean
-    public DataSource cpDataSource() {
-        return hikari(JDBC_BASE + "slotsync_cp", "slotsync-cp");
+    public DataSource cpDataSource(CpDbProperties properties) {
+        return hikari(properties, "slotsync-cp");
     }
 
-    private static HikariDataSource hikari(String jdbcUrl, String poolName) {
+    private static HikariDataSource hikari(DpDbProperties properties, String poolName) {
+        return hikari(properties.getJdbcUrl(), properties.getUsername(), properties.getPassword(), poolName);
+    }
+
+    private static HikariDataSource hikari(CpDbProperties properties, String poolName) {
+        return hikari(properties.getJdbcUrl(), properties.getUsername(), properties.getPassword(), poolName);
+    }
+
+    private static HikariDataSource hikari(String jdbcUrl, String username, String password, String poolName) {
         HikariDataSource ds = new HikariDataSource();
         ds.setJdbcUrl(jdbcUrl);
-        ds.setUsername(USERNAME);
-        ds.setPassword(PASSWORD);
+        ds.setUsername(username);
+        ds.setPassword(password);
         ds.setPoolName(poolName);
         return ds;
     }
 
     @Bean(initMethod = "migrate")
-    public Flyway dpFlyway() {
+    public Flyway dpFlyway(@Qualifier("dpDataSource") DataSource dpDataSource) {
         return Flyway.configure()
-                .dataSource(dpDataSource())
+                .dataSource(dpDataSource)
                 .locations("classpath:db/migration/dp")
                 .table("flyway_schema_history_dp")
                 .load();
     }
 
     @Bean(initMethod = "migrate")
-    public Flyway cpFlyway() {
+    public Flyway cpFlyway(@Qualifier("cpDataSource") DataSource cpDataSource) {
         return Flyway.configure()
-                .dataSource(cpDataSource())
+                .dataSource(cpDataSource)
                 .locations("classpath:db/migration/cp")
                 .table("flyway_schema_history_cp")
                 .load();

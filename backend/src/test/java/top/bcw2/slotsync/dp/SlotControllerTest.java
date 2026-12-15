@@ -40,7 +40,8 @@ class SlotControllerTest {
         storage = new FakeStorage();
         QuotaProperties quotaProperties = new QuotaProperties();
         quotaProperties.setMaxObjectBytes(1_048_576);
-        controller = new SlotController(storage, new MockCidChecker(), quotaProperties, mock(LazyRetentionScanner.class), mock(ChangeEventPublisher.class));
+        controller = new SlotController(storage, new MockCidChecker(), quotaProperties,
+                new DpListProperties(), mock(LazyRetentionScanner.class), mock(ChangeEventPublisher.class));
         SecurityContextHolder.getContext()
                 .setAuthentication(new UsernamePasswordAuthenticationToken("u", "", List.of()));
     }
@@ -85,7 +86,7 @@ class SlotControllerTest {
         // 控制面删 cid 后命名空间就没了；迟到的写入必须 404，不能落进已删除的命名空间。
         QuotaProperties quotaProperties = new QuotaProperties();
         controller = new SlotController(storage, new MockCidChecker().deny("gone"), quotaProperties,
-                mock(LazyRetentionScanner.class), mock(ChangeEventPublisher.class));
+                new DpListProperties(), mock(LazyRetentionScanner.class), mock(ChangeEventPublisher.class));
 
         assertEquals(404, controller.put("gone", "s1", new byte[0]).getStatusCode().value());
         assertEquals(404, controller.get("gone", "s1", null).getStatusCode().value());

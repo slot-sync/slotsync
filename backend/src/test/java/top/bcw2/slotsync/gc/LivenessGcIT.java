@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import top.bcw2.slotsync.config.GcProperties;
 import top.bcw2.slotsync.dp.NamespaceCidChecker;
 import top.bcw2.slotsync.it.TestDatabases;
 import top.bcw2.slotsync.storage.JdbcSlotStorage;
@@ -40,7 +41,7 @@ class LivenessGcIT {
         this.db.migrateDp();
         this.storage = this.db.storage();
         this.gc = new LivenessGc(this.db.liveness(),
-                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), 1000);
+                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties());
     }
 
     @AfterAll

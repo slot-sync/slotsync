@@ -27,7 +27,16 @@ public class OAuthProperties {
     /// 授权服务器 issuer（出现在 discovery 文档与 token 元数据）；留空则端点使用相对路径。
     private String issuer;
 
-    private List<Client> clients = new ArrayList<>();
+    /// 预注册客户端表，默认含 WebUI dev server
+    private List<Client> clients = new ArrayList<>(List.of(defaultWebuiClient()));
+
+    private static Client defaultWebuiClient() {
+        Client webui = new Client();
+        webui.setClientId("webui");
+        webui.setClientName("SlotSync WebUI");
+        webui.setRedirectUris(new ArrayList<>(List.of("http://127.0.0.1:5173/oauth/callback")));
+        return webui;
+    }
 
     public Duration getAccessTokenTtl() {
         return accessTokenTtl;

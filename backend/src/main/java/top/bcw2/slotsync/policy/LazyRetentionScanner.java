@@ -4,8 +4,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+
+import top.bcw2.slotsync.config.GcProperties;
 
 /// 懒扫描补算（policy-spec-v1.md §2 / issue #14）。
 ///
@@ -25,12 +26,12 @@ public class LazyRetentionScanner {
 
     public LazyRetentionScanner(CidPolicySource policySource, PolicySpecV1 policyParser,
             RetentionScanCoordinator coordinator, RetentionScanStateStore scanState,
-            @Value("${slotsync.gc.retention-interval-ms:3600000}") long cronPeriodMs) {
+            GcProperties gcProperties) {
         this.policySource = policySource;
         this.policyParser = policyParser;
         this.coordinator = coordinator;
         this.scanState = scanState;
-        this.cronPeriodMs = cronPeriodMs;
+        this.cronPeriodMs = gcProperties.getRetentionIntervalMs();
     }
 
     /// 数据面读路径调用：只在 window 短于 cron 周期且已 due 时补算一轮。
