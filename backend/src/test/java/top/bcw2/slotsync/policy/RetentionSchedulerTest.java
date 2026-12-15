@@ -37,8 +37,9 @@ class RetentionSchedulerTest {
     @Test
     void appliesPolicyPerCidAndSkipsInvalidPolicy() {
         FakeStorage storage = new FakeStorage();
-        storage.add("u1", "c1", "s1", 1, Instant.parse("2026-12-08T00:00:00Z"));
-        storage.add("u1", "c1", "s1", 2, Instant.parse("2026-12-08T02:00:00Z")); // latest
+        Instant now = Instant.now();
+        storage.add("u1", "c1", "s1", 1, now.minusSeconds(3 * 3600));
+        storage.add("u1", "c1", "s1", 2, now.minusSeconds(3600)); // latest
         RetentionScheduler scheduler = new RetentionScheduler(
                 new FakePolicies(List.of(
                         new CidPolicyEntry("u1", "c1", validPolicy()),
