@@ -28,6 +28,7 @@ export default defineConfig({
         },
       },
       '/cp': { target: gateway, changeOrigin: false },
+      '/dp': { target: gateway, changeOrigin: false },
     },
   },
   test: {

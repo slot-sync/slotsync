@@ -7,23 +7,27 @@
 
 | 路径 | 作用 |
 |---|---|
-| `src/App.svelte` | 按 `location.pathname` 分派：`/oauth2/consent` → 授权视图，其余 → 登录/注册视图 |
+| `src/App.svelte` | 按 `location.pathname` 分派：`/oauth2/consent` → 授权视图，`/dashboard` → 管理控制台，`/forgot-password` 等 → 账号自助页，其余 → 登录/注册视图 |
 | `src/views/AuthView.svelte` | 登录/注册表单；有 `continue` 时先展示"某应用正在申请什么权限" |
 | `src/views/ConsentView.svelte` | 按 cid 勾选授权点、预览/改写策略、批准或拒绝；已登记的 cid 显示"沿用已保存的策略"徽标且不提供策略编辑 |
+| `src/views/DashboardView.svelte` | 管理控制台入口，按选项卡加载概览、空间、槽位、设备令牌、登录会话与账号面板；邮箱未验证时弹提示模态 |
+| `src/views/*Panel.svelte` | 各面板：用量/热力图、空间与策略、槽位（经 slotsyncjs SDK 读写数据面）、设备令牌吊销、会话踢出、账号安全与 passkey |
+| `src/views/ForgotPasswordView.svelte` 等 | 密码重置、邮箱验证/改邮箱确认等邮件链接页面 |
 | `src/lib/api.ts` | `requestJson` / `ApiError`：统一错误体 `{error, message}`、同源 cookie |
 | `src/lib/account.ts` | `/cp/v1/account/*` 调用与密码策略预校验 |
+| `src/lib/control.ts` | 控制面列表/用量/热力图/令牌/会话/passkey 调用；列表先取 total 再全量拉取 |
+| `src/lib/webauthn.ts` | WebAuthn passkey 注册与登录（base64url 编解码、浏览器能力检测） |
 | `src/lib/consent.ts` | `/oauth2/consent` 的上下文、决定提交与回跳表单 |
 | `src/lib/scopes.ts` | `client:{cid}:read|write` 的解析与拼装 |
 | `src/lib/target.ts` | `continue` 目标的安全校验（只允许站内绝对路径）、authorize 参数解码 |
 | `src/lib/policy.ts` | 策略 JSON 校验（规则对齐后端 `policy/PolicySpecV1`）、默认策略 |
-| `tests/` | vitest 单测（跳转目标、scope 解析、策略校验） |
-| `webui/` | 独立演示应用（自带 `package.json`/`package-lock.json`，npm 管理、不在 pnpm workspace）：不参与本包的 lint/check/build，`eslint.config.js` 已忽略该目录 |
+| `tests/` | vitest 单测（跳转目标、scope 解析、策略校验、控制面/账号接口、passkey 编解码） |
 
 ## 2. 命令
 
 ```bash
 pnpm install                      # 仓库根目录装工作区依赖（SDK + 本应用）
-pnpm --filter slotsync-webui dev  # 本地开发服务器（/login、/register、/oauth2/consent 三个入口）
+pnpm --filter slotsync-webui dev  # 本地开发服务器（/login、/register、/oauth2/consent、/dashboard 等入口）
 pnpm --filter slotsync-webui test # vitest 单测
 pnpm --filter slotsync-webui lint # eslint
 pnpm --filter slotsync-webui check# svelte-check 类型检查
@@ -53,7 +57,7 @@ pnpm --filter slotsync-webui build   # → frontend/dist
 cd backend && ./gradlew bootJar      # → backend/build/libs/slotsync-0.0.1-SNAPSHOT.jar
 ```
 
-`backend/build.gradle.kts` 的 `copyFrontendDist` 任务把 `frontend/dist` 拷进 jar 的 `static/`，运行时由 `webui/WebUiShell` 作为 SPA 外壳下发到 `/`、`/login`、`/register` 与 `/oauth2/consent`。
+`backend/build.gradle.kts` 的 `copyFrontendDist` 任务把 `frontend/dist` 拷进 jar 的 `static/`，运行时由 `webui/WebUiShell` 作为 SPA 外壳下发到 `/`、`/login`、`/register`、`/dashboard`、账号自助页与 `/oauth2/consent`。
 后端 job 在 CI 里不装 Node 工具链，前端由独立 job 构建后把产物放回 `frontend/dist`（见 `backend/docs/deployment/ci.md`）。
 
 ## 5. 没有前端产物时
@@ -69,4 +73,3 @@ cd backend && ./gradlew bootJar      # → backend/build/libs/slotsync-0.0.1-SNA
 > 开发模式（`pnpm --filter slotsync-webui dev`）下 `/oauth2/consent` 同路径既是 SPA 页面又是 JSON 接口：
 > `vite.config.ts` 按 `Accept` 分流——文档导航（`text/html`）回落到 `index.html`，XHR（`application/json`）代理到后端。
 > 回退只对 `/oauth2/consent` 生效（`src/dev-proxy.ts` 的 `spaFallbackPath`）：`/oauth2/authorize`、`/oauth2/token` 等必须回到后端，否则 authorize 的 `state`/`policy` 参数会被回退吃掉。
-

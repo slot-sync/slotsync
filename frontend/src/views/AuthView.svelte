@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { ApiError } from '../lib/api.js';
   import { checkPassword, describeAccountError, fetchAccount, login, register } from '../lib/account.js';
   import { readAuthorizationRequest, readContinueTarget } from '../lib/target.js';
+  import { loginWithPasskey, passkeysSupported } from '../lib/webauthn.js';
 
   interface Props {
     mode: 'login' | 'register';
@@ -14,9 +16,11 @@
 
   let email = $state('');
   let password = $state('');
+  let totpCode = $state('');
+  let totpRequired = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let notice = $state<string | null>(null);
+  const passkeyAvailable = passkeysSupported();
 
   const loginHref = $derived(
     continueTarget ? `/login?continue=${encodeURIComponent(continueTarget)}` : '/login',
@@ -26,17 +30,19 @@
   );
 
   onMount(() => {
-    if (!continueTarget) return;
-    // 已经有会话就直接回到授权请求，避免用户重复登录。
+    // 已经有会话就直接回到授权请求或控制台，避免用户重复登录。
     void fetchAccount()
-      .then(() => window.location.assign(continueTarget))
+      .then(() => window.location.assign(continueTarget ?? '/dashboard'))
       .catch(() => undefined);
   });
+
+  function finishLogin(): void {
+    window.location.assign(continueTarget ?? '/dashboard');
+  }
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     error = null;
-    notice = null;
 
     const mail = email.trim();
     if (!mail) {
@@ -58,13 +64,31 @@
         // 注册接口不建立会话：注册成功后自动登录一次。
         await login(mail, password);
       } else {
-        await login(mail, password);
+        await login(mail, password, totpRequired ? totpCode.trim() : undefined);
       }
-      if (continueTarget) {
-        window.location.assign(continueTarget);
+      finishLogin();
+    } catch (cause) {
+      if (
+        mode === 'login' &&
+        cause instanceof ApiError &&
+        (cause.code === 'totp_required' || cause.message === 'totp is required')
+      ) {
+        totpRequired = true;
+        error = '该账号已开启两步验证，请输入动态码。';
         return;
       }
-      notice = mode === 'register' ? '注册成功，已自动登录。' : '登录成功。';
+      error = describeAccountError(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitPasskey(): Promise<void> {
+    error = null;
+    busy = true;
+    try {
+      await loginWithPasskey(email.trim() || undefined);
+      finishLogin();
     } catch (cause) {
       error = describeAccountError(cause);
     } finally {
@@ -109,9 +133,6 @@
     {#if error}
       <p class="message message--error" role="alert">{error}</p>
     {/if}
-    {#if notice}
-      <p class="message message--success" role="status">{notice}</p>
-    {/if}
 
     <form onsubmit={submit}>
       <div class="field">
@@ -132,10 +153,39 @@
           <p class="hint">至少 8 个字符，最长 72 字节。</p>
         {/if}
       </div>
+      {#if mode === 'login' && totpRequired}
+        <div class="field">
+          <label for="totp">两步验证动态码</label>
+          <input
+            id="totp"
+            name="totp"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            required
+            bind:value={totpCode}
+          />
+          <p class="hint">输入验证器中当前显示的 6 位动态码。</p>
+        </div>
+      {/if}
       <button class="button--primary" type="submit" disabled={busy}>
         {busy ? '处理中…' : mode === 'login' ? '登录' : '注册并登录'}
       </button>
     </form>
+
+    {#if mode === 'login'}
+      <p class="auth-links">
+        <a href={email.trim() ? `/forgot-password?email=${encodeURIComponent(email.trim())}` : '/forgot-password'}>
+          忘记密码？
+        </a>
+      </p>
+      {#if passkeyAvailable}
+        <div class="divider"><span>或</span></div>
+        <button class="button--ghost button--block" type="button" disabled={busy} onclick={submitPasskey}>
+          使用 Passkey 登录
+        </button>
+      {/if}
+    {/if}
   </main>
 
   <p class="footer">SlotSync 网关 · 数据留在你自己手里</p>

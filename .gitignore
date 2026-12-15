@@ -20,13 +20,6 @@ dump.rdb
 # 本地解包的第三方源码（.tmp-* 目录只在排查框架行为时存在，不入库）
 .tmp-*/
 
-# frontend/wenui/.gitignore
-frontend/webui/node_modules/
-frontend/webui/.tools/
-frontend/webui/.npm-cache/
-frontend/webui/dist/
-frontend/webui/.env.local
-
 # frontend/.gitignore
 frontend/node_modules/
 frontend/dist/

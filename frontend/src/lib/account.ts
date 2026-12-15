@@ -3,16 +3,20 @@ import { ApiError, requestJson } from './api.js';
 /// `/cp/v1/account/login` 与 `/register` 的返回值。
 export interface AccountSummary {
   user_id: string;
+  email_verified: boolean;
 }
 
 /// `/cp/v1/account/me` 的返回值。
 export interface Account extends AccountSummary {
   email: string;
   created_at: string;
+  totp_enabled: boolean;
 }
 
-export function login(email: string, password: string): Promise<AccountSummary> {
-  return requestJson<AccountSummary>('/cp/v1/account/login', { body: { email, password } });
+export function login(email: string, password: string, totpCode?: string): Promise<AccountSummary> {
+  const body: Record<string, string> = { email, password };
+  if (totpCode) body.totp_code = totpCode;
+  return requestJson<AccountSummary>('/cp/v1/account/login', { body });
 }
 
 export function register(email: string, password: string): Promise<AccountSummary> {
@@ -25,6 +29,61 @@ export function logout(): Promise<void> {
 
 export function fetchAccount(): Promise<Account> {
   return requestJson<Account>('/cp/v1/account/me');
+}
+
+export function verifyEmail(token: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/verify-email', { body: { token } });
+}
+
+export function resendVerification(email: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/verify-email/resend', { body: { email } });
+}
+
+export function requestPasswordReset(email: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/password-reset', { body: { email } });
+}
+
+export function confirmPasswordReset(token: string, newPassword: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/password-reset/confirm', {
+    body: { token, new_password: newPassword },
+  });
+}
+
+export function requestEmailChange(newEmail: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/email-change', { body: { new_email: newEmail } });
+}
+
+export function confirmEmailChange(token: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/email-change/confirm', { body: { token } });
+}
+
+/// 两步验证注册结果：密钥与 otpauth:// URI（供手动输入或二维码生成）。
+export interface TotpEnrollment {
+  secret: string;
+  otpauth_uri: string;
+}
+
+export function enrollTotp(): Promise<TotpEnrollment> {
+  return requestJson<TotpEnrollment>('/cp/v1/account/totp/enroll', { method: 'POST' });
+}
+
+export function activateTotp(code: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/totp/activate', { body: { code } });
+}
+
+export function disableTotp(password: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/totp/disable', { body: { password } });
+}
+
+export function changePassword(oldPassword: string, newPassword: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account/password', {
+    method: 'PUT',
+    body: { old_password: oldPassword, new_password: newPassword },
+  });
+}
+
+export function deleteAccount(password: string): Promise<void> {
+  return requestJson<void>('/cp/v1/account', { method: 'DELETE', body: { password } });
 }
 
 /// 后端密码策略（backend `cp/account/AccountService`）。
@@ -43,8 +102,25 @@ export function checkPassword(password: string): string | null {
 const ACCOUNT_ERROR_MESSAGES: Record<string, string> = {
   'email already registered': '该邮箱已注册，请直接登录。',
   'invalid email or password': '邮箱或密码不正确。',
+  'account no longer exists': '账号不存在或已失效，请重新登录。',
   'password must be at least 8 characters': `密码至少需要 ${MIN_PASSWORD_CHARS} 个字符。`,
   'password must be at most 72 bytes': `密码不能超过 ${MAX_PASSWORD_BYTES} 字节。`,
+  'email is required': '邮箱不能为空。',
+  'invalid email address': '邮箱格式不正确。',
+  'invalid or expired token': '链接无效或已过期。',
+  'invalid token for this action': '链接无效或已过期。',
+  'token expired': '链接已过期，请重新获取。',
+  'token already used': '链接已被使用。',
+  'token is required': '缺少验证令牌。',
+  'email verification is not required': '邮箱已经验证过了。',
+  'two-factor code is required for this account': '该账号已开启两步验证，请输入动态码。',
+  'invalid two-factor code': '动态码不正确。',
+  'start two-factor enrollment first': '请先开始两步验证登记。',
+  'password is incorrect': '密码不正确。',
+  'old password is incorrect': '当前密码不正确。',
+  'new address is the same as the current one': '新邮箱不能与当前邮箱相同。',
+  'verification mail resend limit reached; try again later': '验证邮件发送过于频繁，请稍后再试。',
+  'two-factor code is required': '该账号已开启两步验证，请输入动态码。',
 };
 
 /// 把后端错误翻译成中文提示；未知错误回落到后端 message。
@@ -56,5 +132,13 @@ export function describeAccountError(error: unknown): string {
   if (known) return known;
   if (error.code === 'conflict') return '该邮箱已注册，请直接登录。';
   if (error.code === 'unauthorized') return '邮箱或密码不正确。';
+  if (error.code === 'forbidden') return error.message || '当前会话无权执行此操作。';
+  if (error.code === 'login_locked') return '登录尝试次数过多，请稍后再试或联系运维解锁。';
+  if (error.code === 'totp_required') return '该账号已开启两步验证，请输入动态码。';
+  if (error.code === 'email_verification_required') return '请先验证邮箱后再继续。';
+  if (error.code === 'rate_limited' || error.code === 'too_many_requests') {
+    return '请求过于频繁，请稍后再试。';
+  }
+  if (error.code === 'mail_unavailable') return '邮件发送失败，请稍后重试。';
   return error.message || '请求失败，请稍后再试。';
 }
