@@ -5,7 +5,6 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -18,7 +17,6 @@ import top.bcw2.slotsync.storage.DpRedisProperties;
 public class RedisConfig {
 
     @Bean
-    @Primary
     public LettuceConnectionFactory dpRedisConnectionFactory(DpRedisProperties properties) {
         return connectionFactory(properties.getHost(), properties.getPort(), properties.getTimeout());
     }
