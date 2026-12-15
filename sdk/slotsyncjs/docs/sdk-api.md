@@ -7,8 +7,8 @@
 ```ts
 createSlotSync({
   gatewayUrl?,         // 同源部署下可省
-  clientId,            // OAuth 预注册 client_id（服务端 yaml 登记）
-  redirectUri,         // 应用自选的回调页 URL，须与预注册表登记值一致；SDK 不约定路径
+  clientId?,           // 可选：预注册 client_id；传入时原样使用，不触发动态注册
+  redirectUri,         // 应用自选的回调页 URL；https（loopback 可用 http），SDK 不约定路径
   cid,                 // client namespace，应用唯一 id（实例单 cid）
   policy?,             // 应用策略配置，与 SDK 内置默认值合并（section 浅合并，数组整体替换）；
                        // 合并产物经 authorize policy 扩展参数发给 WebUI 确认页，用户确认后生效
@@ -19,7 +19,10 @@ createSlotSync({
 })
 ```
 
-## 2. 认证（PKCE 流，SDK 托管跳转/回调/refresh）
+- `clientId` 缺省时使用 RFC 7591 动态注册：首次 `auth.login()` 前向 `POST {gatewayUrl}/oauth2/register` 提交 `redirect_uris: [redirectUri]`、scope 模板 `client:{cid}:read client:{cid}:write`、`token_endpoint_auth_method: "none"`、`grant_types: ["authorization_code", "refresh_token"]`、`response_types: ["code"]`；返回的 `client_id` 持久化到 localStorage 并在后续 authorize、换 token、refresh 中复用。注册结果按「网关 origin + cid + redirectUri」隔离，不同应用（不同 cid）各自注册；同一应用的所有终端用户使用同一个应用指定的 cid。并发 `login()` 共享同一次注册请求。
+- 接入步骤与完整可运行示例见 [integration.md](./integration.md)。
+
+## 2. 认证（PKCE 流 + RFC 7591 动态注册，SDK 托管跳转/回调/refresh）
 
 ```ts
 auth.login()           // 跳转 authorize（携带 policy 扩展参数）；回调后 resolve
@@ -28,9 +31,11 @@ auth.status            // 'authenticated' | 'expired' | 'anonymous'
 ```
 
 - refresh 自动续期；p1 refresh 不轮换。
-- token 存 localStorage，键含 clientId + cid；PKCE 中间态存 sessionStorage。注入模式不落持久化存储。
-- **回调路由：应用自选路径 + 预注册**——redirect_uri 由应用定（构造参数 `redirectUri`，与服务端预注册表一致），SDK 不约定硬编码路径；SDK 在构造时检测当前 URL 匹配 redirectUri 且 query 含 `code`/`state`，消费换 token，清参数（history.replaceState）后跳回发起页（发起页经 `state` 恢复）。
-- **非 p1：动态注册（RFC 7591）+ SDK 托管自动注册**——`clientId` 变可选，缺省时 SDK 首次启动调注册端点 `POST /oauth2/register`（服务端已支持：RFC 7591，public client，`token_endpoint_auth_method=none`，提交 redirectUri；见 issue #32）获取 client_id 并持久化复用；应用零改动或删一行常量，redirectUri/回调消费/数据 API 均不变。SDK 侧的自动注册与持久化仍是计划（issue #33）。
+- **动态注册（RFC 7591）**：`clientId` 可选。缺省时 SDK 在首次登录前调 `POST /oauth2/register` 注册 public client，持久化 `client_id` 并复用于 authorize、回调换 token 与 refresh；`logout()` 不删除注册。传入 `clientId` 时原样使用，不调用注册端点。注册失败抛 `SlotSyncError`（`code` 为端点返回的 RFC 7591 错误码，如 `invalid_redirect_uri`/`invalid_client_metadata`/`too_many_requests`/`not_found`，`status` 为 HTTP 状态码），不落盘，下次 `login()` 重试。
+- **token/注册存储**：token 存 localStorage；显式 `clientId` 时键仍含 clientId + cid（与 p1 一致）；动态模式用「网关 origin + cid + redirectUri」生成稳定作用域（不依赖动态 `client_id`），所以 authorize 跳转前后、刷新页面后都能命中同一份 token/PKCE/注册/缓存。PKCE 中间态存 sessionStorage；动态注册记录存 localStorage（键 `slotsync.registration.<scope>`）。注入模式不落持久化存储、不触发注册。
+- **回调路由**：redirect_uri 由应用定（构造参数 `redirectUri`；动态注册时它就是提交给 `/oauth2/register` 的 `redirect_uris`，须为 https 或 loopback http、无 fragment，且与 authorize/token 完全一致），SDK 不约定硬编码路径；SDK 在构造时检测当前 URL 匹配 redirectUri 且 query 含 `code`/`state`，用已持久化的 `client_id` 换 token，清参数（history.replaceState）后跳回发起页（发起页经 `state` 恢复）。
+- **回跳缺少注册记录的恢复**：若回调时 local/session 中的数据被清导致找不到已持久化的动态注册，SDK 清理 PKCE 与回调参数并抛出 `code: 'registration_missing'`；应用提示用户后再次调用 `auth.login()` 即可重新注册并继续登录。`localStorage` 不可写时抛 `code: 'storage_unavailable'`（动态注册需跨跳转持久化，可改用预注册 `clientId`）。
+- 完整接入步骤、网关前置条件与可运行示例见 [integration.md](./integration.md)。
 
 ## 3. 数据
 

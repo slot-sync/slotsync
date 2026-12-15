@@ -29,9 +29,9 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
   });
 }
 
-/** Database name is scoped by clientId + cid so instances never share values. */
-export function cacheDatabaseName(clientId: string, cid: string): string {
-  return `slotsync.${encodeURIComponent(clientId)}.${encodeURIComponent(cid)}`;
+/** Database name is scoped by the instance's storage scope so instances never share values. */
+export function cacheDatabaseName(scope: string): string {
+  return `slotsync.${scope}`;
 }
 
 /** Minimal IndexedDB value cache; no runtime dependency. */

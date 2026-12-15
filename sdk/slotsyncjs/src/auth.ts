@@ -2,6 +2,12 @@ import { NetworkError, SlotSyncError } from './errors.js';
 import type { SlotCache } from './cache.js';
 import type { EventBus } from './events.js';
 import type { Policy } from './types.js';
+import {
+  clientScopeTemplate,
+  registerClient,
+  type ClientRegistration,
+} from './registration.js';
+import { clientStorageScope } from './scope.js';
 
 export type AuthStatus = 'authenticated' | 'expired' | 'anonymous';
 
@@ -13,7 +19,8 @@ export interface InjectedTokens {
 
 export interface AuthOptions {
   baseUrl: string;
-  clientId: string;
+  /** Optional pre-registered client_id; omitted triggers RFC 7591 registration. */
+  clientId?: string;
   redirectUri: string;
   cid: string;
   policy: Policy;
@@ -75,15 +82,19 @@ export class AuthManager {
   private readonly injected: boolean;
   private readonly tokenKey: string;
   private readonly pkceKey: string;
+  private readonly registrationKey: string;
   private tokens: StoredTokens | null;
   private refreshPromise: Promise<boolean> | null = null;
+  private registerPromise: Promise<string> | null = null;
   private callbackError: unknown = null;
 
   constructor(options: AuthOptions) {
     this.options = options;
     this.injected = options.injected !== undefined;
-    this.tokenKey = `slotsync.token.${encodeURIComponent(options.clientId)}.${encodeURIComponent(options.cid)}`;
-    this.pkceKey = `slotsync.pkce.${encodeURIComponent(options.clientId)}.${encodeURIComponent(options.cid)}`;
+    const scope = clientStorageScope(options);
+    this.tokenKey = `slotsync.token.${scope}`;
+    this.pkceKey = `slotsync.pkce.${scope}`;
+    this.registrationKey = `slotsync.registration.${scope}`;
     this.tokens = this.injected
       ? {
           accessToken: options.injected?.accessToken ?? '',
@@ -145,6 +156,7 @@ export class AuthManager {
       if (refreshed) return;
     }
 
+    const clientId = await this.ensureClientId();
     const verifier = randomToken(32);
     const state = randomToken(32);
     const entry: PkceEntry = {
@@ -158,7 +170,7 @@ export class AuthManager {
 
     const authorizeUrl = new URL('/oauth2/authorize', this.options.baseUrl);
     authorizeUrl.searchParams.set('response_type', 'code');
-    authorizeUrl.searchParams.set('client_id', this.options.clientId);
+    authorizeUrl.searchParams.set('client_id', clientId);
     authorizeUrl.searchParams.set('redirect_uri', this.options.redirectUri);
     authorizeUrl.searchParams.set('code_challenge', await codeChallenge(verifier));
     authorizeUrl.searchParams.set('code_challenge_method', 'S256');
@@ -220,11 +232,17 @@ export class AuthManager {
     const refreshToken = this.tokens?.refreshToken;
     if (!refreshToken) return false;
 
+    const clientId = this.storedClientId();
+    if (!clientId) {
+      await this.failAuth('OAuth client registration is missing. Sign in again.');
+      return false;
+    }
+
     this.refreshPromise = (async () => {
       const response = await this.postToken({
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
-        client_id: this.options.clientId,
+        client_id: clientId,
       });
 
       if (!response.ok) {
@@ -282,13 +300,23 @@ export class AuthManager {
       });
     }
 
+    const clientId = this.storedClientId();
+    if (!clientId) {
+      this.removePkce();
+      this.clearCallbackParams();
+      throw new SlotSyncError(
+        'No stored dynamic client registration for this callback. Call auth.login() again to register and sign in.',
+        { code: 'registration_missing' },
+      );
+    }
+
     let response: Response;
     try {
       response = await this.postToken({
         grant_type: 'authorization_code',
         code,
         redirect_uri: this.options.redirectUri,
-        client_id: this.options.clientId,
+        client_id: clientId,
         code_verifier: entry.verifier,
       });
     } catch (error) {
@@ -437,6 +465,76 @@ export class AuthManager {
       });
     } catch {
       // logout() is local-first; a failed revoke must not resurrect the session.
+    }
+  }
+
+  /** Explicit client_id, or the persisted dynamic registration's id. */
+  private storedClientId(): string | null {
+    if (this.options.clientId !== undefined) return this.options.clientId;
+    return this.readStoredRegistration()?.clientId ?? null;
+  }
+
+  /**
+   * Resolve a client_id for a new authorize request, registering once via
+   * RFC 7591 when none is configured or persisted. Concurrent callers share
+   * the same in-flight registration request.
+   */
+  private async ensureClientId(): Promise<string> {
+    if (this.options.clientId !== undefined) return this.options.clientId;
+    const stored = this.readStoredRegistration();
+    if (stored) return stored.clientId;
+    if (this.registerPromise) return this.registerPromise;
+
+    this.registerPromise = (async () => {
+      const registration = await registerClient({
+        baseUrl: this.options.baseUrl,
+        redirectUri: this.options.redirectUri,
+        cid: this.options.cid,
+      });
+      this.saveRegistration(registration);
+      return registration.clientId;
+    })().finally(() => {
+      this.registerPromise = null;
+    });
+
+    return this.registerPromise;
+  }
+
+  private readStoredRegistration(): ClientRegistration | null {
+    const raw = this.localStore?.getItem(this.registrationKey);
+    if (!raw) return null;
+
+    try {
+      const parsed = JSON.parse(raw) as Partial<ClientRegistration>;
+      if (typeof parsed.clientId !== 'string' || parsed.clientId.length === 0) return null;
+      if (parsed.redirectUri !== this.options.redirectUri) return null;
+      if (parsed.scope !== clientScopeTemplate(this.options.cid)) return null;
+      return {
+        clientId: parsed.clientId,
+        redirectUri: parsed.redirectUri,
+        scope: parsed.scope,
+        registeredAt: typeof parsed.registeredAt === 'number' ? parsed.registeredAt : 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private saveRegistration(registration: ClientRegistration): void {
+    const store = this.localStore;
+    if (!store) {
+      throw new SlotSyncError(
+        'Local storage is unavailable; cannot persist dynamic client registration.',
+        { code: 'storage_unavailable' },
+      );
+    }
+    try {
+      store.setItem(this.registrationKey, JSON.stringify(registration));
+    } catch {
+      throw new SlotSyncError(
+        'Local storage is unavailable; cannot persist dynamic client registration.',
+        { code: 'storage_unavailable' },
+      );
     }
   }
 

@@ -41,8 +41,12 @@ export interface PolicyConfig {
 export interface SlotSyncOptions {
   /** Gateway origin; defaults to window.location.origin. */
   gatewayUrl?: string;
-  /** Pre-registered OAuth client_id. */
-  clientId: string;
+  /**
+   * OAuth client_id. When supplied it is used verbatim (pre-registered
+   * client). When omitted the SDK registers a public client via RFC 7591
+   * `POST /oauth2/register` on first login and reuses the persisted id.
+   */
+  clientId?: string;
   /** Registered redirect URI. The SDK does not assume a callback path. */
   redirectUri: string;
   /** Client namespace; one SDK instance is bound to one cid. */

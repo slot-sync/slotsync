@@ -7,6 +7,7 @@ import type { SlotSyncEventName, SlotSyncListener } from './events.js';
 import { SlotSyncError } from './errors.js';
 import { HttpClient } from './http.js';
 import { mergePolicy } from './policy-config.js';
+import { clientStorageScope } from './scope.js';
 import { Subscriptions, SyncEngine } from './sync.js';
 import type {
   Policy,
@@ -78,7 +79,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     });
   }
 
-  requireNonEmpty(options.clientId, 'clientId');
+  if (options.clientId !== undefined) requireNonEmpty(options.clientId, 'clientId');
   requireNonEmpty(options.redirectUri, 'redirectUri');
   requireNonEmpty(options.cid, 'cid');
 
@@ -107,7 +108,13 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
   const events = new EventBus();
   const policy = mergePolicy(options.policy);
   const baseUrl = resolveBaseUrl(options.gatewayUrl);
-  const cache = new SlotCache(cacheDatabaseName(options.clientId, options.cid));
+  const storageScope = clientStorageScope({
+    baseUrl,
+    clientId: options.clientId,
+    cid: options.cid,
+    redirectUri: options.redirectUri,
+  });
+  const cache = new SlotCache(cacheDatabaseName(storageScope));
 
   const injected =
     options.accessToken !== undefined
