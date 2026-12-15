@@ -1,5 +1,6 @@
 package top.bcw2.slotsync.policy;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,8 +38,10 @@ class RetentionSchedulerTest {
     @Test
     void appliesPolicyPerCidAndSkipsInvalidPolicy() {
         FakeStorage storage = new FakeStorage();
-        storage.add("u1", "c1", "s1", 1, Instant.parse("2026-12-08T00:00:00Z"));
-        storage.add("u1", "c1", "s1", 2, Instant.parse("2026-12-08T02:00:00Z")); // latest
+        // window 以当前时间为基准计算：用相对时间，避免固定日期在 1 周后落到 window 之外导致测试过期。
+        Instant base = Instant.now().minus(Duration.ofHours(3));
+        storage.add("u1", "c1", "s1", 1, base);
+        storage.add("u1", "c1", "s1", 2, base.plus(Duration.ofHours(2))); // latest
         RetentionScheduler scheduler = new RetentionScheduler(
                 new FakePolicies(List.of(
                         new CidPolicyEntry("u1", "c1", validPolicy()),
