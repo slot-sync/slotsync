@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import {
     activateTotp,
     changePassword,
@@ -49,8 +48,18 @@
   let newEmail = $state('');
   let deletePassword = $state('');
 
-  onMount(() => {
-    if (account.email_verified) void loadPasskeys();
+  let passkeysLoadedFor = '';
+
+  // 验证邮箱后 account.email_verified 会从 false 变成 true；此时重新拉取
+  // passkey 列表，而不是只在首次挂载时检查一次。
+  $effect(() => {
+    if (!account.email_verified) {
+      passkeysLoadedFor = '';
+      return;
+    }
+    if (passkeysLoadedFor === account.user_id) return;
+    passkeysLoadedFor = account.user_id;
+    void loadPasskeys();
   });
 
   async function loadPasskeys(): Promise<void> {

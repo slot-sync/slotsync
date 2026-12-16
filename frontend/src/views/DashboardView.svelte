@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError } from '../lib/api.js';
-  import { describeAccountError, fetchAccount, logout, type Account } from '../lib/account.js';
+  import {
+    clearPendingVerification,
+    describeAccountError,
+    fetchAccount,
+    logout,
+    readPendingVerification,
+    type Account,
+  } from '../lib/account.js';
   import {
     describeApiError,
     getHeatmap,
@@ -59,6 +66,9 @@
   let fatalError = $state<string | null>(null);
   let verificationOpen = $state(false);
   let resourcesLoaded = $state(false);
+  // 待验证账号的 `/cp/v1/account/me` 会 403，拿不到 `account`；用登录时带过来的
+  // 邮箱渲染验证界面，避免落到空白控制台。
+  let pendingEmail = $state<string | null>(readPendingVerification()?.email ?? null);
 
   onMount(() => {
     void refresh(true);
@@ -73,6 +83,7 @@
     if (cause.code === 'email_verification_required') {
       verificationOpen = true;
       if (account) account = { ...account, email_verified: false };
+      else if (pendingEmail === null) pendingEmail = readPendingVerification()?.email ?? '';
       return true;
     }
     return false;
@@ -116,6 +127,8 @@
     try {
       const me = await fetchAccount();
       account = me;
+      pendingEmail = null;
+      clearPendingVerification();
       if (!me.email_verified) {
         verificationOpen = true;
         resourcesLoaded = false;
@@ -134,6 +147,8 @@
     try {
       const me = await fetchAccount();
       account = me;
+      pendingEmail = null;
+      clearPendingVerification();
       if (!me.email_verified) return false;
       verificationOpen = false;
       await loadResources();
@@ -163,13 +178,14 @@
       sessionStorage.removeItem(TAB_KEY);
       sessionStorage.removeItem('slotsync.dashboard.cid');
       sessionStorage.removeItem('slotsync.dashboard.pendingCid');
+      clearPendingVerification();
       window.location.assign('/login');
     }
   }
 </script>
 
 <svelte:head>
-  <title>{account ? `${account.email} · ` : ''}SlotSync 控制台</title>
+  <title>{account ? `${account.email} · ` : pendingEmail ? `${pendingEmail} · ` : ''}SlotSync 控制台</title>
 </svelte:head>
 
 <div class="dashboard">
@@ -179,11 +195,15 @@
       <span>SlotSync</span>
     </a>
     <div class="dashboard__account">
-      {#if account}
-        <span class="dashboard__email">{account.email}</span>
-        <span class={account.email_verified ? 'badge badge--granted' : 'badge'}>
-          {account.email_verified ? '邮箱已验证' : '邮箱未验证'}
-        </span>
+      {#if account || pendingEmail !== null}
+        <span class="dashboard__email">{account?.email ?? pendingEmail}</span>
+        {#if account}
+          <span class={account.email_verified ? 'badge badge--granted' : 'badge'}>
+            {account.email_verified ? '邮箱已验证' : '邮箱未验证'}
+          </span>
+        {:else}
+          <span class="badge">邮箱未验证</span>
+        {/if}
       {/if}
       <button class="button--ghost button--small" type="button" disabled={refreshing} onclick={() => refresh()}>
         {refreshing ? '刷新中…' : '刷新'}
@@ -203,6 +223,23 @@
       <section class="panel-card">
         <p class="message message--error" role="alert">{fatalError}</p>
         <button class="button--primary button--inline" type="button" onclick={() => refresh(true)}>重试</button>
+      </section>
+    </main>
+  {:else if pendingEmail !== null}
+    <main class="dashboard__main dashboard__main--center">
+      <section class="panel-card">
+        <div class="panel-card__head">
+          <h2>验证邮箱</h2>
+        </div>
+        <p class="message message--error">邮箱尚未验证，数据相关功能已暂时禁用。</p>
+        {#if pendingEmail}
+          <p class="hint">验证邮件已发送至 {pendingEmail}，请查收并点击确认链接。</p>
+        {:else}
+          <p class="hint">请查收验证邮件并点击确认链接。</p>
+        {/if}
+        <button class="button--primary button--inline" type="button" onclick={() => (verificationOpen = true)}>
+          验证邮箱
+        </button>
       </section>
     </main>
   {:else if account}
@@ -268,9 +305,9 @@
   {/if}
 </div>
 
-{#if verificationOpen && account}
+{#if verificationOpen && (account || pendingEmail !== null)}
   <EmailVerificationModal
-    email={account.email}
+    email={account?.email ?? pendingEmail ?? ''}
     onClose={() => (verificationOpen = false)}
     onVerified={checkVerified}
   />

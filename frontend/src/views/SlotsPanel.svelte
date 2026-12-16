@@ -36,6 +36,11 @@
     slots.filter((slot) => slot.sid.toLowerCase().includes(query.trim().toLowerCase())),
   );
 
+  function hasOAuthCallback(): boolean {
+    const params = new URLSearchParams(window.location.search);
+    return params.has('code') || params.has('error');
+  }
+
   $effect(() => {
     if (clients.length === 0) return;
     if (!clients.some((client) => client.cid === selectedCid)) {
@@ -45,11 +50,10 @@
 
   onMount(() => {
     const pending = sessionStorage.getItem(PENDING_KEY);
-    const params = new URLSearchParams(window.location.search);
-    const hasCallback = params.has('code') || params.has('error');
+    const hasCallback = hasOAuthCallback();
     if (!selectedCid) return;
     if (pending === selectedCid || hasCallback) {
-      void connect(selectedCid);
+      void connect(selectedCid, hasCallback);
     }
   });
 
@@ -115,7 +119,7 @@
     }
   }
 
-  async function connect(targetCid = selectedCid): Promise<void> {
+  async function connect(targetCid = selectedCid, fromCallback = hasOAuthCallback()): Promise<void> {
     const cid = targetCid.trim();
     if (!cid) {
       error = '请先选择空间。';
@@ -142,7 +146,9 @@
       }
       sdk = instance;
       connectedCid = cid;
-      sessionStorage.removeItem(PENDING_KEY);
+      // 回调页上的 SDK 会为了恢复 returnTo（如 ?tab=slots）整页跳转；此时必须保留
+      // pending 标记，让跳转后的页面在 onMount 里自动完成连接。
+      if (!fromCallback) sessionStorage.removeItem(PENDING_KEY);
       await loadSlotsFor(cid);
     } catch (cause) {
       sessionStorage.removeItem(PENDING_KEY);

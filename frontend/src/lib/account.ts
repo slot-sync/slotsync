@@ -13,6 +13,65 @@ export interface Account extends AccountSummary {
   totp_enabled: boolean;
 }
 
+/// 登录响应里只有 `email_verified` 而没有邮箱；把登录页输入的邮箱与验证状态带到
+/// 控制台，这样 `/cp/v1/account/me` 因待验证返回 403 时仍能渲染验证模态。
+export interface PendingVerification {
+  email: string;
+  email_verified: false;
+}
+
+const PENDING_VERIFICATION_KEY = 'slotsync.dashboard.pendingVerification';
+
+function sessionStore(): Storage | null {
+  try {
+    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/// 记录/清除待验证账号的登录提示。已验证的账号不需要保存。
+export function rememberPendingVerification(email: string, emailVerified: boolean): void {
+  const store = sessionStore();
+  if (!store) return;
+  try {
+    if (emailVerified) {
+      store.removeItem(PENDING_VERIFICATION_KEY);
+      return;
+    }
+    const hint: PendingVerification = { email, email_verified: false };
+    store.setItem(PENDING_VERIFICATION_KEY, JSON.stringify(hint));
+  } catch {
+    // sessionStorage 不可用（隐私模式/配额满）时退回普通 fetchAccount 流程。
+  }
+}
+
+export function readPendingVerification(): PendingVerification | null {
+  const store = sessionStore();
+  if (!store) return null;
+  try {
+    const raw = store.getItem(PENDING_VERIFICATION_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const hint = parsed as { email?: unknown; email_verified?: unknown };
+    if (typeof hint.email !== 'string' || hint.email_verified !== false) return null;
+    return { email: hint.email, email_verified: false };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingVerification(): void {
+  const store = sessionStore();
+  if (!store) return;
+  try {
+    store.removeItem(PENDING_VERIFICATION_KEY);
+  } catch {
+    // 忽略存储异常。
+  }
+}
+
 export function login(email: string, password: string, totpCode?: string): Promise<AccountSummary> {
   const body: Record<string, string> = { email, password };
   if (totpCode) body.totp_code = totpCode;
