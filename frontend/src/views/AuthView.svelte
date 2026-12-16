@@ -1,7 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError } from '../lib/api.js';
-  import { checkPassword, describeAccountError, fetchAccount, login, register } from '../lib/account.js';
+  import {
+    checkPassword,
+    clearPendingVerification,
+    describeAccountError,
+    fetchAccount,
+    login,
+    register,
+    rememberPendingVerification,
+  } from '../lib/account.js';
   import { readAuthorizationRequest, readContinueTarget } from '../lib/target.js';
   import { loginWithPasskey, passkeysSupported } from '../lib/webauthn.js';
 
@@ -40,6 +48,21 @@
     window.location.assign(continueTarget ?? '/dashboard');
   }
 
+  /// Passkey 登录响应没有 `email_verified`：用 `/me` 探测一次；待验证账号会拿到
+  /// 403 `email_verification_required`，此时退回登录表单里的邮箱。
+  async function rememberPasskeyVerification(mail: string): Promise<void> {
+    try {
+      const me = await fetchAccount();
+      rememberPendingVerification(me.email, me.email_verified);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.code === 'email_verification_required') {
+        rememberPendingVerification(mail, false);
+      } else {
+        clearPendingVerification();
+      }
+    }
+  }
+
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     error = null;
@@ -62,9 +85,11 @@
       if (mode === 'register') {
         await register(mail, password);
         // 注册接口不建立会话：注册成功后自动登录一次。
-        await login(mail, password);
+        const summary = await login(mail, password);
+        rememberPendingVerification(mail, summary.email_verified);
       } else {
-        await login(mail, password, totpRequired ? totpCode.trim() : undefined);
+        const summary = await login(mail, password, totpRequired ? totpCode.trim() : undefined);
+        rememberPendingVerification(mail, summary.email_verified);
       }
       finishLogin();
     } catch (cause) {
@@ -87,7 +112,9 @@
     error = null;
     busy = true;
     try {
-      await loginWithPasskey(email.trim() || undefined);
+      const mail = email.trim();
+      await loginWithPasskey(mail || undefined);
+      await rememberPasskeyVerification(mail);
       finishLogin();
     } catch (cause) {
       error = describeAccountError(cause);

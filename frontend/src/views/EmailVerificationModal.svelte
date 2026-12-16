@@ -46,8 +46,16 @@
   <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="verify-email-title">
     <h2 id="verify-email-title">验证你的邮箱</h2>
     <p class="modal__text">
-      {email} 尚未验证。请查收验证邮件并点击其中的链接；验证完成前，空间、槽位等数据操作会被暂时禁用。
+      {#if email}
+        {email} 尚未验证。
+      {:else}
+        你的邮箱尚未验证。
+      {/if}
+      请查收验证邮件并点击其中的链接；验证完成前，空间、槽位等数据操作会被暂时禁用。
     </p>
+    {#if !email}
+      <p class="hint">登录时没有留下邮箱地址；请退出后重新登录并填写邮箱，以便重发验证邮件。</p>
+    {/if}
     {#if error}
       <p class="message message--error" role="alert">{error}</p>
     {/if}
@@ -55,7 +63,7 @@
       <p class="message message--success" role="status">{notice}</p>
     {/if}
     <div class="modal__actions">
-      <button class="button--primary" type="button" disabled={busy !== null} onclick={resend}>
+      <button class="button--primary" type="button" disabled={busy !== null || !email} onclick={resend}>
         {busy === 'resend' ? '发送中…' : '重新发送验证邮件'}
       </button>
       <button class="button--ghost" type="button" disabled={busy !== null} onclick={check}>
