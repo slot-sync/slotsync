@@ -174,7 +174,7 @@ public class OAuthServerConfiguration {
         CorsConfiguration open = new CorsConfiguration();
         open.setAllowedOrigins(List.of("*"));
         open.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        open.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "If-None-Match"));
+        open.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "If-None-Match", "If-Match"));
         open.setExposedHeaders(List.of("ETag", "Location"));
         open.setAllowCredentials(false);
         open.setMaxAge(3600L);

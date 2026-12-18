@@ -15,10 +15,15 @@ class VersionRefTest {
     }
 
     @Test
-    void parsesStrongAndWeakEtags() {
+    void parsesStrongEtags() {
         assertThat(VersionRef.parse("\"7:1\"")).isEqualTo(new VersionRef(7, 1));
-        assertThat(VersionRef.parse("W/\"7:1\"")).isEqualTo(new VersionRef(7, 1));
         assertThat(VersionRef.parse(" 7:1 ")).isEqualTo(new VersionRef(7, 1));
+    }
+
+    @Test
+    void rejectsWeakEtags() {
+        // issue #68：弱验证器不支持，一律按非法处理（不再剥离 `W/`）。
+        assertThatThrownBy(() -> VersionRef.parse("W/\"7:1\"")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

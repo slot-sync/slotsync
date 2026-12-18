@@ -3,6 +3,7 @@ import {
   CidDeletedError,
   NetworkError,
   RateLimitedError,
+  SlotSyncError,
 } from '../src/errors.js';
 import { HttpClient } from '../src/http.js';
 
@@ -123,5 +124,53 @@ describe('HttpClient', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
 
     await expect(makeClient().listSlots()).rejects.toBeInstanceOf(NetworkError);
+  });
+
+  it('sends If-Match on a conditional PUT', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ version: 2, incarnation: 1 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeClient().putSlot('a', new TextEncoder().encode('x'), { ifMatch: '1:1' });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = new Headers(init.headers);
+    expect(headers.get('If-Match')).toBe('1:1');
+    expect(headers.get('If-None-Match')).toBeNull();
+  });
+
+  it('sends If-None-Match on a create-only PUT and on a conditional DELETE', async () => {
+    const putFetch = vi.fn().mockResolvedValue(json({ version: 1, incarnation: 1 }));
+    vi.stubGlobal('fetch', putFetch);
+
+    await makeClient().putSlot('a', new TextEncoder().encode('x'), { ifNoneMatch: '*' });
+
+    const [, putInit] = putFetch.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(putInit.headers).get('If-None-Match')).toBe('*');
+    expect(new Headers(putInit.headers).get('If-Match')).toBeNull();
+
+    const deleteFetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', deleteFetch);
+
+    await makeClient().deleteSlot('a', { ifMatch: '1:2' });
+
+    const [, deleteInit] = deleteFetch.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(deleteInit.headers).get('If-Match')).toBe('1:2');
+  });
+
+  it('exposes 412 as a SlotSyncError with status 412', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        json({ error: 'precondition_failed', message: 'precondition failed' }, 412),
+      ),
+    );
+
+    const error = await makeClient()
+      .putSlot('a', new TextEncoder().encode('x'), { ifMatch: '1:1' })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SlotSyncError);
+    expect((error as SlotSyncError).status).toBe(412);
+    expect((error as SlotSyncError).code).toBe('precondition_failed');
   });
 });

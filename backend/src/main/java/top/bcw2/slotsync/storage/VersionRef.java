@@ -15,14 +15,13 @@ public record VersionRef(long incarnation, long version) implements Comparable<V
     }
 
     /// 解析 `"<incarnation>:<version>"`；格式非法抛 [IllegalArgumentException]。
+    ///
+    /// `W/` 弱验证器不受支持（issue #68）：不再剥离，调用方按非法处理。
     public static VersionRef parse(String token) {
         if (token == null) {
             throw new IllegalArgumentException("version token is null");
         }
         String normalized = token.trim();
-        if (normalized.startsWith("W/")) {
-            normalized = normalized.substring(2).trim();
-        }
         if (normalized.length() >= 2 && normalized.startsWith("\"") && normalized.endsWith("\"")) {
             normalized = normalized.substring(1, normalized.length() - 1);
         }
