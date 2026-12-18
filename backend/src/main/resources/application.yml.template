@@ -1,5 +1,8 @@
 # 上游框架配置
 server:
+  # 反代/TLS 终止后从 X-Forwarded-Proto/Host/Port 还原外部协议/主机/端口；
+  # 否则 Spring 会把同源请求误判为跨域并返回 403 Invalid CORS request。
+  forward-headers-strategy: framework
   servlet:
     session:
       # 闲置超时：spec（control-plane-v1.md §1 / backend-design.md §2）要求 30d；

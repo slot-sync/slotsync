@@ -21,11 +21,17 @@ public class CachingSlotStorage implements SlotStorage {
     }
 
     @Override
-    public VersionRef put(String userId, String cid, String sid, byte[] content) {
-        VersionRef version = delegate.put(userId, cid, sid, content);
-        cache.evict(userId, cid, sid);
-        cache.put(userId, cid, sid, new SlotValue(version, content));
-        return version;
+    public VersionRef put(String userId, String cid, String sid, byte[] content, WritePrecondition precondition) {
+        try {
+            VersionRef version = delegate.put(userId, cid, sid, content, precondition);
+            cache.evict(userId, cid, sid);
+            cache.put(userId, cid, sid, new SlotValue(version, content));
+            return version;
+        } catch (PreconditionFailedException ex) {
+            // 前提失败说明库里的当前版本和缓存可能不一致；逐出后让重试读到最新值。
+            cache.evict(userId, cid, sid);
+            throw ex;
+        }
     }
 
     @Override
@@ -42,10 +48,15 @@ public class CachingSlotStorage implements SlotStorage {
     }
 
     @Override
-    public boolean delete(String userId, String cid, String sid) {
-        boolean existed = delegate.delete(userId, cid, sid);
-        cache.evict(userId, cid, sid);
-        return existed;
+    public boolean delete(String userId, String cid, String sid, WritePrecondition precondition) {
+        try {
+            boolean existed = delegate.delete(userId, cid, sid, precondition);
+            cache.evict(userId, cid, sid);
+            return existed;
+        } catch (PreconditionFailedException ex) {
+            cache.evict(userId, cid, sid);
+            throw ex;
+        }
     }
 
     @Override

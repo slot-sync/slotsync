@@ -1,4 +1,17 @@
-export type SlotValue = string | Uint8Array;
+export type Value = string | Uint8Array;
+
+/** @deprecated Prefer {@link Value}; kept for the existing API surface. */
+export type SlotValue = Value;
+
+/** Retry policy for non-conflict failures (429 / network) of conditional writes. */
+export interface RetryOptions {
+  /** Maximum retries after the first failure. Defaults to 3. */
+  maxRetries?: number;
+  /** Base delay in milliseconds for exponential backoff. Defaults to 250. */
+  baseDelayMs?: number;
+  /** Maximum delay in milliseconds for exponential backoff. Defaults to 5000. */
+  maxDelayMs?: number;
+}
 
 /** A slot as returned by the data-plane list endpoint. */
 export interface SlotMeta {

@@ -21,10 +21,12 @@ import top.bcw2.slotsync.common.ApiError;
 import top.bcw2.slotsync.oauth.CidScopes;
 import top.bcw2.slotsync.oauth.QuotaProperties;
 import top.bcw2.slotsync.policy.LazyRetentionScanner;
+import top.bcw2.slotsync.storage.PreconditionFailedException;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
 import top.bcw2.slotsync.storage.VersionRef;
+import top.bcw2.slotsync.storage.WritePrecondition;
 
 /// 数据面 slot 读写（protocol-v1.md §1）。
 ///
@@ -76,14 +78,24 @@ public class SlotController {
         return CidScopes.isCid(cid) && this.cidChecker.exists(user, cid);
     }
 
-    /// 盲写，返回新版本号 `{version, incarnation}`。
+    /// 写入，返回新版本号 `{version, incarnation}`；可选 `If-Match` / `If-None-Match` 前提。
+    ///
+    /// 前提判定在存储事务内完成（issue #68），因此并发 create-only 只会有一个成功。
     @SuppressWarnings("deprecation")
     @PutMapping("/{sid}")
     public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
-            @RequestBody(required = false) byte[] body) {
+            @RequestBody(required = false) byte[] body,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch,
+            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch) {
         String user = currentUser();
         if (!cidExists(user, cid)) {
             return cidNotFound();
+        }
+        WritePrecondition precondition;
+        try {
+            precondition = WritePrecondition.fromHeaders(ifMatch, ifNoneMatch);
+        } catch (IllegalArgumentException ex) {
+            return invalidRequest(ex.getMessage());
         }
         byte[] content = body == null ? new byte[0] : body;
         long maxSlotBytes = this.quotaProperties.getMaxObjectBytes();
@@ -94,7 +106,9 @@ public class SlotController {
         }
         VersionRef version;
         try {
-            version = storage.put(user, cid, sid, content);
+            version = storage.put(user, cid, sid, content, precondition);
+        } catch (PreconditionFailedException ex) {
+            return preconditionFailed();
         } catch (top.bcw2.slotsync.storage.CidGoneException ex) {
             // 检查之后、落库之前命名空间被删：与「一开始就不存在」同样按 404 返回。
             return cidNotFound();
@@ -111,10 +125,16 @@ public class SlotController {
     /// 单对象条件读替代整轮列表对账。
     @GetMapping("/{sid}")
     public ResponseEntity<?> get(@PathVariable String cid, @PathVariable String sid,
-            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch) {
+            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch) {
         String user = currentUser();
         if (!cidExists(user, cid)) {
             return cidNotFound();
+        }
+        // GET 只消费 If-None-Match；If-Match 在 GET 上无意义，忽略（issue #68）。
+        if (hasWeak(ifNoneMatch)) {
+            return ResponseEntity.badRequest()
+                    .body(new ApiError("invalid_request", "weak validators are not supported"));
         }
         // 懒扫描补算：读路径在服务前检查保留规则（window < cron 周期且已 due 时补算一轮）。
         this.lazyScanner.maybeScan(user, cid);
@@ -137,7 +157,8 @@ public class SlotController {
                 .body(value.content() == null ? new byte[0] : value.content());
     }
 
-    /// `If-None-Match` 可以是列表、`*`，也可以带 `W/` / 引号；逐项与当前版本比较。
+    /// `If-None-Match` 可以是列表、`*`，也可以带引号；逐项与当前版本比较。
+    /// 无法解析的 tag 在 GET 上按不匹配处理（回 200）；`W/` 已在入口拒绝为 400。
     private static boolean matchesIfNoneMatch(String header, VersionRef current) {
         if (header == null || header.isBlank()) {
             return false;
@@ -158,14 +179,50 @@ public class SlotController {
         return false;
     }
 
+    /// 弱验证器 `W/` 不支持（issue #68）：任何方法收到都按 `400`。
+    private static boolean hasWeak(String header) {
+        if (header == null || header.isBlank()) {
+            return false;
+        }
+        for (String candidate : header.split(",")) {
+            if (candidate.trim().startsWith("W/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ResponseEntity<ApiError> invalidRequest(String message) {
+        return ResponseEntity.badRequest().body(new ApiError("invalid_request", message));
+    }
+
+    private static ResponseEntity<ApiError> preconditionFailed() {
+        return ResponseEntity.status(HttpStatus.PRECONDITION_FAILED)
+                .body(new ApiError("precondition_failed", "precondition failed"));
+    }
+
     /// 删除该 slot 全部数据（幂等：无论是否存在均 204）。
+    ///
+    /// 条件删除（issue #68）：带 `If-Match` / `If-None-Match` 时在存储事务内校验当前版本，失败 `412`。
     @DeleteMapping("/{sid}")
-    public ResponseEntity<?> delete(@PathVariable String cid, @PathVariable String sid) {
+    public ResponseEntity<?> delete(@PathVariable String cid, @PathVariable String sid,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch,
+            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch) {
         String user = currentUser();
         if (!cidExists(user, cid)) {
             return cidNotFound();
         }
-        storage.delete(user, cid, sid);
+        WritePrecondition precondition;
+        try {
+            precondition = WritePrecondition.fromHeaders(ifMatch, ifNoneMatch);
+        } catch (IllegalArgumentException ex) {
+            return invalidRequest(ex.getMessage());
+        }
+        try {
+            storage.delete(user, cid, sid, precondition);
+        } catch (PreconditionFailedException ex) {
+            return preconditionFailed();
+        }
         this.events.delete(user, cid, sid);
         return ResponseEntity.noContent().build();
     }
@@ -198,5 +255,18 @@ public class SlotController {
         }
         SlotPage page = storage.list(user, cid, from, to - from);
         return ResponseEntity.ok(new SlotListResponse(page.items(), page.total()));
+    }
+
+    // 单元测试直接调用用的重载（不带条件头）；HTTP 入口是带 @*Mapping 的 4/5 参版本。
+    public ResponseEntity<?> put(String cid, String sid, byte[] body) {
+        return put(cid, sid, body, null, null);
+    }
+
+    public ResponseEntity<?> get(String cid, String sid, String ifNoneMatch) {
+        return get(cid, sid, ifNoneMatch, null);
+    }
+
+    public ResponseEntity<?> delete(String cid, String sid) {
+        return delete(cid, sid, null, null);
     }
 }

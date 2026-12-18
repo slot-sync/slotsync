@@ -6,9 +6,9 @@
 
 | Method | Path | 语义 | 关键字段 |
 |---|---|---|---|
-| `PUT` | `/dp/v1/clients/{cid}/slots/{sid}` | 盲写，返回新版本 | 响应：`{version, incarnation}`（`version` 在每个 incarnation 内从 1 开始） |
+| `PUT` | `/dp/v1/clients/{cid}/slots/{sid}` | 写入（盲写或条件写），返回新版本 | 响应：`{version, incarnation}`（`version` 在每个 incarnation 内从 1 开始）；可选 `If-Match` / `If-None-Match` |
 | `GET` | `/dp/v1/clients/{cid}/slots/{sid}` | 读当前值 | `ETag: "<incarnation>:<version>"`，body=value；支持 `If-None-Match` 条件读，版本一致 → `304` 无 body |
-| `DELETE` | `/dp/v1/clients/{cid}/slots/{sid}` | 删除，立即清空该 slot 全部数据 | `204` 无 body |
+| `DELETE` | `/dp/v1/clients/{cid}/slots/{sid}` | 删除（盲删或条件删除），立即清空该 slot 全部数据 | `204` 无 body；可选 `If-Match` / `If-None-Match` |
 | `GET` | `/dp/v1/clients/{cid}/slots` | slot 列表（元数据+当前版本） | 同步对账的入口；不含历史；query `start:end` 分页（左闭右开），响应 `{slots, total}`（形态见下）；缺省 `start:end` 则只返回总条目数（`slots` 为空数组） |
 | `GET` | `/dp/v1/clients/{cid}/policy` | 读 cid 策略（只读） | 需 `client:{cid}:read`；body = 策略 JSON（带 `v` 版本字段，当前 `v=1`）；策略写入不在本协议内 |
 
@@ -18,16 +18,38 @@
 
 | 状态码 | `error` 码 |
 |---|---|
+| `400` | `invalid_request` |
 | `401` | `invalid_token` |
 | `403` | `insufficient_scope` |
 | `404` | `cid_not_found`（cid 不存在或已删除）/ `slot_not_found`（slot 不存在或已删除） |
+| `412` | `precondition_failed`（条件写/删前提不满足） |
 | `413` | `payload_too_large` |
 | `429` | `rate_limited`（另带 `Retry-After` header） |
 | `507` | `quota_exceeded` |
 
 **列表响应与分页**：`GET /dp/v1/clients/{cid}/slots` 响应为 `{"slots": [SlotMeta], "total": <int>}`，其中 `SlotMeta = {"sid": "<string>", "version": <int>, "incarnation": <int>, "size": <字节数 int>, "updated_at": "<时间戳>"}`。分页 query `start:end` 为**左闭右开** `[start, end)`，按 **sid 字典序升序**取下标区间；`total` 恒为当前总条目数（不受分页影响）；缺省 `start:end` 时 `slots` 为空数组，仅 `total` 有意义。
 
-**条件读（issue #46）**：`GET /dp/v1/clients/{cid}/slots/{sid}` 接受 `If-None-Match: "<incarnation>:<version>"`（也接受 ETag 列表与 `*`）。版本一致返回 `304 Not Modified`，带同一个 `ETag`、无 body；版本不同或缺失返回 `200` 与当前值。这是订阅按 slot 刷新（而不是整轮列表对账）的基础。
+**条件读（issue #46）**：`GET /dp/v1/clients/{cid}/slots/{sid}` 接受 `If-None-Match: "<incarnation>:<version>"`（也接受 ETag 列表与 `*`）。版本一致返回 `304 Not Modified`，带同一个 `ETag`、无 body；版本不同或缺失返回 `200` 与当前值（slot 不存在时仍返回 `404 slot_not_found`）。这是订阅按 slot 刷新（而不是整轮列表对账）的基础。
+
+**条件写 / 条件删（issue #68）**：`PUT` / `DELETE` 接受可选请求头（不带 header 的老客户端行为不变，仍为盲写 LWW / 幂等删除）：
+
+- `If-Match`：`*`（slot 必须存在）或 ETag 列表（当前版本必须匹配其中之一）。
+- `If-None-Match`：`*`（slot 必须不存在）或 ETag 列表（当前版本必须不匹配其中任何一个）；`PUT` 的 `If-None-Match: *` 即 create-only（RFC 9110 §13.1.2）。
+
+两个头可以同时出现，按 RFC 9110 §13.2.2 先判 `If-Match` 再判 `If-None-Match`。前提判定与版本号分配（或 retire）在存储事务内同一串行化点完成，避免判定与写/删之间的 TOCTOU；失败的写/删不会留下任何部分写入。
+
+| Header 状态 | GET（只消费 `If-None-Match`） | PUT / DELETE |
+|---|---|---|
+| 无 header | `200`，不变 | 盲写 LWW / 幂等删除，不变 |
+| 前提满足 | `304` | 执行写 / 删除 |
+| 前提失败（stale tag 或 slot 不存在） | `200` 带当前值（slot 不存在时仍 `404`） | `412`，统一错误体 `precondition_failed`，**不带当前值** |
+| `W/` 弱验证器 | `400` | `400` |
+| 无法解析的 tag | `200`（按不匹配处理） | `400`；绝不当作“不存在”，也不降级成盲写 |
+
+- 条件 DELETE 带 `If-Match`（tag 为刚读到的版本）；`If-None-Match: *` 表示只有当前不存在时才删除。
+- 412 响应不携带当前值；需要当前值的客户端重新 `GET`。
+- `GET` 上的 `If-Match` 被忽略（GET 只消费 `If-None-Match`）。
+- 跨域预检允许 `If-Match` 与 `If-None-Match`。
 
 **时间戳**：协议内所有时间戳字段均为 ISO 8601 UTC 字符串（如 `2026-12-04T08:00:00Z`）。
 
@@ -48,7 +70,7 @@
 - **版本号 = 每 incarnation 单调递增整数**，`version` 在每个 incarnation 内从 1 开始；删除 slot 后重建会得到新的 `incarnation`，版本号重新从 1 开始。服务端同时返回 `incarnation`，客户端比较必须用 `(incarnation, version)` 元组；`ETag` 与 `X-*-Version` 用 `"<incarnation>:<version>"` 复合串。不用内容哈希：对账退化为整数比较，代价只是放弃内容去重，状态同步场景不值钱。
 - **写冲突 v1 = LWW，仲裁者为服务端接收顺序**，不是设备时钟。跨端时钟偏差会让 LWW 退化成「钟快的设备赢」。
 - **LWW 是 p1 实现边界，不是能力约束。已知脆弱点**：并发写静默丢更新（后到的写覆盖先到的，客户端无感知）、无冲突检测。历史模型为每 slot 线性链，无分支无合并。
-- **扩展路径**：将来加 `If-Match` CAS，老客户端不带 header = 服务端按盲写 = LWW 原样保留，非 breaking change（类似 S3 2024 年加条件写）。
+- **条件写（issue #68）**：`If-Match` / `If-None-Match` 已在 `PUT` / `DELETE` 上实现（见 §1）；老客户端不带 header = 服务端按盲写 = LWW 原样保留，非 breaking change（类似 S3 2024 年加条件写）。`412` 在线上是正常冲突信号，由 SDK 的乐观循环吸收。
 
 ## 3. 同步：按订阅条件读
 

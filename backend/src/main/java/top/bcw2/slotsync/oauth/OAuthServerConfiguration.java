@@ -167,16 +167,20 @@ public class OAuthServerConfiguration {
     }
 
     @Bean
-    CorsConfigurationSource corsConfigurationSource(CorsProperties properties) {
-        CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOrigins(properties.getAllowedOrigins());
-        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "If-Match"));
-        configuration.setExposedHeaders(List.of("ETag", "Location"));
-        configuration.setAllowCredentials(true);
-        configuration.setMaxAge(3600L);
+    CorsConfigurationSource corsConfigurationSource() {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/**", configuration);
+
+        // 数据面（SDK）与授权服务器的跨源 fetch
+        CorsConfiguration open = new CorsConfiguration();
+        open.setAllowedOrigins(List.of("*"));
+        open.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        open.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "If-None-Match", "If-Match"));
+        open.setExposedHeaders(List.of("ETag", "Location"));
+        open.setAllowCredentials(false);
+        open.setMaxAge(3600L);
+        source.registerCorsConfiguration("/dp/**", open);
+        source.registerCorsConfiguration("/oauth2/**", open);
+
         return source;
     }
 

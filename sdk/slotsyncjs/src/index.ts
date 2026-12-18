@@ -11,9 +11,11 @@ import { clientStorageScope } from './scope.js';
 import { Subscriptions, SyncEngine } from './sync.js';
 import type {
   Policy,
+  RetryOptions,
   SlotListResponse,
   SlotSyncOptions,
   SlotValue,
+  Value,
 } from './types.js';
 
 export * from './errors.js';
@@ -21,10 +23,12 @@ export type {
   Policy,
   PolicyConfig,
   PolicyRetention,
+  RetryOptions,
   SlotListResponse,
   SlotMeta,
   SlotSyncOptions,
   SlotValue,
+  Value,
 } from './types.js';
 export type { AuthStatus } from './auth.js';
 export type { SlotSyncEventMap, SlotSyncEventName, SlotSyncListener } from './events.js';
@@ -41,6 +45,16 @@ export interface SlotSync {
   get(sid: string): Promise<Uint8Array | null>;
   put(sid: string, value: SlotValue): Promise<void>;
   delete(sid: string): Promise<void>;
+  putConditional(
+    sid: string,
+    merge: (old: Value | null, attempts: number) => Value | Promise<Value>,
+    options?: RetryOptions,
+  ): Promise<void>;
+  deleteConditional(
+    sid: string,
+    predicate: (old: Value | null, attempts: number) => boolean | Promise<boolean>,
+    options?: RetryOptions,
+  ): Promise<void>;
   list(range?: { start: number; end: number }): Promise<SlotListResponse>;
   subscribe(sid: string, listener: (value: Uint8Array | null) => void): () => void;
   policy: {
@@ -162,6 +176,8 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     get: (sid) => data.get(sid),
     put: (sid, value) => data.put(sid, value),
     delete: (sid) => data.delete(sid),
+    putConditional: (sid, merge, options) => data.putConditional(sid, merge, options),
+    deleteConditional: (sid, predicate, options) => data.deleteConditional(sid, predicate, options),
     list: (range) => data.list(range),
     subscribe: (sid, listener) => sync.subscribe(sid, listener),
     policy: {
