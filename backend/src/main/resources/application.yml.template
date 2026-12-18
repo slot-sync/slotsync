@@ -61,6 +61,16 @@ slotsync:
     smtp-port: 25
     smtp-username: ''
     starttls: false
+  metadata-archive:
+    cold-cache-months: 2
+    directory: ./metadata-archive
+    enabled: true
+    finalize-initial-delay-ms: 60000
+    finalize-interval-ms: 3600000
+    initial-delay-ms: 5000
+    interval-ms: 5000
+    seven-zip-command: ''
+    seven-zip-level: 5
   oauth:
     access-token-ttl: 1h
     authorization-code-ttl: 5m
