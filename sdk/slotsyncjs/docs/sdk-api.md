@@ -79,7 +79,7 @@ interface SlotMeta {
 - `get` 为 **stale-while-revalidate**：有缓存立即返回，同时后台 GET 刷新；刷新到的版本变化经 `subscribe` 分发。断网时缓存存在则返回缓存，无缓存抛 `NetworkError`；后台刷新失败静默保留缓存。
 - `delete` 对已不存在的 slot（`slot_not_found`）按幂等成功处理；`cid_not_found` 仍抛 `CidDeletedError`。
 
-### 条件写（issue #68）
+### 条件写
 
 `putConditional` / `deleteConditional` 把「读当前值 → 回调 → 带前提写/删」封装成乐观循环，**任何参数、返回值、回调参数里都不出现 version**：
 
