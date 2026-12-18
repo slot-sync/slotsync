@@ -47,6 +47,25 @@ list(range?: { start: number, end: number }): Promise<{ slots: SlotMeta[], total
                        // start:end 分页，左闭右开 [start, end)，按 sid 字典序升序；
                        // 缺省 range 只返回 total（slots 为空）
 
+putConditional(
+  sid,
+  merge: (old: Value | null, attempts: number) => Value | Promise<Value>,
+  options?: RetryOptions,
+): Promise<void>              // 乐观 read-modify-write；冲突自动重试
+deleteConditional(
+  sid,
+  predicate: (old: Value | null, attempts: number) => boolean | Promise<boolean>,
+  options?: RetryOptions,
+): Promise<void>              // 条件删除；predicate 返回 true 才删
+
+type Value = string | Uint8Array
+
+interface RetryOptions {
+  maxRetries?: number   // 非冲突错误（429 / 网络）最多重试次数，默认 3
+  baseDelayMs?: number  // 指数退避基数（毫秒），默认 250
+  maxDelayMs?: number   // 指数退避上限（毫秒），默认 5000
+}
+
 interface SlotMeta {
   sid: string
   version: number      // 当前 incarnation 内的版本号（从 1 开始）
@@ -59,6 +78,31 @@ interface SlotMeta {
 - 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.(version, incarnation)` 供应用自行对账/展示。**版本比较必须用 `(incarnation, version)` 元组**：删除后重建的 slot 版本从 1 重新开始。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
 - `get` 为 **stale-while-revalidate**：有缓存立即返回，同时后台 GET 刷新；刷新到的版本变化经 `subscribe` 分发。断网时缓存存在则返回缓存，无缓存抛 `NetworkError`；后台刷新失败静默保留缓存。
 - `delete` 对已不存在的 slot（`slot_not_found`）按幂等成功处理；`cid_not_found` 仍抛 `CidDeletedError`。
+
+### 条件写（issue #68）
+
+`putConditional` / `deleteConditional` 把「读当前值 → 回调 → 带前提写/删」封装成乐观循环，**任何参数、返回值、回调参数里都不出现 version**：
+
+1. 每次迭代用**网络 GET**（绕过 stale-while-revalidate 缓存）读取当前值；slot 不存在时 `old = null`。读取本身不通知订阅者、不更新缓存。
+2. 调用 `merge(old, attempts)` 或 `predicate(old, attempts)`：
+   - `merge`：返回新值（string 自动 UTF-8；写成功前不会落缓存）。
+   - `predicate`：返回 `true` 删除；返回 `false` 则**退避后重读重判**（`attempts` 不变）；这个循环没有次数上限，需要停止时在回调里抛 `ConvergedError`。
+   - 回调里抛出其他错误：原样中止，不写不删。
+   - 抛出 `ConvergedError`：正常 resolve，不写不删。
+3. 根据刚读到的版本自动带前提：读到了值 → `If-Match: "<incarnation>:<version>"`；读到不存在 → `If-None-Match: *`（即 create-only；`deleteConditional` 在不存在的 slot 上同样发这个前提，不短路）。
+4. 写/删成功后更新本地缓存并通知订阅者。
+5. 服务端返回 `412`：`attempts += 1` → 重读 → 重跑回调。**冲突重试不设上限**，由回调通过 `attempts` 或 `ConvergedError` 决定何时放弃。
+6. `429` / 网络错误：按 `RetryOptions` 内部重试（指数退避；`429` 同时尊重 `Retry-After`），**`attempts` 不递增**；重试耗尽按各自的错误类型抛出（`RateLimitedError` / `NetworkError`）。`401` 的 refresh 仍在 HTTP 层内部完成（`attempts` 不变，refresh 被拒即抛出）；其他 `4xx`/`5xx` 直接抛出。
+7. `412` 是正常冲突信号，被循环吸收，不会作为错误抛给应用。
+
+**回调编写指南**：
+
+- `merge` 应当返回**完整的新值**，不要修改 `old` 后忘返回；每次 `412` 都会在新值上重跑，`attempts` 从 0 开始、每次 `412` +1。
+- 写成功但响应丢失时，SDK 会用同一个前提重试；重试一般拿到 `412`，随后在新值上再跑一次 `merge`。因此回调应尽量是幂等/可重复执行（例如纯函数式合并），避免在回调里做不可重放的外部副作用。
+- 把 `attempts` 当作「已经发生了几次冲突」：超过业务可接受次数时抛 `ConvergedError`（或抛其他错误）即可停止；SDK 不会替你设上限。
+- `old === null` 表示读取时不存在，可用来实现 create-only：返回初始值即可；若并发创建导致 `412`，下一次回调的 `old` 就是对方写入的值。
+- `predicate` 返回 `false` 不是「结束」，而是「稍后再看」；如果确定不再需要删除，抛 `ConvergedError`。
+
 
 ## 4. 订阅
 
@@ -103,3 +147,5 @@ on('offline' | 'online' | 'scope-denied' | 'cid-deleted' | 'auth-expired', cb)
   - `RateLimitedError`（429，带 `retryAfter`）
   - `NetworkError`（断网/请求失败）
   - 后续新增错误种类 = 新增子类，不破坏已有 `instanceof` 分流。
+- `ConvergedError`（`slotsyncjs` 导出）：**不是 SDK 错误**，而是回调里的控制流信号，继承 `Error`；从 `merge` / `predicate` 抛出表示「已收敛，不写不删」，`putConditional` / `deleteConditional` 正常 resolve。
+- 条件写/删的 `412 precondition_failed` 由 SDK 内部循环吸收，不会以错误形式暴露；若应用直接使用 HTTP 客户端调用数据面，则需要自行处理 `412`。

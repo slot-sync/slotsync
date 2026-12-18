@@ -233,3 +233,37 @@ const sync = createSlotSync({
 - 回跳时本地注册记录丢失（例如用户只清了 `localStorage`）：SDK 抛出 `code: 'registration_missing'`，同时清理 PKCE 与回调参数。应用提示用户后再次调用 `auth.login()` 即可重新注册并完成登录。
 - `localStorage` 不可写时动态注册无法跨跳转保存，SDK 抛出 `code: 'storage_unavailable'`；此时改用预注册 `clientId`。
 - 注入 token 模式（传 `accessToken`）完全不变：不触发动态注册，也不落任何持久化存储。
+
+## 7. 条件写 / 条件删（并发合并）
+
+当多个设备可能同时改同一个 slot 时，用条件写把「读 → 合并 → 写」交给 SDK 的乐观循环；回调只看到值，不接触版本号：
+
+```ts
+import { ConvergedError, createSlotSync } from 'slotsyncjs';
+
+const sync = createSlotSync({ cid: 'my-notes-app', redirectUri: `${window.location.origin}/` });
+const decoder = new TextDecoder();
+
+// 读-改-写：冲突时 SDK 自动重读并再次调用 merge（attempts 递增）
+await sync.putConditional(
+  'greeting',
+  (old, attempts) => {
+    if (attempts >= 5) throw new ConvergedError(); // 自己决定何时放弃
+    const current = old ? decoder.decode(old) : '';
+    return current ? `${current}\n${valueEl.value}` : valueEl.value;
+  },
+  { maxRetries: 3, baseDelayMs: 250, maxDelayMs: 5000 },
+);
+
+// 条件删：predicate 返回 true 才删；返回 false 会退避后重读重判
+await sync.deleteConditional(
+  'greeting',
+  (old) => old !== null && decoder.decode(old) === 'obsolete',
+  { maxRetries: 3 },
+);
+```
+
+- `old === null` 表示读取时 slot 不存在；此时 SDK 自动用 `If-None-Match: *` 做 create-only。
+- 回调抛 `ConvergedError` 表示「已收敛」：`putConditional` / `deleteConditional` 正常返回，不写不删；抛其他错误则原样中止。
+- `412` 冲突重试没有次数上限，由回调通过 `attempts` 或 `ConvergedError` 停止；`429`/网络失败会在内部按 `RetryOptions` 重试，`attempts` 不变。
+- 回调参数与返回值里没有 version，应用无需（也不能）自行拼接 ETag。

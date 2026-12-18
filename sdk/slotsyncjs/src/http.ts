@@ -27,6 +27,19 @@ interface RequestOptions {
   allowNotModified?: boolean;
 }
 
+/** Preconditions attached to a PUT / DELETE (issue #68). Absent = blind write. */
+export interface WriteConditions {
+  ifMatch?: string;
+  ifNoneMatch?: string;
+}
+
+function writeConditionHeaders(conditions?: WriteConditions): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (conditions?.ifMatch) headers['If-Match'] = conditions.ifMatch;
+  if (conditions?.ifNoneMatch) headers['If-None-Match'] = conditions.ifNoneMatch;
+  return headers;
+}
+
 /** Outcome of a single-slot read: value, not-modified, or absent. */
 export type SlotRead =
   | { notModified: true }
@@ -116,7 +129,7 @@ export class HttpClient {
     };
   }
 
-  async putSlot(sid: string, value: Uint8Array): Promise<VersionRef> {
+  async putSlot(sid: string, value: Uint8Array, conditions?: WriteConditions): Promise<VersionRef> {
     // Copy into a plain ArrayBuffer: TS 5.9's DOM BodyInit no longer accepts
     // Uint8Array<ArrayBufferLike> directly.
     const payload = new ArrayBuffer(value.byteLength);
@@ -126,7 +139,7 @@ export class HttpClient {
       `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}`,
       {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
+        headers: { 'Content-Type': 'application/octet-stream', ...writeConditionHeaders(conditions) },
         body: payload,
       },
     );
@@ -148,10 +161,10 @@ export class HttpClient {
     };
   }
 
-  async deleteSlot(sid: string): Promise<void> {
+  async deleteSlot(sid: string, conditions?: WriteConditions): Promise<void> {
     await this.request(
       `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}`,
-      { method: 'DELETE' },
+      { method: 'DELETE', headers: writeConditionHeaders(conditions) },
       // Deleting an already-deleted slot is a successful convergence.
       { allowSlotNotFound: true },
     );
