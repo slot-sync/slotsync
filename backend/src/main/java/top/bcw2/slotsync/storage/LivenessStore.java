@@ -139,8 +139,27 @@ public class LivenessStore {
         if (live.isEmpty()) {
             return false;
         }
+        return retireLocked(live.get());
+    }
+
+    /// 在已锁住 liveness 行（并已确认 incarnation 仍 live）的前提下 retire，
+    /// 供条件删除在同一事务里先校验前提再 retire。
+    public boolean retireLocked(long incarnationId) {
         return this.jdbc.update("UPDATE slot_incarnation SET retired = 1 WHERE id = ? AND retired = 0",
-                live.get()) > 0;
+                incarnationId) > 0;
+    }
+
+    /// `VersionRef` 使用的业务 incarnation 号（`slot_incarnation.incarnation`）。
+    ///
+    /// 与内部自增 `id` 目前相等，但对外比较只应使用业务号；定位当前版本时拿它。
+    public long incarnationNumber(long incarnationId) {
+        List<Long> rows = this.jdbc.queryForList(
+                "SELECT incarnation FROM slot_incarnation WHERE id = ?",
+                Long.class, incarnationId);
+        if (rows.isEmpty()) {
+            throw new IllegalStateException("slot_incarnation row vanished: id=" + incarnationId);
+        }
+        return rows.get(0);
     }
 
     /// 全部数据面身份（GC 枚举用，不扫数据行）。

@@ -21,10 +21,12 @@ import top.bcw2.slotsync.common.ApiError;
 import top.bcw2.slotsync.oauth.CidScopes;
 import top.bcw2.slotsync.oauth.QuotaProperties;
 import top.bcw2.slotsync.policy.LazyRetentionScanner;
+import top.bcw2.slotsync.storage.PreconditionFailedException;
 import top.bcw2.slotsync.storage.SlotPage;
 import top.bcw2.slotsync.storage.SlotStorage;
 import top.bcw2.slotsync.storage.SlotValue;
 import top.bcw2.slotsync.storage.VersionRef;
+import top.bcw2.slotsync.storage.WritePrecondition;
 
 /// 数据面 slot 读写（protocol-v1.md §1）。
 ///
@@ -76,7 +78,9 @@ public class SlotController {
         return CidScopes.isCid(cid) && this.cidChecker.exists(user, cid);
     }
 
-    /// 盲写，返回新版本号 `{version, incarnation}`。
+    /// 写入，返回新版本号 `{version, incarnation}`；可选 `If-Match` / `If-None-Match` 前提。
+    ///
+    /// 前提判定在存储事务内完成（issue #68），因此并发 create-only 只会有一个成功。
     @SuppressWarnings("deprecation")
     @PutMapping("/{sid}")
     public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
@@ -87,11 +91,11 @@ public class SlotController {
         if (!cidExists(user, cid)) {
             return cidNotFound();
         }
-        SlotValue current = storage.get(user, cid, sid);
-        ResponseEntity<ApiError> precondition = writePreconditionFailure(ifMatch, ifNoneMatch,
-                current == null ? null : current.version());
-        if (precondition != null) {
-            return precondition;
+        WritePrecondition precondition;
+        try {
+            precondition = WritePrecondition.fromHeaders(ifMatch, ifNoneMatch);
+        } catch (IllegalArgumentException ex) {
+            return invalidRequest(ex.getMessage());
         }
         byte[] content = body == null ? new byte[0] : body;
         long maxSlotBytes = this.quotaProperties.getMaxObjectBytes();
@@ -102,7 +106,9 @@ public class SlotController {
         }
         VersionRef version;
         try {
-            version = storage.put(user, cid, sid, content);
+            version = storage.put(user, cid, sid, content, precondition);
+        } catch (PreconditionFailedException ex) {
+            return preconditionFailed();
         } catch (top.bcw2.slotsync.storage.CidGoneException ex) {
             // 检查之后、落库之前命名空间被删：与「一开始就不存在」同样按 404 返回。
             return cidNotFound();
@@ -151,7 +157,8 @@ public class SlotController {
                 .body(value.content() == null ? new byte[0] : value.content());
     }
 
-    /// `If-None-Match` 可以是列表、`*`，也可以带 `W/` / 引号；逐项与当前版本比较。
+    /// `If-None-Match` 可以是列表、`*`，也可以带引号；逐项与当前版本比较。
+    /// 无法解析的 tag 在 GET 上按不匹配处理（回 200）；`W/` 已在入口拒绝为 400。
     private static boolean matchesIfNoneMatch(String header, VersionRef current) {
         if (header == null || header.isBlank()) {
             return false;
@@ -185,73 +192,6 @@ public class SlotController {
         return false;
     }
 
-    /// `If-Match` / `If-None-Match` 的元素是否都合法（`*` 或 `"<inc>:<ver>"`）。
-    private static boolean allTagsParseable(String header) {
-        for (String candidate : header.split(",")) {
-            String trimmed = candidate.trim();
-            if (trimmed.equals("*")) {
-                continue;
-            }
-            try {
-                VersionRef.parse(trimmed);
-            } catch (IllegalArgumentException ex) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /// 标签列表是否包含当前版本（`*` 视为匹配）。
-    private static boolean matchesTagList(String header, VersionRef current) {
-        for (String candidate : header.split(",")) {
-            String trimmed = candidate.trim();
-            if (trimmed.equals("*")) {
-                return true;
-            }
-            try {
-                if (VersionRef.parse(trimmed).equals(current)) {
-                    return true;
-                }
-            } catch (IllegalArgumentException ignored) {
-                // 调用前已校验格式。
-            }
-        }
-        return false;
-    }
-
-    /// 写前提校验（issue #68）：返回非 null 即应直接回给客户端（`400` 或 `412`）。
-    /// 先 `If-Match` 再 `If-None-Match`（RFC 9110 §13.2.2）。
-    private static ResponseEntity<ApiError> writePreconditionFailure(String ifMatch, String ifNoneMatch,
-            VersionRef current) {
-        if (hasWeak(ifMatch) || hasWeak(ifNoneMatch)) {
-            return invalidRequest("weak validators are not supported");
-        }
-        if (ifMatch != null) {
-            String header = ifMatch.trim();
-            if (!allTagsParseable(header)) {
-                return invalidRequest("invalid If-Match");
-            }
-            boolean satisfied = header.equals("*")
-                    ? current != null
-                    : current != null && matchesTagList(header, current);
-            if (!satisfied) {
-                return preconditionFailed();
-            }
-        }
-        if (ifNoneMatch != null) {
-            String header = ifNoneMatch.trim();
-            if (!allTagsParseable(header)) {
-                return invalidRequest("invalid If-None-Match");
-            }
-            boolean currentMatches = current != null && matchesTagList(header, current);
-            boolean matches = header.equals("*") ? current != null : currentMatches;
-            if (matches) {
-                return preconditionFailed();
-            }
-        }
-        return null;
-    }
-
     private static ResponseEntity<ApiError> invalidRequest(String message) {
         return ResponseEntity.badRequest().body(new ApiError("invalid_request", message));
     }
@@ -263,7 +203,7 @@ public class SlotController {
 
     /// 删除该 slot 全部数据（幂等：无论是否存在均 204）。
     ///
-    /// 条件删除（issue #68）：带 `If-Match` / `If-None-Match` 时先校验当前版本，失败 `412`。
+    /// 条件删除（issue #68）：带 `If-Match` / `If-None-Match` 时在存储事务内校验当前版本，失败 `412`。
     @DeleteMapping("/{sid}")
     public ResponseEntity<?> delete(@PathVariable String cid, @PathVariable String sid,
             @RequestHeader(name = "If-Match", required = false) String ifMatch,
@@ -272,13 +212,17 @@ public class SlotController {
         if (!cidExists(user, cid)) {
             return cidNotFound();
         }
-        SlotValue current = storage.get(user, cid, sid);
-        ResponseEntity<ApiError> precondition = writePreconditionFailure(ifMatch, ifNoneMatch,
-                current == null ? null : current.version());
-        if (precondition != null) {
-            return precondition;
+        WritePrecondition precondition;
+        try {
+            precondition = WritePrecondition.fromHeaders(ifMatch, ifNoneMatch);
+        } catch (IllegalArgumentException ex) {
+            return invalidRequest(ex.getMessage());
         }
-        storage.delete(user, cid, sid);
+        try {
+            storage.delete(user, cid, sid, precondition);
+        } catch (PreconditionFailedException ex) {
+            return preconditionFailed();
+        }
         this.events.delete(user, cid, sid);
         return ResponseEntity.noContent().build();
     }
