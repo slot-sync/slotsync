@@ -80,10 +80,18 @@ public class SlotController {
     @SuppressWarnings("deprecation")
     @PutMapping("/{sid}")
     public ResponseEntity<?> put(@PathVariable String cid, @PathVariable String sid,
-            @RequestBody(required = false) byte[] body) {
+            @RequestBody(required = false) byte[] body,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch,
+            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch) {
         String user = currentUser();
         if (!cidExists(user, cid)) {
             return cidNotFound();
+        }
+        SlotValue current = storage.get(user, cid, sid);
+        ResponseEntity<ApiError> precondition = writePreconditionFailure(ifMatch, ifNoneMatch,
+                current == null ? null : current.version());
+        if (precondition != null) {
+            return precondition;
         }
         byte[] content = body == null ? new byte[0] : body;
         long maxSlotBytes = this.quotaProperties.getMaxObjectBytes();
@@ -111,10 +119,16 @@ public class SlotController {
     /// 单对象条件读替代整轮列表对账。
     @GetMapping("/{sid}")
     public ResponseEntity<?> get(@PathVariable String cid, @PathVariable String sid,
-            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch) {
+            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch) {
         String user = currentUser();
         if (!cidExists(user, cid)) {
             return cidNotFound();
+        }
+        // GET 只消费 If-None-Match；If-Match 在 GET 上无意义，忽略（issue #68）。
+        if (hasWeak(ifNoneMatch)) {
+            return ResponseEntity.badRequest()
+                    .body(new ApiError("invalid_request", "weak validators are not supported"));
         }
         // 懒扫描补算：读路径在服务前检查保留规则（window < cron 周期且已 due 时补算一轮）。
         this.lazyScanner.maybeScan(user, cid);
@@ -158,12 +172,111 @@ public class SlotController {
         return false;
     }
 
+    /// 弱验证器 `W/` 不支持（issue #68）：任何方法收到都按 `400`。
+    private static boolean hasWeak(String header) {
+        if (header == null || header.isBlank()) {
+            return false;
+        }
+        for (String candidate : header.split(",")) {
+            if (candidate.trim().startsWith("W/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// `If-Match` / `If-None-Match` 的元素是否都合法（`*` 或 `"<inc>:<ver>"`）。
+    private static boolean allTagsParseable(String header) {
+        for (String candidate : header.split(",")) {
+            String trimmed = candidate.trim();
+            if (trimmed.equals("*")) {
+                continue;
+            }
+            try {
+                VersionRef.parse(trimmed);
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// 标签列表是否包含当前版本（`*` 视为匹配）。
+    private static boolean matchesTagList(String header, VersionRef current) {
+        for (String candidate : header.split(",")) {
+            String trimmed = candidate.trim();
+            if (trimmed.equals("*")) {
+                return true;
+            }
+            try {
+                if (VersionRef.parse(trimmed).equals(current)) {
+                    return true;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // 调用前已校验格式。
+            }
+        }
+        return false;
+    }
+
+    /// 写前提校验（issue #68）：返回非 null 即应直接回给客户端（`400` 或 `412`）。
+    /// 先 `If-Match` 再 `If-None-Match`（RFC 9110 §13.2.2）。
+    private static ResponseEntity<ApiError> writePreconditionFailure(String ifMatch, String ifNoneMatch,
+            VersionRef current) {
+        if (hasWeak(ifMatch) || hasWeak(ifNoneMatch)) {
+            return invalidRequest("weak validators are not supported");
+        }
+        if (ifMatch != null) {
+            String header = ifMatch.trim();
+            if (!allTagsParseable(header)) {
+                return invalidRequest("invalid If-Match");
+            }
+            boolean satisfied = header.equals("*")
+                    ? current != null
+                    : current != null && matchesTagList(header, current);
+            if (!satisfied) {
+                return preconditionFailed();
+            }
+        }
+        if (ifNoneMatch != null) {
+            String header = ifNoneMatch.trim();
+            if (!allTagsParseable(header)) {
+                return invalidRequest("invalid If-None-Match");
+            }
+            boolean currentMatches = current != null && matchesTagList(header, current);
+            boolean matches = header.equals("*") ? current != null : currentMatches;
+            if (matches) {
+                return preconditionFailed();
+            }
+        }
+        return null;
+    }
+
+    private static ResponseEntity<ApiError> invalidRequest(String message) {
+        return ResponseEntity.badRequest().body(new ApiError("invalid_request", message));
+    }
+
+    private static ResponseEntity<ApiError> preconditionFailed() {
+        return ResponseEntity.status(HttpStatus.PRECONDITION_FAILED)
+                .body(new ApiError("precondition_failed", "precondition failed"));
+    }
+
     /// 删除该 slot 全部数据（幂等：无论是否存在均 204）。
+    ///
+    /// 条件删除（issue #68）：带 `If-Match` / `If-None-Match` 时先校验当前版本，失败 `412`。
     @DeleteMapping("/{sid}")
-    public ResponseEntity<?> delete(@PathVariable String cid, @PathVariable String sid) {
+    public ResponseEntity<?> delete(@PathVariable String cid, @PathVariable String sid,
+            @RequestHeader(name = "If-Match", required = false) String ifMatch,
+            @RequestHeader(name = "If-None-Match", required = false) String ifNoneMatch) {
         String user = currentUser();
         if (!cidExists(user, cid)) {
             return cidNotFound();
+        }
+        SlotValue current = storage.get(user, cid, sid);
+        ResponseEntity<ApiError> precondition = writePreconditionFailure(ifMatch, ifNoneMatch,
+                current == null ? null : current.version());
+        if (precondition != null) {
+            return precondition;
         }
         storage.delete(user, cid, sid);
         this.events.delete(user, cid, sid);
@@ -198,5 +311,18 @@ public class SlotController {
         }
         SlotPage page = storage.list(user, cid, from, to - from);
         return ResponseEntity.ok(new SlotListResponse(page.items(), page.total()));
+    }
+
+    // 单元测试直接调用用的重载（不带条件头）；HTTP 入口是带 @*Mapping 的 4/5 参版本。
+    public ResponseEntity<?> put(String cid, String sid, byte[] body) {
+        return put(cid, sid, body, null, null);
+    }
+
+    public ResponseEntity<?> get(String cid, String sid, String ifNoneMatch) {
+        return get(cid, sid, ifNoneMatch, null);
+    }
+
+    public ResponseEntity<?> delete(String cid, String sid) {
+        return delete(cid, sid, null, null);
     }
 }
