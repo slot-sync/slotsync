@@ -105,3 +105,30 @@ tasks.named<ProcessResources>("processResources") {
         into("static")
     }
 }
+
+/// 配置模板生成工具：读取 `@ConfigurationProperties` 类的代码默认值，重写 `application.yml.template` 中 `# >>> generated` 之后的应用配置部分
+val configTools: SourceSet by sourceSets.creating {
+    java.setSrcDirs(listOf("src/configTools/java"))
+    compileClasspath += sourceSets.main.get().output + sourceSets.main.get().runtimeClasspath
+    runtimeClasspath += output + compileClasspath
+}
+
+val configTemplateFile = layout.projectDirectory.file("src/main/resources/application.yml.template")
+
+tasks.register<JavaExec>("generateConfigTemplate") {
+    group = "build"
+    description = "从代码内联默认值生成配置模版的应用部分"
+    dependsOn(tasks.named("compileConfigToolsJava"))
+    classpath = configTools.runtimeClasspath + sourceSets.main.get().runtimeClasspath
+    mainClass.set("top.bcw2.slotsync.tools.ConfigTemplateGenerator")
+    args(configTemplateFile.asFile.absolutePath)
+}
+
+tasks.register<JavaExec>("checkConfigTemplate") {
+    group = "verification"
+    description = "校验配置模版的应用部分与代码默认值生成结果一致"
+    dependsOn(tasks.named("compileConfigToolsJava"))
+    classpath = configTools.runtimeClasspath + sourceSets.main.get().runtimeClasspath
+    mainClass.set("top.bcw2.slotsync.tools.ConfigTemplateGenerator")
+    args(configTemplateFile.asFile.absolutePath, "--check")
+}

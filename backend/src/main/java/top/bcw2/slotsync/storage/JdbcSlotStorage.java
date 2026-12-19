@@ -60,10 +60,11 @@ public class JdbcSlotStorage implements SlotStorage {
     }
 
     @Override
-    public VersionRef put(String userId, String cid, String sid, byte[] content) {
+    public VersionRef put(String userId, String cid, String sid, byte[] content, WritePrecondition precondition) {
         Instant now = Instant.now();
         Timestamp ts = Timestamp.from(now);
         int size = content.length;
+        WritePrecondition effective = precondition == null ? WritePrecondition.NONE : precondition;
         // 控制面是 cid 身份的权威：每次写都重新取，不复用上一次调用的答案（不变量 6）。
         // 取不到说明命名空间已被删（与检查并发），放弃写入，不能落 orphan。
         String requestedCidId = this.identities.cidId(userId, cid)
@@ -73,19 +74,26 @@ public class JdbcSlotStorage implements SlotStorage {
             String cidId = ensureCid(userId, cid, requestedCidId, now);
             // 2) 解析当前存续 incarnation；没有就新建（slot 删除后重建会得到新的 incarnation）
             long incarnationId = this.liveness.resolveOrCreateIncarnation(cidId, sid, now);
-            // 3) 版本号在 incarnation 内从 1 开始单调递增；liveness 行锁已串行化同 cid 的写。
+            // 3) 在同一个事务/锁内判定写前提（issue #68），修掉「先 get 再 put」的 TOCTOU。
+            long incarnation = this.liveness.incarnationNumber(incarnationId);
+            Long currentVersion = currentVersion(incarnationId);
+            VersionRef current = currentVersion == null ? null : new VersionRef(incarnation, currentVersion);
+            if (!effective.isSatisfiedBy(current)) {
+                throw new PreconditionFailedException();
+            }
+            // 4) 版本号在 incarnation 内从 1 开始单调递增；liveness 行锁已串行化同 cid 的写。
             long version = this.jdbc.queryForObject(
                     "SELECT COALESCE(MAX(version), 0) + 1 FROM slot_version WHERE incarnation_id = ?",
                     Long.class, incarnationId);
-            // 4) 确保 slot 行存在并持有行锁（`slot.version` 是内部 id 指针，首次插入 0 占位）
+            // 5) 确保 slot 行存在并持有行锁（`slot.version` 是内部 id 指针，首次插入 0 占位）
             this.jdbc.update(
                     "INSERT INTO slot (user_id, cid, sid, incarnation_id, version, size, created_at, updated_at) "
                             + "VALUES (?, ?, ?, ?, 0, 0, ?, ?) "
                             + "ON DUPLICATE KEY UPDATE user_id = user_id",
                     userId, cid, sid, incarnationId, ts, ts);
-            // 5) 选编码：以当前 incarnation 里最新 checkpoint（全量）为参考压 delta；压不动就存全量。
+            // 6) 选编码：以当前 incarnation 里最新 checkpoint（全量）为参考压 delta；压不动就存全量。
             Stored stored = encode(incarnationId, content);
-            // 6) 插入版本行，取回内部自增 id 给 `slot.version` 指针；对外版本号是 version。
+            // 7) 插入版本行，取回内部自增 id 给 `slot.version` 指针；对外版本号是 version。
             KeyHolder keyHolder = new GeneratedKeyHolder();
             this.jdbc.update(con -> {
                 PreparedStatement ps = con.prepareStatement(
@@ -111,18 +119,28 @@ public class JdbcSlotStorage implements SlotStorage {
                 return ps;
             }, keyHolder);
             long rowId = keyHolder.getKey().longValue();
-            // 7) 把 slot 指向新版本（内部 id），对外返回 (incarnation, version)
+            // 8) 把 slot 指向新版本（内部 id），对外返回 (incarnation, version)
             this.jdbc.update(
                     "UPDATE slot SET version = ?, size = ?, updated_at = ? WHERE incarnation_id = ?",
                     rowId, size, ts, incarnationId);
-            // 8) 写活动按 (user, cid, sid, 日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
+            // 9) 写活动按 (user, cid, sid, 日期) 预聚合，与写同事务 +1（W1-B 查询消费）。
             // 热力图是「同一个 slot 名字」的活动，不按 incarnation 区分（issue #12 评论）。
             this.jdbc.update(
                     "INSERT INTO slot_heat (user_id, cid, sid, day, hits) VALUES (?, ?, ?, ?, 1) "
                             + "ON DUPLICATE KEY UPDATE hits = hits + 1",
                     userId, cid, sid, LocalDate.now());
-            return new VersionRef(incarnationId, version);
+            return new VersionRef(incarnation, version);
         });
+    }
+
+    /// 当前 live incarnation 的当前版本号（`slot.version` 指针指向的版本）；不存在返回 null。
+    /// 事务内用锁定读，确保读到最新已提交值。
+    private Long currentVersion(long incarnationId) {
+        List<Long> rows = this.jdbc.queryForList(
+                "SELECT v.version FROM slot s JOIN slot_version v ON v.id = s.version "
+                        + "WHERE s.incarnation_id = ? FOR UPDATE",
+                Long.class, incarnationId);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     /// 确保 `(user, cid)` 的 liveness 行存在，并返回**当前有效**的 cid_id。
@@ -192,9 +210,35 @@ public class JdbcSlotStorage implements SlotStorage {
 
     /// 删除 slot：只把当前 incarnation 置 `retired=1`（幂等），数据行留给 GC。
     /// 提交后读路径解析不到这个 incarnation，写入会开新 incarnation。
+    ///
+    /// 条件删除（issue #68）：与 retire 在同一事务里判定前提，避免 TOCTOU。
     @Override
-    public boolean delete(String userId, String cid, String sid) {
-        return Boolean.TRUE.equals(this.tx.execute(status -> this.liveness.retire(userId, cid, sid)));
+    public boolean delete(String userId, String cid, String sid, WritePrecondition precondition) {
+        WritePrecondition effective = precondition == null ? WritePrecondition.NONE : precondition;
+        return Boolean.TRUE.equals(this.tx.execute(status -> {
+            Optional<String> cidId = this.liveness.lockCid(userId, cid);
+            if (cidId.isEmpty()) {
+                if (!effective.isSatisfiedBy(null)) {
+                    throw new PreconditionFailedException();
+                }
+                return false;
+            }
+            Optional<Long> live = this.liveness.lockLiveIncarnation(cidId.get(), sid);
+            if (live.isEmpty()) {
+                if (!effective.isSatisfiedBy(null)) {
+                    throw new PreconditionFailedException();
+                }
+                return false;
+            }
+            long incarnationId = live.get();
+            long incarnation = this.liveness.incarnationNumber(incarnationId);
+            Long currentVersion = currentVersion(incarnationId);
+            VersionRef current = currentVersion == null ? null : new VersionRef(incarnation, currentVersion);
+            if (!effective.isSatisfiedBy(current)) {
+                throw new PreconditionFailedException();
+            }
+            return this.liveness.retireLocked(incarnationId);
+        }));
     }
 
     @Override

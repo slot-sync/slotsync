@@ -29,9 +29,12 @@ echo "🐳 启动 MySQL + Redis..."
 
 echo "⏳ 等待就绪..."
 # 不用 mariadb-admin ping：它在认证失败时也返回 0（只判服务端存活），首启会假通过。
+# 连接必须走 TCP：MariaDB 首次启动会先用 --skip-networking 的临时实例（仅监听 socket）
+# 初始化数据目录，然后停掉临时实例、重启正式实例。只连 socket 会在临时实例上假通过，
+# 随后的初始化 SQL 正好撞上实例重启，报 ERROR 2002 (HY000) socket '/run/mysqld/mysqld.sock' (2)。
 MYSQL_READY=""
 for _ in {1..60}; do
-  if docker exec slotsync-dev-mysql mariadb -uroot -proot-dev -e "SELECT 1" &>/dev/null; then
+  if docker exec slotsync-dev-mysql mariadb --protocol=TCP -h127.0.0.1 -uroot -proot-dev -e "SELECT 1" &>/dev/null; then
     MYSQL_READY="1"
     break
   fi
@@ -46,7 +49,7 @@ until docker exec slotsync-dev-redis redis-cli ping &>/dev/null; do sleep 1; don
 echo "   ✅ Redis"
 
 echo "🌱 初始化库与账号（幂等）..."
-docker exec -i slotsync-dev-mysql mariadb -uroot -proot-dev <<'SQL'
+docker exec -i slotsync-dev-mysql mariadb --protocol=TCP -h127.0.0.1 -uroot -proot-dev <<'SQL'
 CREATE DATABASE IF NOT EXISTS slotsync_dp;
 CREATE DATABASE IF NOT EXISTS slotsync_cp;
 CREATE USER IF NOT EXISTS 'slotsync'@'%' IDENTIFIED BY 'slotsync-dev';

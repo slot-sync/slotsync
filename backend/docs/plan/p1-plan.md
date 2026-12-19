@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | 1 | spec 定稿 | 协议 GT + 控制面 API + OAuth + 策略 spec + SDK API 定稿；错误码表 | API 表 + 不变量无歧义 | 7h（已完成，逐文件审查落定） |
 | 2a | Java 骨架+占位（先行交付） | Spring Boot 4 脚手架、MySQL+Redis 连接与健康检查；**地基占位一次做全**（W1/W2 所需依赖先声明齐、yaml 段结构先立好、filter 链留注册点），后续各流以新增文件为主，避免同文件热点冲突 | 工程可启动，两库连接健康检查通过 | 1–1.5h |
-| 2b | 配置系统（后补，不阻塞） | **p1 yaml only**（多格式接口预留）→默认值→section 浅合并（数组整体替换）→收口读取；就绪前各流先写 literal 常量，就绪后换注入点（纯机械替换，各流只改自己模块读取处） | 合并语义正确（默认值/浅合并/数组替换），各流注入点替换完成 | 1–2h |
+| 2b | 配置系统（后补，不阻塞） | 静态 yaml + 默认值内联在 `@ConfigurationProperties` Java 字段；`application.yml.template` 的 `slotsync.*` 区块由 `./gradlew generateConfigTemplate` 从代码默认值生成，CI 用 `./gradlew checkConfigTemplate` 校验一致；框架段（session/management）手写保留在前置区块；db/redis 按 `slotsync.dp.*`/`slotsync.cp.*` 命名；各流 literal 常量换配置注入点 | 生成/校验一致，各流注入点替换完成（改 yaml 生效，行为与 literal 期一致） | 1–2h |
 | 3 | OAuth+账号+控制面 | Spring Security + Authorization Server 集成（JDBC 落控制面库；p1 内存会话）；注册+登录+改密/注销（级联吊销）；授权确认页对接（按 cid 勾选、policy 扩展参数、新 cid 原子创建）；scope 体系 + 数据面每请求校验 + dp/oauth2 CORS；管理/历史/策略/会话端点；吊销 | 注册→登录→PKCE 换 token（含 cid scope）走通 | 5–7h |
 | 4 | 存储+读写 | storage backend 接口（方言无关 SQL，自动迁移）；**p1 全量双写 + Redis 缓存**（读回填）；PUT/GET/DELETE（204）+版本号；ETag；slot 列表端点（start:end+total）；大小校验；热力图聚合表（写时 +1 同事务） | curl 双端读写可见；curl 模拟列表对账（新建/修改/删除均可发现，**协议级验证，不依赖 SDK**） | 3–5h |
 | 5 | 限流+配额 | **库托管**（Bucket4j/Resilience4j filter，user 维度，无 IP 维度）；429+Retry-After；写路径字节校验（单对象 413，用户总配额 507）；轮询预算配比 | 构造请求验证 429/413/507 返回与 Retry-After；p1 不做压测 | 1–2h |

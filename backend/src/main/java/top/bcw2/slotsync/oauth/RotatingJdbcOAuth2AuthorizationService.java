@@ -3,6 +3,7 @@ package top.bcw2.slotsync.oauth;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import org.springframework.jdbc.core.JdbcOperations;
 import org.springframework.security.oauth2.core.OAuth2RefreshToken;
@@ -50,7 +51,7 @@ public class RotatingJdbcOAuth2AuthorizationService extends HashedJdbcOAuth2Auth
     @Override
     public void save(OAuth2Authorization authorization) {
         String previousRefreshToken = this.jdbc.query(SELECT_REFRESH_TOKEN_VALUE, (rs, rowNum) -> rs.getString(1),
-                authorization.getId()).stream().findFirst().orElse(null);
+                authorization.getId()).stream().filter(Objects::nonNull).findFirst().orElse(null);
         super.save(authorization);
         String currentRefreshToken = refreshTokenValue(authorization);
         if (StringUtils.hasText(previousRefreshToken) && !previousRefreshToken.equals(currentRefreshToken)) {

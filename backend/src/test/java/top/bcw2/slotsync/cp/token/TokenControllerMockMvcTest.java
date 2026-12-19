@@ -46,9 +46,13 @@ class TokenControllerMockMvcTest {
     }
 
     private static TokenRepository.TokenRow row(String id, Instant lastUsedAt) {
+        return row(id, lastUsedAt, null);
+    }
+
+    private static TokenRepository.TokenRow row(String id, Instant lastUsedAt, String label) {
         Instant issued = Instant.parse("2026-12-09T10:00:00Z");
         return new TokenRepository.TokenRow(id, List.of("dp.read"), issued, issued.plusSeconds(3600),
-                null, null, lastUsedAt);
+                null, null, lastUsedAt, label);
     }
 
     @Test
@@ -86,6 +90,28 @@ class TokenControllerMockMvcTest {
         this.mvc.perform(get("/cp/v1/tokens").param("start:end", "0:1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tokens[0].last_used_at").value(nullValue()));
+    }
+
+    /// 颁发 token 时带了 User-Agent → 这一行带着设备标识（issue #32 的 label 口径）。
+    @Test
+    void listReturnsTheDeviceLabel() throws Exception {
+        String label = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CLI/0.1.0";
+        when(this.tokens.listActive(eq("user-1"), any()))
+                .thenReturn(List.of(row("t1", Instant.parse("2026-12-09T11:00:00Z"), label)));
+
+        this.mvc.perform(get("/cp/v1/tokens").param("start:end", "0:1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tokens[0].label").value(label));
+    }
+
+    /// 客户端没带设备标识 → null（不是空串，也不是编一个名字）。
+    @Test
+    void aTokenWithoutADeviceLabelHasNullLabel() throws Exception {
+        when(this.tokens.listActive(eq("user-1"), any())).thenReturn(List.of(row("t1", null)));
+
+        this.mvc.perform(get("/cp/v1/tokens").param("start:end", "0:1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tokens[0].label").value(nullValue()));
     }
 
     /// 分页参数非法 → 400 + 统一错误体（不是 500）。

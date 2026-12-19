@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 
 import tools.jackson.databind.ObjectMapper;
 
+import top.bcw2.slotsync.config.GcProperties;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -32,7 +34,7 @@ class LazyRetentionScannerTest {
         RetentionScanStateStore store = mock(RetentionScanStateStore.class);
         when(store.lastScannedAt(anyString(), anyString())).thenReturn(Optional.empty());
         LazyRetentionScanner scanner = new LazyRetentionScanner(
-                new FakeSource(policy("5min")), parser, coordinator, store, 3_600_000);
+                new FakeSource(policy("5min")), parser, coordinator, store, new GcProperties());
         scanner.maybeScan("u", "c");
         verify(coordinator).scanCid(eq("u"), eq("c"), any(CidPolicy.class), any(Instant.class));
     }
@@ -43,7 +45,7 @@ class LazyRetentionScannerTest {
         RetentionScanStateStore store = mock(RetentionScanStateStore.class);
         when(store.lastScannedAt(anyString(), anyString())).thenReturn(Optional.of(Instant.now()));
         LazyRetentionScanner scanner = new LazyRetentionScanner(
-                new FakeSource(policy("5min")), parser, coordinator, store, 3_600_000);
+                new FakeSource(policy("5min")), parser, coordinator, store, new GcProperties());
         scanner.maybeScan("u", "c");
         verifyNoInteractions(coordinator);
     }
@@ -54,7 +56,7 @@ class LazyRetentionScannerTest {
         RetentionScanStateStore store = mock(RetentionScanStateStore.class);
         when(store.lastScannedAt(anyString(), anyString())).thenReturn(Optional.empty());
         LazyRetentionScanner scanner = new LazyRetentionScanner(
-                new FakeSource(policy("2h")), parser, coordinator, store, 3_600_000);
+                new FakeSource(policy("2h")), parser, coordinator, store, new GcProperties());
         scanner.maybeScan("u", "c");
         verifyNoInteractions(coordinator);
     }
@@ -64,7 +66,7 @@ class LazyRetentionScannerTest {
         RetentionScanCoordinator coordinator = mock(RetentionScanCoordinator.class);
         RetentionScanStateStore store = mock(RetentionScanStateStore.class);
         LazyRetentionScanner scanner = new LazyRetentionScanner(
-                new FakeSource(null), parser, coordinator, store, 3_600_000);
+                new FakeSource(null), parser, coordinator, store, new GcProperties());
         assertDoesNotThrow(() -> scanner.maybeScan("u", "c"));
         verifyNoInteractions(coordinator);
     }

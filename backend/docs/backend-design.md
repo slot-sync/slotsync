@@ -61,6 +61,12 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - 账号级删除不需要单独枚举：cp 里该用户所有 `cid_id` 都会查不到，GC 逐个身份回收即可。
 - 写进来的那一侧由数据面写入前查控制面 `client_namespace` 拦掉（命名空间已删 → 404）；与 GC 合起来做到「迟到写入不产生永久 orphan」。删除提交后仍可能有一笔已经通过检查的写补出一个死身份，但集合有界、不再增长，下一轮 GC 会清掉。
 
+### 3.2 元数据快照归档（冷判定 / 自动取回）
+
+- 数据面每 5 秒把当前活跃 slot 的元数据（`user_id/cid/sid/version/incarnation/size/updated_at`）按 UTC 写入 `hot/YYYY-MM/YYYY-MM-DD.bin`，采用「文件头基准时间 + 相对 offset + 首字节 flag（1=与上一条相同，0=后接全量新数据）」的无分隔符二进制格式。
+- 月度归档把整月日文件合并为 `YYYY-MM.bin`（重新按上一条判定 flag）后用外部 7z 压缩成 `cold/YYYY-MM.7z`，归档成功后才删除热文件。`tierOf` 按热日文件 / 冷归档判定 HOT/COLD/ABSENT。
+- `snapshotAt(Instant)` 自动跨日、跨月向前取回「不晚于给定时刻的最后一次采样」；冷月按需解压到 `cache/` 再回放，缓存保留最近若干月。格式、读取逻辑与容量估算见 [metadata-archive.md](metadata-archive.md)。
+
 ## 4. 认证 / 限流 / 配额
 
 - **认证与授权**：网关兼 OAuth server（Spring Authorization Server）。邮箱密码注册/登录（另有 passkey 作为**替代密码**的登录方式；TOTP 作为可选第二因子），授权码+PKCE 发 token（详见 `api-reference/oauth.md`）。数据面每请求校验 bearer token + 目标 cid 的 scope（`client:{cid}:read/write`），不足 → 403。token 可单独吊销。
@@ -72,13 +78,10 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 
 ## 5. 配置系统
 
-- **服务端自身参数可配置**：**p1 只支持 yaml**（json/toml 后补，解析层预留多格式接口）；默认值在实现配置解析时取合理值，不预先定初值。**cid 策略不在此列：服务端不预设初值，写入必须传入完整 policy**。
-- **合并语义**（参考 mix-space-lts/core `apps/core/src/modules/configs/configs.service.ts`，借语义不借存储形态）：
-  1. 生成默认配置；
-  2. 用户配置逐 section 浅合并覆盖默认值；
-  3. **数组整体替换，不合并**；
-  4. 读取收口在单一入口，配置变更后缓存失效重载。
-- 覆盖范围：GC 扫描 cron 周期、配额/限流阈值、OAuth client 预注册表等。cid 策略与客户端轮询间隔不在服务端配置范围。
+- **默认值内联在代码**：默认值唯一来源是各 `@ConfigurationProperties` 类的 Java 字段初始值；`application.yml.template` 中 `# >>> generated` 之后的 `slotsync.*` 区块由 `./gradlew generateConfigTemplate` 从代码默认值生成，`./gradlew checkConfigTemplate` 在 CI 中校验模板与生成结果一致（不一致则失败）。template 的语义即「全默认配置」，可作为配置修改基准或供审计。
+- **配置属于框架还是应用的判据**：**配置的语义生命周期属于本应用**（db、redis、业务参数等）→ 收进 `slotsync.*`（生成区）；**属于上游框架**（`server.servlet.session`、`management`/actuator 等）→ 手写保留在 template 前置区块。
+- **配置命名空间**：db、resid 按 cp/dp 分（`slotsync.dp.db/redis.*` / `slotsync.cp.db/redis.*`）
+- 覆盖范围：GC/保留扫描周期、配额/限流阈值、OAuth client 预注册表、数据库/Redis 连接参数等。cid 策略与客户端轮询间隔不在服务端配置范围。
 
 ## 6. 技术栈
 

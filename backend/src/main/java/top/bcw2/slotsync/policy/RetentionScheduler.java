@@ -4,7 +4,6 @@ import java.time.Instant;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 /// 保留策略的定时驱动（「稀疏化」阶段）：按 cid 读策略 → 对每个 slot 做 checkpoint 晋升 + 内容回收。
@@ -30,9 +29,8 @@ public class RetentionScheduler {
         this.coordinator = coordinator;
     }
 
-    /// 定时驱动：一个周期跑一轮；异常吞掉，GC 挂掉不拖垮应用。
-    @Scheduled(fixedDelayString = "${slotsync.gc.retention-interval-ms:3600000}",
-            initialDelayString = "${slotsync.gc.retention-initial-delay-ms:120000}")
+    /// 定时驱动，异常不阻塞应用
+    /// 调度配置见 [RetentionConfig]
     public void scheduledScan() {
         try {
             ScanReport report = scanOnce();

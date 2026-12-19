@@ -1,10 +1,60 @@
 import type { SlotCache, CachedSlot } from './cache.js';
-import type { HttpClient } from './http.js';
+import { ConvergedError, NetworkError, RateLimitedError, SlotSyncError } from './errors.js';
+import type { HttpClient, WriteConditions } from './http.js';
 import { versionEquals, versionToken, type VersionRef } from './version.js';
 import { decompressPatch } from './zstd.js';
-import type { SlotListResponse, SlotValue } from './types.js';
+import type { RetryOptions, SlotListResponse, SlotValue, Value } from './types.js';
 
 export type SlotDispatch = (sid: string, value: Uint8Array | null) => void;
+
+interface ResolvedRetryOptions {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+}
+
+interface SlotSnapshot {
+  value: Uint8Array | null;
+  version: VersionRef | null;
+}
+
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_BASE_DELAY_MS = 250;
+const DEFAULT_MAX_DELAY_MS = 5000;
+
+function resolveRetryOptions(options?: RetryOptions): ResolvedRetryOptions {
+  const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const baseDelayMs = options?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
+  const maxDelayMs = options?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
+  if (!Number.isFinite(maxRetries) || maxRetries < 0) {
+    throw new SlotSyncError('maxRetries must be a non-negative finite number.', {
+      code: 'invalid_options',
+    });
+  }
+  if (
+    !Number.isFinite(baseDelayMs) ||
+    baseDelayMs < 0 ||
+    !Number.isFinite(maxDelayMs) ||
+    maxDelayMs < 0
+  ) {
+    throw new SlotSyncError('retry delays must be non-negative finite numbers.', {
+      code: 'invalid_options',
+    });
+  }
+  return { maxRetries: Math.floor(maxRetries), baseDelayMs, maxDelayMs };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isPreconditionFailed(error: unknown): boolean {
+  return error instanceof SlotSyncError && error.status === 412;
+}
+
+function isTransientError(error: unknown): boolean {
+  return error instanceof RateLimitedError || error instanceof NetworkError;
+}
 
 /** Upgrade cache entries written before versions carried an incarnation. */
 function normalizeVersion(value: unknown): VersionRef {
@@ -80,6 +130,153 @@ export class DataApi {
     await this.deleteCache(sid);
     // A repeated delete (cache already gone) does not fire a second callback.
     if (existed) this.dispatch(sid, null);
+  }
+
+  /**
+   * Optimistic read-modify-write (issue #68).
+   *
+   * Reads the current server value (never the stale-while-revalidate cache),
+   * calls `merge(old, attempts)`, and writes with `If-Match: <read tag>` (or
+   * `If-None-Match: *` when the slot was absent). On `412` the loop re-reads and
+   * calls `merge` again with `attempts + 1`; conflict retries are unbounded so
+   * the callback decides when to give up (by throwing {@link ConvergedError}).
+   * `429` / network failures are retried internally without changing `attempts`.
+   */
+  async putConditional(
+    sid: string,
+    merge: (old: Value | null, attempts: number) => Value | Promise<Value>,
+    options?: RetryOptions,
+  ): Promise<void> {
+    const retry = resolveRetryOptions(options);
+    let attempts = 0;
+    while (true) {
+      const snapshot = await this.readFresh(sid, retry);
+      let next: Value;
+      try {
+        next = await merge(snapshot.value, attempts);
+      } catch (error) {
+        if (error instanceof ConvergedError) return;
+        throw error;
+      }
+      const bytes = toBytes(next);
+      const conditions = DataApi.writeConditions(snapshot.version);
+      try {
+        const version = await this.retryTransient(
+          () => this.http.putSlot(sid, bytes, conditions),
+          retry,
+        );
+        await this.writeAfterConditionalPut(sid, version, bytes);
+        return;
+      } catch (error) {
+        if (isPreconditionFailed(error)) {
+          attempts += 1;
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * Optimistic conditional delete (issue #68).
+   *
+   * Reads the current server value, calls `predicate(old, attempts)`, and
+   * deletes with `If-Match: <read tag>` (or `If-None-Match: *` when absent).
+   * A `false` predicate re-reads and re-evaluates with backoff without changing
+   * `attempts`; a `412` increments `attempts` and re-runs from the read.
+   * `429` / network failures are retried internally without changing `attempts`.
+   */
+  async deleteConditional(
+    sid: string,
+    predicate: (old: Value | null, attempts: number) => boolean | Promise<boolean>,
+    options?: RetryOptions,
+  ): Promise<void> {
+    const retry = resolveRetryOptions(options);
+    let attempts = 0;
+    let falseRounds = 0;
+    while (true) {
+      const snapshot = await this.readFresh(sid, retry);
+      let shouldDelete: boolean;
+      try {
+        shouldDelete = await predicate(snapshot.value, attempts);
+      } catch (error) {
+        if (error instanceof ConvergedError) return;
+        throw error;
+      }
+      if (!shouldDelete) {
+        const delay = Math.min(retry.baseDelayMs * 2 ** falseRounds, retry.maxDelayMs);
+        falseRounds += 1;
+        await sleep(delay);
+        continue;
+      }
+      const conditions = DataApi.writeConditions(snapshot.version);
+      const cached = await this.readCache(sid);
+      try {
+        await this.retryTransient(() => this.http.deleteSlot(sid, conditions), retry);
+      } catch (error) {
+        if (isPreconditionFailed(error)) {
+          attempts += 1;
+          continue;
+        }
+        throw error;
+      }
+      await this.deleteCache(sid);
+      if (cached || snapshot.value !== null) this.dispatch(sid, null);
+      return;
+    }
+  }
+
+  private static writeConditions(version: VersionRef | null): WriteConditions {
+    return version ? { ifMatch: versionToken(version) } : { ifNoneMatch: '*' };
+  }
+
+  /** Unconditional network read used by the conditional-write loops (404 = null). */
+  private async readFresh(sid: string, retry: ResolvedRetryOptions): Promise<SlotSnapshot> {
+    const read = await this.retryTransient(() => this.http.getSlot(sid), retry);
+    if (!read) return { value: null, version: null };
+    if (read.notModified) {
+      throw new SlotSyncError('Unexpected 304 for an unconditional slot read.', {
+        code: 'invalid_response',
+      });
+    }
+    return { value: read.value, version: read.version };
+  }
+
+  private async retryTransient<T>(
+    operation: () => Promise<T>,
+    options: ResolvedRetryOptions,
+  ): Promise<T> {
+    let retries = 0;
+    while (true) {
+      try {
+        return await operation();
+      } catch (error) {
+        if (!isTransientError(error) || retries >= options.maxRetries) throw error;
+        const exponential = Math.min(options.baseDelayMs * 2 ** retries, options.maxDelayMs);
+        const retryAfter = error instanceof RateLimitedError ? error.retryAfter * 1000 : 0;
+        retries += 1;
+        await sleep(Math.max(exponential, retryAfter));
+      }
+    }
+  }
+
+  private async writeAfterConditionalPut(
+    sid: string,
+    version: VersionRef,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    const previous = await this.readCache(sid);
+    const entry: CachedSlot = {
+      sid,
+      version,
+      value: bytes,
+      size: bytes.byteLength,
+      updated_at: new Date().toISOString(),
+      checkpointVersion: previous?.checkpointVersion,
+      checkpointValue: previous?.checkpointValue,
+    };
+    await this.writeCache(entry);
+    this.dispatch(sid, bytes);
   }
 
   async list(range?: { start: number; end: number }): Promise<SlotListResponse> {

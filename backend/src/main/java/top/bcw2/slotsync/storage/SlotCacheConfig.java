@@ -1,5 +1,6 @@
 package top.bcw2.slotsync.storage;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
@@ -12,7 +13,8 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 public class SlotCacheConfig {
 
     @Bean
-    public RedisTemplate<String, byte[]> byteRedisTemplate(RedisConnectionFactory redisConnectionFactory) {
+    public RedisTemplate<String, byte[]> byteRedisTemplate(
+            @Qualifier("dpRedisConnectionFactory") RedisConnectionFactory redisConnectionFactory) {
         RedisTemplate<String, byte[]> template = new RedisTemplate<>();
         template.setConnectionFactory(redisConnectionFactory);
         template.setKeySerializer(new StringRedisSerializer());

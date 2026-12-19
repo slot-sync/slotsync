@@ -57,3 +57,16 @@ export class NetworkError extends SlotSyncError {
     super(message, { code: 'network_error', ...options });
   }
 }
+
+/**
+ * Throw this from a conditional callback to stop without writing or deleting.
+ *
+ * It is a control-flow signal, not an SDK failure: `putConditional` /
+ * `deleteConditional` resolve normally when they catch it.
+ */
+export class ConvergedError extends Error {
+  constructor(message = 'Conditional callback converged; nothing was written.') {
+    super(message);
+    this.name = new.target.name;
+  }
+}

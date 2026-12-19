@@ -103,7 +103,7 @@
 
 | 端点 | 响应 JSON |
 | --- | --- |
-| `GET /cp/v1/tokens` | `{"tokens": [{"id", "created_at", "last_used_at", "label", "scopes"}], "total"}`；`label` 为设备标识（可为 null），`scopes` 为 granted scope 字符串数组；`last_used_at` 为最近一次访问数据面的时间（从未使用为 null）；不含明文 token |
+| `GET /cp/v1/tokens` | `{"tokens": [{"id", "created_at", "last_used_at", "label", "scopes"}], "total"}`；`label` 为设备标识（可为 null；取自颁发该 token 时请求的 User-Agent，刷新时按新请求更新，服务端不解析内容），`scopes` 为 granted scope 字符串数组；`last_used_at` 为最近一次访问数据面的时间（从未使用为 null）；不含明文 token |
 | `GET /cp/v1/sessions` | `{"sessions": [{"id", "created_at", "last_used_at", "user_agent"}], "total"}` |
 | `GET /cp/v1/clients` | `{"clients": [{"cid", "slot_count", "total_bytes"}], "total"}`；`total_bytes` = 该 cid 下**保留内容**的字节合计（所有未回收版本，含历史版本），与 `used_bytes` 同口径 |
 | `GET /cp/v1/clients/{cid}/slots` | `{"slots": [SlotMeta], "total"}`；`SlotMeta = {"sid", "version", "size", "updated_at"}` |

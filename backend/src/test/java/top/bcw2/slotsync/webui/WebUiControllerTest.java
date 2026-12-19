@@ -14,7 +14,7 @@ import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-/// 登录/注册页的入口路由：`/`、`/login`、`/register` 都下发同一份 SPA 外壳；
+/// 页面入口路由（登录/注册、控制台、账号自助页）都下发同一份 SPA 外壳；
 /// 没有前端产物时退回服务端直出（登录页出表单，其余路径出提示页）。
 class WebUiControllerTest {
 
@@ -28,10 +28,11 @@ class WebUiControllerTest {
     }
 
     @Test
-    void loginAndRegisterServeTheSameShell() throws Exception {
+    void pageRoutesServeTheSameShell() throws Exception {
         when(this.shell.html()).thenReturn("<!doctype html><html><body>spa</body></html>");
 
-        for (String path : new String[] { "/", "/login", "/register" }) {
+        for (String path : new String[] { "/", "/login", "/register", "/dashboard", "/forgot-password",
+                "/reset-password", "/verify-email", "/verify-email-change" }) {
             this.mvc.perform(get(path))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))

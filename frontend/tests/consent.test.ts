@@ -24,6 +24,7 @@ function stubFetch(payload: unknown): FetchCall[] {
       ok: true,
       status: 200,
       json: async () => payload,
+      text: async () => JSON.stringify(payload),
     } as unknown as Response;
   });
   return calls;

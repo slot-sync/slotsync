@@ -18,7 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// `/.well-known/openid-configuration` 的披露内容测试。
 ///
 /// 直接驱动 SAS 的 `OidcProviderConfigurationEndpointFilter`，避免为元数据测试拉起数据库；
-/// 断言的是本项目 [#OidcProviderMetadata] 定制后对外承诺的能力。
+/// 断言的是本项目 [#OidcProviderMetadata] 定制后对外承诺的能力，以及动态注册端点
+/// （`RegistrationMetadata`）是否按开关出现。
 class OidcProviderConfigurationFilterTest {
 
     private static final String ISSUER = "https://issuer.example";
@@ -30,30 +31,7 @@ class OidcProviderConfigurationFilterTest {
 
     @Test
     void discoveryDescribesPublicClientAuthorizationCodeFlow() throws Exception {
-        AuthorizationServerSettings settings = AuthorizationServerSettings.builder()
-                .issuer(ISSUER)
-                .build();
-        AuthorizationServerContextHolder.setContext(new AuthorizationServerContext() {
-            @Override
-            public String getIssuer() {
-                return ISSUER;
-            }
-
-            @Override
-            public AuthorizationServerSettings getAuthorizationServerSettings() {
-                return settings;
-            }
-        });
-
-        OidcProviderConfigurationEndpointFilter filter = new OidcProviderConfigurationEndpointFilter();
-        filter.setProviderConfigurationCustomizer(OidcProviderMetadata.INSTANCE);
-
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/.well-known/openid-configuration");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        filter.doFilter(request, response, new MockFilterChain());
-
-        assertThat(response.getStatus()).isEqualTo(200);
-        String body = response.getContentAsString();
+        String body = discovery(true);
 
         assertThat(JsonPath.<String>read(body, "$.issuer")).isEqualTo(ISSUER);
         assertThat(JsonPath.<String>read(body, "$.authorization_endpoint")).isEqualTo(ISSUER + "/oauth2/authorize");
@@ -77,5 +55,44 @@ class OidcProviderConfigurationFilterTest {
         assertThat(JsonPath.<List<String>>read(body, "$.code_challenge_methods_supported")).containsExactly("S256");
         assertThat(JsonPath.<List<String>>read(body, "$.claims_supported"))
                 .contains("iss", "sub", "aud", "exp", "iat", "nonce", "sid", "auth_time", "azp");
+
+        // RFC 7591 §3：注册端点必须能被客户端从元数据里发现（绝对地址）。
+        assertThat(JsonPath.<String>read(body, "$.registration_endpoint"))
+                .isEqualTo(ISSUER + "/oauth2/register");
+    }
+
+    @Test
+    void omitsRegistrationEndpointWhenRegistrationDisabled() throws Exception {
+        String body = discovery(false);
+
+        assertThat(body).doesNotContain("registration_endpoint");
+    }
+
+    private static String discovery(boolean registrationEnabled) throws Exception {
+        AuthorizationServerSettings settings = AuthorizationServerSettings.builder()
+                .issuer(ISSUER)
+                .build();
+        AuthorizationServerContextHolder.setContext(new AuthorizationServerContext() {
+            @Override
+            public String getIssuer() {
+                return ISSUER;
+            }
+
+            @Override
+            public AuthorizationServerSettings getAuthorizationServerSettings() {
+                return settings;
+            }
+        });
+
+        OidcProviderConfigurationEndpointFilter filter = new OidcProviderConfigurationEndpointFilter();
+        filter.setProviderConfigurationCustomizer(OidcProviderMetadata.INSTANCE
+                .andThen(RegistrationMetadata.openid(registrationEnabled)));
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/.well-known/openid-configuration");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, new MockFilterChain());
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        return response.getContentAsString();
     }
 }

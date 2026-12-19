@@ -13,13 +13,27 @@ import java.util.Optional;
 public interface SlotStorage {
 
     /// 盲写：分配下一版本号并落库，返回新版本号。
-    VersionRef put(String userId, String cid, String sid, byte[] content);
+    default VersionRef put(String userId, String cid, String sid, byte[] content) {
+        return put(userId, cid, sid, content, WritePrecondition.NONE);
+    }
+
+    /// 条件写（issue #68）：前提判定与版本号分配在同一个存储事务内完成。
+    ///
+    /// 前提不满足抛 [PreconditionFailedException]，且不产生任何写入。
+    VersionRef put(String userId, String cid, String sid, byte[] content, WritePrecondition precondition);
 
     /// 读当前值；slot 不存在（或已删除）返回 null。
     SlotValue get(String userId, String cid, String sid);
 
     /// 删除该 slot 全部版本与内容，返回删除前是否存在。
-    boolean delete(String userId, String cid, String sid);
+    default boolean delete(String userId, String cid, String sid) {
+        return delete(userId, cid, sid, WritePrecondition.NONE);
+    }
+
+    /// 条件删除（issue #68）：前提判定与 retire 在同一个存储事务内完成。
+    ///
+    /// 前提不满足抛 [PreconditionFailedException]，且不改动任何数据。
+    boolean delete(String userId, String cid, String sid, WritePrecondition precondition);
 
     /// 列表：按 sid 字典序取 `[offset, offset+limit)` 区间，并返回当前总条目数。
     SlotPage list(String userId, String cid, int offset, int limit);

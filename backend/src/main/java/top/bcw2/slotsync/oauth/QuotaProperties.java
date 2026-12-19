@@ -15,6 +15,9 @@ public class QuotaProperties {
     /// 用户总字节配额，超限 `507`。默认 64 MiB。
     private long maxUserBytes = 64L * 1024 * 1024;
 
+    /// 管理员是否豁免配额限制（尚未接入 QuotaFilter）。
+    private boolean exemptAdmin = false;
+
     public long getMaxObjectBytes() {
         return maxObjectBytes;
     }
@@ -29,5 +32,13 @@ public class QuotaProperties {
 
     public void setMaxUserBytes(long maxUserBytes) {
         this.maxUserBytes = maxUserBytes;
+    }
+
+    public boolean isExemptAdmin() {
+        return exemptAdmin;
+    }
+
+    public void setExemptAdmin(boolean exemptAdmin) {
+        this.exemptAdmin = exemptAdmin;
     }
 }

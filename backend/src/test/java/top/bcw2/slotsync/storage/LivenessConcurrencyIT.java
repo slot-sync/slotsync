@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import top.bcw2.slotsync.config.GcProperties;
 import top.bcw2.slotsync.dp.CidChecker;
 import top.bcw2.slotsync.dp.NamespaceCidChecker;
 import top.bcw2.slotsync.gc.LivenessGc;
@@ -44,7 +45,7 @@ class LivenessConcurrencyIT {
         this.db.migrateDp();
         this.storage = this.db.storage();
         this.gc = new LivenessGc(this.db.liveness(),
-                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), 1000);
+                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties());
     }
 
     @AfterAll
@@ -218,7 +219,7 @@ class LivenessConcurrencyIT {
                 return real.existsById(cidId);
             }
         };
-        LivenessGc flakyGc = new LivenessGc(this.db.liveness(), flaky, this.db.dpTx(), 1000);
+        LivenessGc flakyGc = new LivenessGc(this.db.liveness(), flaky, this.db.dpTx(), new GcProperties());
 
         LivenessGc.PurgeReport first = flakyGc.purgeOnce();
         assertThat(first.kept()).isEqualTo(1);
