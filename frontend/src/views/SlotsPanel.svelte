@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { createSlotSync } from 'slotsyncjs';
-  import type { SlotSync } from 'slotsyncjs';
+  import { createSlotSync } from '@slot-sync/slotsyncjs';
+  import type { SlotSync } from '@slot-sync/slotsyncjs';
   import type { ClientSummary, SlotMeta } from '../lib/control.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
 

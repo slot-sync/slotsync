@@ -26,7 +26,7 @@ npm install slotsyncjs
 ```
 
 ```ts
-import { createSlotSync, type SlotSync } from 'slotsyncjs';
+import { createSlotSync, type SlotSync } from '@slot-sync/slotsyncjs';
 ```
 
 ## 3. 最小接入（现有应用只需删掉 clientId）
@@ -89,7 +89,7 @@ slotsync-demo/
     "preview": "vite preview"
   },
   "dependencies": {
-    "slotsyncjs": "^0.1.0"
+    "@slot-sync/slotsyncjs": "^0.1.0"
   },
   "devDependencies": {
     "vite": "^5.0.0"
@@ -123,7 +123,7 @@ slotsync-demo/
 `src/main.ts`：
 
 ```ts
-import { createSlotSync } from 'slotsyncjs';
+import { createSlotSync } from '@slot-sync/slotsyncjs';
 
 const gatewayUrl = import.meta.env.VITE_SLOTSYNC_GATEWAY_URL as string | undefined;
 
@@ -239,7 +239,7 @@ const sync = createSlotSync({
 当多个设备可能同时改同一个 slot 时，用条件写把「读 → 合并 → 写」交给 SDK 的乐观循环；回调只看到值，不接触版本号：
 
 ```ts
-import { ConvergedError, createSlotSync } from 'slotsyncjs';
+import { ConvergedError, createSlotSync } from '@slot-sync/slotsyncjs';
 
 const sync = createSlotSync({ cid: 'my-notes-app', redirectUri: `${window.location.origin}/` });
 const decoder = new TextDecoder();

@@ -41,16 +41,16 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Lint
-        run: pnpm --filter slotsyncjs lint
+        run: pnpm --filter @slot-sync/slotsyncjs lint
 
       - name: Typecheck
-        run: pnpm --filter slotsyncjs typecheck
+        run: pnpm --filter @slot-sync/slotsyncjs typecheck
 
       - name: Unit tests
-        run: pnpm --filter slotsyncjs test
+        run: pnpm --filter @slot-sync/slotsyncjs test
 
       - name: Build
-        run: pnpm --filter slotsyncjs build
+        run: pnpm --filter @slot-sync/slotsyncjs build
 
       - name: Upload SDK build artifact
         uses: actions/upload-artifact@v4
