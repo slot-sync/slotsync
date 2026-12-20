@@ -185,6 +185,7 @@ jobs:
 
   image-amd64:
     needs: backend
+    if: github.repository == 'slot-sync/slotsync'
     runs-on: ubuntu-latest
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
@@ -229,7 +230,7 @@ jobs:
 
   restart:
     needs: image-amd64
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'slot-sync/slotsync'
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.workflow }}-restart-${{ github.ref }}
@@ -244,6 +245,7 @@ jobs:
 
   image-arm64:
     needs: backend
+    if: github.repository == 'slot-sync/slotsync'
     runs-on: ubuntu-latest-arm
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
@@ -288,6 +290,7 @@ jobs:
 
   merge:
     needs: [image-amd64, image-arm64]
+    if: github.repository == 'slot-sync/slotsync'
     runs-on: ubuntu-latest
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
