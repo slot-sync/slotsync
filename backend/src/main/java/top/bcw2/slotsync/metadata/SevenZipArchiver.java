@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import top.bcw2.slotsync.config.MetadataArchiveProperties;
 
@@ -19,7 +20,7 @@ import top.bcw2.slotsync.config.MetadataArchiveProperties;
 /// `slotsync.metadata-archive.seven-zip-command` 指定；留空时自动探测 PATH 与常见安装路径。
 ///
 /// 归档内只有一个条目：`<YYYY-MM>.bin`（合并后的月日志），不保留日文件目录结构。
-public final class SevenZipArchiver {
+public class SevenZipArchiver {
 
     private static final Duration PROCESS_TIMEOUT = Duration.ofMinutes(30);
 
@@ -62,7 +63,8 @@ public final class SevenZipArchiver {
                 null);
         if (result.exitCode() != 0) {
             throw new IllegalStateException(
-                    "metadata archive: 7z compress failed (exit " + result.exitCode() + ") for " + source);
+                    "metadata archive: 7z compress failed (exit " + result.exitCode() + ") for " + source
+                            + ": " + result.stderr());
         }
         try {
             if (!Files.isRegularFile(archive) || Files.size(archive) == 0) {
@@ -92,7 +94,13 @@ public final class SevenZipArchiver {
                 entryName),
                 null,
                 target);
-        if (result.exitCode() != 0 || !Files.isRegularFile(target)) {
+        boolean hasOutput = false;
+        try {
+            hasOutput = Files.isRegularFile(target) && Files.size(target) > 0;
+        } catch (IOException ignored) {
+            // 下面按解压失败处理。
+        }
+        if (result.exitCode() != 0 || !hasOutput) {
             try {
                 Files.deleteIfExists(target);
             } catch (IOException ignored) {
@@ -100,11 +108,20 @@ public final class SevenZipArchiver {
             }
             throw new IllegalStateException(
                     "metadata archive: 7z extract failed (exit " + result.exitCode() + ") entry=" + entryName
-                            + " in " + archive);
+                            + " in " + archive + ": " + result.stderr());
         }
     }
 
-    private record ProcessResult(int exitCode) {
+    /// 启动自检：配置/探测不到 7z 时直接失败，避免运行时才发现归档失败。
+    public void verifyAvailable() {
+        if (!isAvailable()) {
+            throw new IllegalStateException(
+                    "metadata archive: 7z executable not found or unusable; install 7-Zip or set "
+                            + "slotsync.metadata-archive.seven-zip-command");
+        }
+    }
+
+    private record ProcessResult(int exitCode, String stderr) {
     }
 
     private ProcessResult run(List<String> args, Path workingDirectory, Path stdoutFile) {
@@ -121,7 +138,7 @@ public final class SevenZipArchiver {
         } else {
             builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
         }
-        builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+        builder.redirectError(ProcessBuilder.Redirect.PIPE);
 
         Process process;
         try {
@@ -129,17 +146,45 @@ public final class SevenZipArchiver {
         } catch (IOException ex) {
             throw new IllegalStateException("metadata archive: unable to start 7z: " + executable(), ex);
         }
-        try {
-            if (!process.waitFor(PROCESS_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                throw new IllegalStateException("metadata archive: 7z timed out: " + command);
+        AtomicReference<String> stderr = new AtomicReference<>("");
+        Thread stderrReader = Thread.ofVirtual().start(() -> {
+            try {
+                stderr.set(readLimited(process.getErrorStream(), 8192));
+            } catch (IOException ex) {
+                stderr.set("unable to read stderr: " + ex);
             }
+        });
+        try {
+            boolean finished = process.waitFor(PROCESS_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+            stderrReader.join(5000);
+            if (!finished) {
+                throw new IllegalStateException("metadata archive: 7z timed out: " + command
+                        + " stderr=" + stderr.get());
+            }
+            return new ProcessResult(process.exitValue(), stderr.get());
         } catch (InterruptedException ex) {
             process.destroyForcibly();
+            stderrReader.interrupt();
             Thread.currentThread().interrupt();
             throw new IllegalStateException("metadata archive: interrupted while waiting for 7z", ex);
         }
-        return new ProcessResult(process.exitValue());
+    }
+
+    private static String readLimited(java.io.InputStream in, int maxBytes) throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int read;
+        while ((read = in.read(buffer)) >= 0) {
+            int remaining = maxBytes - out.size();
+            if (remaining > 0) {
+                out.write(buffer, 0, Math.min(read, remaining));
+            }
+        }
+        return out.toString(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     /// 解析 7z 可执行文件：显式配置优先，否则 PATH，再否则常见安装路径。

@@ -67,11 +67,13 @@ slotsync:
   metadata-archive:
     cold-cache-months: 2
     directory: ./metadata-archive
-    enabled: true
+    enabled: false
     finalize-initial-delay-ms: 60000
     finalize-interval-ms: 3600000
-    initial-delay-ms: 5000
-    interval-ms: 5000
+    max-bytes: 0
+    prune-initial-delay-ms: 120000
+    prune-interval-ms: 3600000
+    retention-days: 90
     seven-zip-command: ''
     seven-zip-level: 5
   oauth:

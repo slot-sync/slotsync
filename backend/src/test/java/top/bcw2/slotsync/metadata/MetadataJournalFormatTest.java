@@ -1,6 +1,7 @@
 package top.bcw2.slotsync.metadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -23,35 +24,39 @@ class MetadataJournalFormatTest {
     Path tempDir;
 
     @Test
-    void writerWritesRelativeTimestampsAndFirstByteFlags() throws IOException {
+    void writerWritesSignedRelativeTimestampsAndChecksums() throws IOException {
         Path file = tempDir.resolve("day.bin");
         ArchivedSlotMetadata first = slot("u1", "c1", "s1", 1, 10, 100, BASE - 3_000);
         ArchivedSlotMetadata second = slot("u1", "c1", "s2", 2, 11, 200, BASE + 4_000);
         List<ArchivedSlotMetadata> slots = List.of(first, second);
-        List<ArchivedSlotMetadata> changed = List.of(first, slot("u1", "c1", "s2", 3, 11, 200, BASE + 9_000));
 
         try (MetadataJournalWriter writer = MetadataJournalWriter.create(file, BASE)) {
             writer.append(BASE + 5_000, slots);
+            writer.append(BASE - 2_000, slots);
             writer.append(BASE + 10_000, slots);
-            writer.append(BASE + 15_000, changed);
         }
 
         byte[] bytes = Files.readAllBytes(file);
-        assertThat(ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN).getLong()).isEqualTo(BASE);
-        assertThat(flags(bytes)).containsExactly(0, 1, 0);
+        ByteBuffer header = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
+        assertThat(new String(bytes, 0, 4)).isEqualTo("SSMA");
+        assertThat(header.getShort(4)).isEqualTo((short) 2);
+        assertThat(header.getLong(8)).isEqualTo(BASE);
 
-        MetadataJournalFormat.Journal journal = MetadataJournalFormat.read(file);
-        assertThat(journal.baseEpochMillis()).isEqualTo(BASE);
-        assertThat(journal.validBytes()).isEqualTo(bytes.length);
-        assertThat(journal.samples()).hasSize(3);
-        assertThat(journal.samples().get(0).sampledAtMillis()).isEqualTo(BASE + 5_000);
-        assertThat(journal.samples().get(0).slots()).containsExactly(first, second);
-        assertThat(journal.samples().get(1).sampledAtMillis()).isEqualTo(BASE + 10_000);
-        assertThat(journal.samples().get(1).slots()).isEqualTo(slots);
-        assertThat(journal.samples().get(2).sampledAtMillis()).isEqualTo(BASE + 15_000);
-        assertThat(journal.samples().get(2).slots()).isEqualTo(changed);
-        assertThat(journal.samples().get(2).slots().get(1).updatedAt())
-                .isEqualTo(Instant.ofEpochMilli(BASE + 9_000));
+        MetadataJournalFormat.ScanResult result = MetadataJournalFormat.scan(file, false, sample -> { });
+        assertThat(result.baseEpochMillis()).isEqualTo(BASE);
+        assertThat(result.records()).isEqualTo(3);
+        assertThat(result.validBytes()).isEqualTo(bytes.length);
+        assertThat(result.complete()).isTrue();
+
+        List<MetadataJournalFormat.Sample> samples = new ArrayList<>();
+        MetadataJournalFormat.scan(file, false, samples::add);
+        assertThat(samples).hasSize(3);
+        assertThat(samples.get(0).sampledAtMillis()).isEqualTo(BASE + 5_000);
+        assertThat(samples.get(0).slots()).containsExactly(first, second);
+        assertThat(samples.get(1).sampledAtMillis()).isEqualTo(BASE - 2_000);
+        assertThat(samples.get(1).slots()).isEqualTo(slots);
+        assertThat(samples.get(2).slots().get(1).updatedAt())
+                .isEqualTo(Instant.ofEpochMilli(BASE + 4_000));
     }
 
     @Test
@@ -62,71 +67,86 @@ class MetadataJournalFormatTest {
             writer.append(BASE + 5_000, slots);
         }
         long completeSize = Files.size(file);
-        Files.write(file, new byte[] {0, 0, 0, 0, 1, 2, 3}, StandardOpenOption.APPEND);
+        Files.write(file, new byte[] {1, 0, 0, 0, 2, 3, 4, 5, 6}, StandardOpenOption.APPEND);
 
-        MetadataJournalFormat.Journal truncated = MetadataJournalFormat.read(file);
-        assertThat(truncated.samples()).hasSize(1);
+        MetadataJournalFormat.ScanResult truncated = MetadataJournalFormat.scan(file, true, sample -> { });
+        assertThat(truncated.records()).isEqualTo(1);
         assertThat(truncated.validBytes()).isEqualTo((int) completeSize);
+        assertThat(truncated.complete()).isFalse();
+        assertThatThrownBy(() -> MetadataJournalFormat.scan(file, false, sample -> { }))
+                .isInstanceOf(CorruptMetadataArchiveException.class);
 
         try (MetadataJournalWriter writer = MetadataJournalWriter.openForAppend(file, BASE)) {
-            assertThat(writer.lastSlots()).isEqualTo(slots);
-            // 与恢复出的上一条相同：应写 flag=1。
             writer.append(BASE + 10_000, slots);
         }
-        MetadataJournalFormat.Journal repaired = MetadataJournalFormat.read(file);
+        MetadataJournalFormat.ScanResult repaired = MetadataJournalFormat.scan(file, false, sample -> { });
         assertThat(repaired.validBytes()).isEqualTo((int) Files.size(file));
-        assertThat(repaired.samples()).hasSize(2);
-        assertThat(flags(Files.readAllBytes(file))).containsExactly(0, 1);
+        assertThat(repaired.records()).isEqualTo(2);
+        assertThat(repaired.complete()).isTrue();
     }
 
     @Test
-    void unchangedFlagWithoutPreviousRecordStopsParsing() throws IOException {
-        Path file = tempDir.resolve("broken.bin");
-        byte[] header = MetadataJournalFormat.encodeHeader(BASE);
-        byte[] unchanged = MetadataJournalFormat.encodeSample(BASE, BASE + 5_000, List.of(), true);
-        byte[] bytes = new byte[header.length + unchanged.length];
-        System.arraycopy(header, 0, bytes, 0, header.length);
-        System.arraycopy(unchanged, 0, bytes, header.length, unchanged.length);
+    void checksumCorruptionInCompleteRecordIsRejected() throws IOException {
+        Path file = tempDir.resolve("corrupt.bin");
+        try (MetadataJournalWriter writer = MetadataJournalWriter.create(file, BASE)) {
+            writer.append(BASE + 5_000, List.of(slot("u1", "c1", "s1", 1, 10, 100, BASE)));
+            writer.append(BASE + 10_000, List.of(slot("u1", "c1", "s2", 1, 10, 100, BASE)));
+        }
+        byte[] bytes = Files.readAllBytes(file);
+        // 第二条记录 payload 内一个字节翻转，CRC 不再匹配。
+        bytes[bytes.length - 5] ^= 0x01;
         Files.write(file, bytes);
 
-        MetadataJournalFormat.Journal journal = MetadataJournalFormat.read(file);
-        assertThat(journal.samples()).isEmpty();
-        assertThat(journal.validBytes()).isEqualTo(MetadataJournalFormat.HEADER_BYTES);
+        assertThatThrownBy(() -> MetadataJournalFormat.scan(file, false, sample -> { }))
+                .isInstanceOf(CorruptMetadataArchiveException.class);
     }
 
     @Test
-    void emptySnapshotIsEncodedAsZeroSlotPayload() throws IOException {
+    void headerTruncationIsToleratedOnlyDuringRepair() throws IOException {
+        Path file = tempDir.resolve("header.bin");
+        Files.write(file, new byte[] {'S', 'S', 'M', 'A', 0, 2});
+
+        MetadataJournalFormat.ScanResult result = MetadataJournalFormat.scan(file, true, sample -> { });
+        assertThat(result.records()).isZero();
+        assertThat(result.validBytes()).isZero();
+        assertThat(result.complete()).isFalse();
+
+        try (MetadataJournalWriter writer = MetadataJournalWriter.openForAppend(file, BASE)) {
+            writer.append(BASE + 1_000, List.of());
+        }
+        assertThat(MetadataJournalFormat.scan(file, false, sample -> { }).records()).isEqualTo(1);
+    }
+
+    @Test
+    void unsupportedVersionIsRejected() throws IOException {
+        Path file = tempDir.resolve("version.bin");
+        try (MetadataJournalWriter writer = MetadataJournalWriter.create(file, BASE)) {
+            writer.append(BASE, List.of());
+        }
+        byte[] bytes = Files.readAllBytes(file);
+        bytes[5] = 1;
+        Files.write(file, bytes);
+
+        assertThatThrownBy(() -> MetadataJournalFormat.scan(file, true, sample -> { }))
+                .isInstanceOf(CorruptMetadataArchiveException.class);
+    }
+
+    @Test
+    void emptySnapshotBatchIsPreservedAsRecord() throws IOException {
         Path file = tempDir.resolve("empty.bin");
         try (MetadataJournalWriter writer = MetadataJournalWriter.create(file, BASE)) {
             writer.append(BASE + 5_000, List.of());
             writer.append(BASE + 10_000, List.of());
         }
-        MetadataJournalFormat.Journal journal = MetadataJournalFormat.read(file);
-        assertThat(journal.samples()).hasSize(2);
-        assertThat(journal.samples().get(0).slots()).isEmpty();
-        assertThat(flags(Files.readAllBytes(file))).containsExactly(0, 1);
+        List<MetadataJournalFormat.Sample> samples = new ArrayList<>();
+        MetadataJournalFormat.scan(file, false, samples::add);
+        assertThat(samples).hasSize(2);
+        assertThat(samples.get(0).slots()).isEmpty();
     }
 
     private static ArchivedSlotMetadata slot(String userId, String cid, String sid,
             long version, long incarnation, long size, long updatedAtMillis) {
         return new ArchivedSlotMetadata(userId, cid, sid, version, incarnation, size,
                 Instant.ofEpochMilli(updatedAtMillis));
-    }
-
-    /// 仅解析记录首字节与长度，独立验证 flag 布局。
-    private static List<Integer> flags(byte[] bytes) {
-        ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
-        buffer.getLong();
-        List<Integer> flags = new ArrayList<>();
-        while (buffer.remaining() > 0) {
-            int flag = buffer.get() & 0xFF;
-            flags.add(flag);
-            buffer.getInt();
-            if (flag == 0) {
-                int payloadLength = buffer.getInt();
-                buffer.position(buffer.position() + payloadLength);
-            }
-        }
-        return flags;
     }
 }

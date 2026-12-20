@@ -1,38 +1,40 @@
-# 元数据快照归档（冷判定 + 自动取回）
+# 元数据删除归档（GC 钩子 + 冷存储 + 查询）
 
-数据面每 5 秒采集一次当前活跃 slot 的元数据，按天写入热日志；跨月后把整月日日志合并成一个二进制文件，再用 7z 压成 `cold/YYYY-MM.7z`。查询任意历史时刻时，服务会自动判断该月份在热层还是冷层，冷层按需解压到缓存后读取。
+数据面的 liveness GC 在物理删除 retired incarnation 或已删除 cid 之前，把即将消失的 slot 元数据追加到热日志；跨月后把整月日日志合并并用 7z 压成冷归档。控制面通过 session 认证的只读端点按身份查询这些删除记录。归档**不是**周期性活跃 slot 快照：只在 GC 真正删除时产生记录，且账号/cid 删除时同步清理归档中的对应身份记录。
 
 ## 1. 记录内容
 
-每次采样记录全量活跃 slot（`slot_incarnation.retired = 0`）的当前状态：
+每条删除事件保存被 GC 回收前的 slot 元数据：
 
 | 字段 | 来源 | 说明 |
 | --- | --- | --- |
 | `userId` | `cid_liveness.user_id` | |
 | `cid` | `cid_liveness.cid` | |
 | `sid` | `slot.sid` | |
-| `version` | `slot_version.version` | incarnation 内的公开版本号，不是内部自增 id |
-| `incarnation` | `slot.incarnation_id` | 与现有 `SlotMeta` 使用的 incarnation 标识一致 |
+| `version` | `slot_version.version` | incarnation 内的公开版本号 |
+| `incarnation` | `slot.incarnation_id` | 被回收的 incarnation |
 | `size` | `slot.size` | 当前版本大小 |
 | `updatedAt` | `slot.updated_at` | 毫秒时间戳 |
 
-采样时整个列表按 `(userId, cid, sid)` 排序，保证相同内容在不同进程/数据库返回顺序下也能被判定为「与上次相同」。
+同一批记录的 slot 按 `(userId, cid, sid)` 排序。事件时间 `archivedAt` 由归档服务在写入时取当前 UTC 时间。
 
-## 2. 二进制格式
+## 2. 二进制格式（版本 2）
 
-所有整数都是**大端序（big-endian）**，文件内没有分隔符、没有文字注释、没有 magic/版本字符串。格式定义与读取逻辑在 `MetadataJournalFormat` 中，热日志和冷归档里的月日志使用同一套格式。
+所有整数都是**大端序（big-endian）**，定义与读取逻辑在 `MetadataJournalFormat`。热日志与冷归档里的月日志使用同一格式。
 
 ```text
-文件头（8 字节）:
-  int64 baseEpochMillis           基准时间（UTC epoch 毫秒）
+文件头（16 字节）:
+  byte[4]  magic                    "SSMA"
+  uint16   version                  2
+  uint16   reserved                 0
+  int64    baseEpochMillis          基准时间（UTC epoch 毫秒）
 
 记录（首尾相接，无分隔符）:
-  uint8  flag                     0 = 本次采样与上一条数据不同，后面带新数据
-                                  1 = 与上一条数据完全相同，没有 payload
-  uint32 sampleOffsetMillis       采样时间 - baseEpochMillis
-  flag == 0 时紧跟:
-    uint32 payloadLength
-    byte[payloadLength] payload
+  uint8   type                      1 = 删除事件
+  int64   archivedAtOffsetMillis    archivedAt - baseEpochMillis（有符号，允许早于基准）
+  uint32  payloadLength
+  byte[payloadLength] payload
+  uint32  crc32c                     对 type + archivedAtOffset + payloadLength + payload 的 CRC32C
 
 payload:
   uint32 slotCount
@@ -47,89 +49,75 @@ payload:
 ```
 
 - 基准时间：日文件是当天 `00:00 UTC`，合并后的月文件是当月 1 日 `00:00 UTC`。
-- flag=1 的记录只有 5 字节：1 字节 flag + 4 字节采样时间 offset。
-- flag=0 的记录先写新采样时间与新全量 slot 列表（不是增量 diff）。
 - 没有记录结束标记；读取到文件尾结束。
+- 版本不符、magic 不符、payload 越界、CRC 不匹配都视为损坏并抛 `CorruptMetadataArchiveException`；文件头不足 16 字节在冷归档/严格读取时同样视为损坏。
+- `MetadataJournalFormat#scan(Path, boolean allowIncompleteTail, Consumer<Sample>)` 是流式读取：不把整个文件读入内存，只保留逐条事件。`allowIncompleteTail=true` 仅用于热日志崩溃恢复，容忍文件尾写了一半的记录或文件头；冷归档读取传 `false`。
+- `MetadataJournalWriter#openForAppend` 打开热日志时校验已有内容并截掉尾部残片；`append(archivedAtMillis, slots)` 总是写完整事件（不做「与上一条相同」压缩），并在返回前 `force` 落盘，保证 GC 提交数据库删除前事件已经持久化。
 
-### 读取逻辑（与代码逐条对应）
-
-`MetadataJournalFormat#read(Path)` 的解析步骤：
-
-1. 读 8 字节得到 `baseEpochMillis`；文件不足 8 字节时视为空文件。
-2. 循环读取记录：
-   - 读 1 字节 `flag` 和 4 字节 `sampleOffsetMillis`；
-   - `flag == 1`：复用上一条记录的 slot 列表；若前面没有任何记录则视为损坏并停止；
-   - `flag == 0`：读 4 字节 `payloadLength` 和 payload，解出 slot 列表；
-   - 任一 flag 不是 0/1、长度越界或 payload 不足都视为损坏并停止。
-3. 时间为 `baseEpochMillis + sampleOffsetMillis`；slot 的 `updatedAt` 为 `baseEpochMillis + updatedAtOffsetMillis`。
-4. 只保留完整解析到记录边界的部分（`Journal.validBytes`）。进程崩溃可能留下半条记录，追加写入前由 `MetadataJournalWriter` 截断尾部残片。
-
-`MetadataJournalWriter#openForAppend` 会先按上述逻辑读一遍已有日文件：恢复上次的 slot 列表用于下一条 flag 判定，并截掉尾部残片；文件不足 8 字节时重写文件头。
-
-## 3. 热 / 冷判定与月度归档
+## 3. 写入路径与目录
 
 目录布局（根目录由 `slotsync.metadata-archive.directory` 指定，所有时间边界为 UTC）：
 
 ```text
-hot/YYYY-MM/YYYY-MM-DD.bin   热日志：当月每天的采样，基准为当天 00:00 UTC
+hot/YYYY-MM/YYYY-MM-DD.bin   热日志：当天的删除事件，基准为当天 00:00 UTC
 cold/YYYY-MM.7z              冷归档：整月合并日志，唯一归档条目 YYYY-MM.bin，基准为当月 1 日 00:00 UTC
-work/                        合并与压缩临时文件
-cache/YYYY-MM.bin            从冷归档解压出的月日志缓存
+work/                        合并/压缩/过滤临时文件
+cache/YYYY-MM.bin            冷归档解压缓存
+cache/YYYY-MM.bin.fingerprint 缓存对应冷归档的 `<size>:<CRC32C>` 指纹
+.archive.lock                跨进程写锁
 ```
 
-`MetadataArchiveService#tierOf(YearMonth)` 的判定顺序：
+写入入口：
 
-1. 该月还有热日文件 → `HOT`；
-2. 没有热日文件但存在 `cold/YYYY-MM.7z` → `COLD`；
-3. 两者都没有 → `ABSENT`。
+- `LivenessGc#reclaimIncarnation` 在确认 incarnation 仍 retired、执行 `purgeIncarnation` 之前调用 `MetadataArchiveService#archiveIncarnation`。后者在 GC 事务内捕获 slot 行并追加删除事件；文件写入失败会抛异常，让 GC 事务回滚、数据保留到下一轮重试。
+- `LivenessGc#purgeIdentity` 在删除 cid 身份数据之前调用 `MetadataArchiveService#purgeIdentity(userId, cid)`，从所有热日志与冷归档中删除该身份的记录。
+- 归档默认关闭（`enabled=false`）；启用后 `MetadataArchiveScheduler` 在启动时校验 7z、补归档停机跨过的月份并清理，之后按小时扫描归档/清理。
 
-归档时机（`MetadataArchiveService#finalizeCompletedMonths`）：
+## 4. 月度归档
 
-- 每次采样发现跨入新的 UTC 月份时，先归档更早的月份；
-- 启动完成（`ApplicationReadyEvent`）时补扫，补齐停机期间跨过的月份；
-- 默认每小时再扫一次，用于重试失败或清理残留。
-
-单月归档流程（`finalizeMonth`）：
+`MetadataArchiveService#finalizeMonth(YearMonth)` / `finalizeCompletedMonths`：
 
 1. 关闭该月仍打开的日写入器；
-2. 按日期顺序读所有日文件，逐条写入 `work/YYYY-MM.bin`，合并时重新按「与上一条是否相同」写 flag（因此跨日重复也会变成 flag=1；合并文件第一条总是 flag=0）；
-3. 调用 7z 生成 `work/YYYY-MM.7z.tmp`，成功后原子改名/替换为 `cold/YYYY-MM.7z`；
-4. 归档成功后才删除热日文件和空的月目录，并清理该月缓存；
-5. 任一步失败都会保留热文件，下一轮重试；采样路径不会因为归档失败而中断。
+2. 读取**已有的该月冷归档**和全部热日文件（按日期顺序），合并时按 `archivedAt` 排序并去掉完全重复的事件，重新写出 `work/YYYY-MM.bin` —— 因此重试/时钟回拨/部分热文件残留不会用子集覆盖已有冷归档；
+3. 调用 7z 生成临时归档，成功后原子改名/替换为 `cold/YYYY-MM.7z`；
+4. 归档成功后才删除热日文件和空月目录，并清理该月缓存；
+5. 任一步失败都会保留热文件与旧冷归档，下一轮重试；单月失败不影响 `finalizeCompletedMonths` 处理其它月份。
 
-## 4. 自动取回
+`tierOf` 按热日文件 / 冷归档判定 `HOT` / `COLD` / `ABSENT`。所有会修改归档目录的入口持有 JVM 锁与跨进程 `.archive.lock` 文件锁；查询不持有写锁，冷缓存解压只使用独立的缓存锁。
 
-入口：`MetadataArchiveService#snapshotAt(Instant)`，语义是「不晚于给定时刻的最后一次采样」。
+## 5. 查询
 
-1. 枚举所有有热日志或有冷归档的月份，从近到远；
-2. 跳过晚于目标时刻的月份；
-3. 热月直接从后往前回放日文件；
-4. 冷月按需解压 `cold/YYYY-MM.7z` 中唯一的 `YYYY-MM.bin` 到 `cache/YYYY-MM.bin` 后回放；
-5. 当前月找不到早于目标时刻的记录时继续向前一个月；如果某月同时有热日志和冷归档，先查热日志再回退冷归档；
-6. 返回完整 slot 列表（flag=1 已由读取逻辑继承上一条列表）。
+入口：`GET /cp/v1/clients/{cid}/slots/{sid}/metadata-archive?before=&limit=`（session 认证，返回当前登录用户自己的记录）。
 
-冷缓存按 `slotsync.metadata-archive.cold-cache-months`（默认 2）保留：当前取回月份加最近的其它月份，超出的缓存文件会被删除；归档替换了某月文件时会删除该月旧缓存。
+- `before`：可选 ISO-8601 时刻，包含边界；缺省为当前时刻。
+- `limit`：1–200，默认 50。
+- 响应：`{"items": [{"archivedAt","userId","cid","sid","version","incarnation","size","updatedAt"}], "total": N}`，按 `archivedAt` 倒序；本端点的 `total` 是本次 `items` 的条数（命中条数可能更大）。
+- 查询流式扫描所有相关月份；热日志与冷归档都查，冷月按需解压到缓存后扫描，结果只保留最新 `limit` 条，内存占用不随归档大小增长。并发月度归档/清理删掉刚列出的热文件或冷归档时跳过该文件，不让查询因归档轮转而失败。
+- 冷缓存按 `slotsync.metadata-archive.cold-cache-months`（默认 2）保留，当前查询月份加最近的其它月份，超出的缓存（及指纹文件）会被删除。缓存新鲜度由归档大小+CRC32C 指纹判定，不依赖 mtime；归档被替换/清理时删除旧缓存。
 
-## 5. 配置
+## 6. 生命周期与合规
+
+- 保留期：`slotsync.metadata-archive.retention-days`（默认 90，0 表示不按天清理）。按 UTC 日文件结束/月归档结束时间判断，后台清理删除过期热日文件与冷归档及其缓存。
+- 总容量：`slotsync.metadata-archive.max-bytes`（默认 0 表示不限制）。超过上限时从最老的冷归档开始删除；热点/当前数据可能仍超限并记录警告。
+- 账号/cid 删除：GC 回收身份时同步调用 `purgeIdentity`，删除热日志与冷归档中的该身份记录（冷归档被重写或删除若为空），不会把 `userId/cid` 元数据无限保留。
+- 工具链：运行环境需要外部 7-Zip 命令行（`7z`/`7za`，Windows 常见路径 `C:\Program Files\7-Zip\7z.exe`）。启用归档时启动自检缺失会直接失败；压缩/解压超时 30 分钟，stderr 会截断保留并写入错误信息；解压要求目标非空。
+
+## 7. 配置
 
 `slotsync.metadata-archive.*`（默认值内联在 `MetadataArchiveProperties`，模板由 `./gradlew generateConfigTemplate` 生成）：
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
-| `enabled` | `true` | 是否注册 5 秒采样与月度归档调度器 |
-| `interval-ms` | `5000` | 采样间隔 |
-| `initial-delay-ms` | `5000` | 首次采样延迟 |
+| `enabled` | `false` | 是否启用 GC 归档与后台调度器 |
 | `finalize-interval-ms` | `3600000` | 已完成月份归档扫描间隔 |
 | `finalize-initial-delay-ms` | `60000` | 首次归档扫描延迟 |
+| `prune-interval-ms` | `3600000` | 过期/配额清理间隔 |
+| `prune-initial-delay-ms` | `120000` | 首次清理延迟 |
+| `retention-days` | `90` | 归档保留天数，0 表示不限 |
+| `max-bytes` | `0` | 归档目录容量上限（字节），0 表示不限 |
 | `directory` | `./metadata-archive` | 归档根目录 |
 | `cold-cache-months` | `2` | 冷归档解压缓存保留月份数（至少按 1） |
 | `seven-zip-command` | `''` | 7z 可执行文件；留空自动探测 PATH 与常见安装路径 |
 | `seven-zip-level` | `5` | 7z `-mx` 压缩级别（0–9） |
 
-运行环境需要安装 7-Zip 命令行（`7z` 或 `7za`，Windows 常见路径 `C:\Program Files\7-Zip\7z.exe`）。仓库构建没有引入 LZMA/XZ 的 Java 依赖，归档直接调用外部 7z。
-
-## 6. 容量估算
-
-5 秒一次即每年 6,307,200 次采样。若内容全部不变，每秒记录只有 5 字节，原始月文件全年约 31.5 MB；7z 之后会更小。内容变化（flag=0）时额外写入整个 slot 列表：每个 slot 约 38 字节固定字段加三段 id 字符串长度。按默认 `-mx=5` 压缩，目标量级在一年 80 MB 左右；变化频繁时按实际变更量增长。
-
-采样范围是「当前活跃 slot」的全量快照，因此单次 `/dp/v1` 列表查询的规模决定单条 flag=0 记录的大小。归档目录不在数据库内，需要纳入备份/磁盘配额。
+归档目录不在数据库内，需要纳入备份/磁盘配额；删除事件只在 GC 物理回收时产生，因此归档量取决于删除量而非活跃数据量。

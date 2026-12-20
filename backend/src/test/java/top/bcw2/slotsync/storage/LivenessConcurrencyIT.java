@@ -3,8 +3,10 @@ package top.bcw2.slotsync.storage;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -20,10 +22,12 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import top.bcw2.slotsync.config.GcProperties;
+import top.bcw2.slotsync.config.MetadataArchiveProperties;
 import top.bcw2.slotsync.dp.CidChecker;
 import top.bcw2.slotsync.dp.NamespaceCidChecker;
 import top.bcw2.slotsync.gc.LivenessGc;
 import top.bcw2.slotsync.it.TestDatabases;
+import top.bcw2.slotsync.metadata.MetadataArchiveService;
 
 /// C1–C6：并发与权威重查（issue #12）。
 ///
@@ -38,14 +42,25 @@ class LivenessConcurrencyIT {
 
     private LivenessGc gc;
 
+    private MetadataArchiveService archive;
+
     @BeforeAll
     void setUpDatabase() {
         this.db = TestDatabases.create();
         this.db.migrateCp();
         this.db.migrateDp();
         this.storage = this.db.storage();
+        this.archive = newArchive();
         this.gc = new LivenessGc(this.db.liveness(),
-                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties());
+                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties(), this.archive);
+    }
+
+    private static MetadataArchiveService newArchive() {
+        MetadataArchiveProperties properties = new MetadataArchiveProperties();
+        properties.setEnabled(false);
+        properties.setDirectory(Path.of(System.getProperty("java.io.tmpdir"),
+                "slotsync-archive-concurrency-it-" + UUID.randomUUID()).toString());
+        return new MetadataArchiveService(incarnationId -> List.of(), properties);
     }
 
     @AfterAll
@@ -219,7 +234,8 @@ class LivenessConcurrencyIT {
                 return real.existsById(cidId);
             }
         };
-        LivenessGc flakyGc = new LivenessGc(this.db.liveness(), flaky, this.db.dpTx(), new GcProperties());
+        LivenessGc flakyGc = new LivenessGc(this.db.liveness(), flaky, this.db.dpTx(), new GcProperties(),
+                this.archive);
 
         LivenessGc.PurgeReport first = flakyGc.purgeOnce();
         assertThat(first.kept()).isEqualTo(1);

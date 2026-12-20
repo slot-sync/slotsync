@@ -8,12 +8,13 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/// 元数据归档的后台驱动：5 秒采样 + 定时/启动时归档已完成月份。
+/// 元数据归档的后台驱动：启动自检、月度归档、保留期/配额清理。
 ///
-/// `slotsync.metadata-archive.enabled=false` 时整个调度器不注册；[MetadataArchiveService] 仍可用于查询。
-/// 所有异常在这里吞掉并记录：归档失败不能拖垮数据面，下一轮继续重试。
+/// 归档数据由 GC 删除路径同步写入，不再有周期性的全量采样任务。
+/// 默认关闭（`slotsync.metadata-archive.enabled=false`）；启用时启动阶段校验 7z，
+/// 缺失会快速失败，而不是等到第一次月度归档才发现。
 @Component
-@ConditionalOnProperty(prefix = "slotsync.metadata-archive", name = "enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(prefix = "slotsync.metadata-archive", name = "enabled", havingValue = "true")
 public class MetadataArchiveScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(MetadataArchiveScheduler.class);
@@ -24,25 +25,14 @@ public class MetadataArchiveScheduler {
         this.archive = archive;
     }
 
-    /// 每 5 秒（默认）保存一次元数据快照。
-    @Scheduled(
-            fixedDelayString = "${slotsync.metadata-archive.interval-ms:5000}",
-            initialDelayString = "${slotsync.metadata-archive.initial-delay-ms:5000}")
-    public void sample() {
-        try {
-            archive.sample();
-        } catch (RuntimeException ex) {
-            log.warn("metadata archive: sample failed: {}", ex.toString());
-        }
-    }
-
-    /// 应用启动并完成初始化后先扫一遍：补齐应用停机期间跨过的月份。
+    /// 启动自检 + 补齐应用停机期间跨过的月份 + 清理过期归档。
     @EventListener(ApplicationReadyEvent.class)
     public void finalizeOnStartup() {
+        archive.verifyReady();
         finalizeCompletedMonths();
+        prune();
     }
 
-    /// 定时归档已完成月份；默认每小时扫一次（即使采样按月边界已经触发过，这里也能兜底重试失败）。
     @Scheduled(
             fixedDelayString = "${slotsync.metadata-archive.finalize-interval-ms:3600000}",
             initialDelayString = "${slotsync.metadata-archive.finalize-initial-delay-ms:60000}")
@@ -54,6 +44,20 @@ public class MetadataArchiveScheduler {
             }
         } catch (RuntimeException ex) {
             log.warn("metadata archive: finalize scan failed: {}", ex.toString());
+        }
+    }
+
+    @Scheduled(
+            fixedDelayString = "${slotsync.metadata-archive.prune-interval-ms:3600000}",
+            initialDelayString = "${slotsync.metadata-archive.prune-initial-delay-ms:120000}")
+    public void prune() {
+        try {
+            int deleted = archive.prune();
+            if (deleted > 0) {
+                log.info("metadata archive: pruned {} expired/quota archive file(s)", deleted);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("metadata archive: prune failed: {}", ex.toString());
         }
     }
 }

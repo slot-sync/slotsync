@@ -10,6 +10,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.config.GcProperties;
 import top.bcw2.slotsync.dp.CidChecker;
+import top.bcw2.slotsync.metadata.MetadataArchiveService;
 import top.bcw2.slotsync.storage.LivenessStore;
 import top.bcw2.slotsync.storage.LivenessStore.CidIdentity;
 
@@ -38,15 +39,17 @@ public class LivenessGc {
     private final LivenessStore liveness;
     private final CidChecker cidChecker;
     private final TransactionTemplate tx;
+    private final MetadataArchiveService archive;
 
     /// 单轮最多回收多少个 retired incarnation（避免一轮 GC 长时间占锁）。
     private final int maxIncarnationsPerRound;
 
     public LivenessGc(LivenessStore liveness, CidChecker cidChecker, TransactionTemplate dpTransactionTemplate,
-            GcProperties gcProperties) {
+            GcProperties gcProperties, MetadataArchiveService archive) {
         this.liveness = liveness;
         this.cidChecker = cidChecker;
         this.tx = dpTransactionTemplate;
+        this.archive = archive;
         this.maxIncarnationsPerRound = gcProperties.getLivenessMaxIncarnationsPerRound();
     }
 
@@ -114,6 +117,8 @@ public class LivenessGc {
             if (this.cidChecker.existsById(identity.cidId())) {
                 return false; // 期间又注册回来了
             }
+            // 账号/cid 删除同样要清理历史归档，不能只删数据库行。
+            this.archive.purgeIdentity(identity.userId(), identity.cid());
             this.liveness.purgeIdentity(identity.cidId());
             this.liveness.deleteCid(identity.userId(), identity.cid());
             return true;
@@ -132,6 +137,10 @@ public class LivenessGc {
             }
             if (!this.liveness.isRetired(incarnationId)) {
                 return false;
+            }
+            // 必须在物理删除之前读取仍存在的 slot 行并入归档；写失败让事务回滚、下轮重试。
+            if (this.archive.isEnabled()) {
+                this.archive.archiveIncarnation(incarnationId);
             }
             this.liveness.purgeIncarnation(incarnationId);
             return true;

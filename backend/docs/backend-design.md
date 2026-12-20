@@ -61,11 +61,11 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - 账号级删除不需要单独枚举：cp 里该用户所有 `cid_id` 都会查不到，GC 逐个身份回收即可。
 - 写进来的那一侧由数据面写入前查控制面 `client_namespace` 拦掉（命名空间已删 → 404）；与 GC 合起来做到「迟到写入不产生永久 orphan」。删除提交后仍可能有一笔已经通过检查的写补出一个死身份，但集合有界、不再增长，下一轮 GC 会清掉。
 
-### 3.2 元数据快照归档（冷判定 / 自动取回）
+### 3.2 元数据删除归档（GC 钩子 / 冷存储 / 查询）
 
-- 数据面每 5 秒把当前活跃 slot 的元数据（`user_id/cid/sid/version/incarnation/size/updated_at`）按 UTC 写入 `hot/YYYY-MM/YYYY-MM-DD.bin`，采用「文件头基准时间 + 相对 offset + 首字节 flag（1=与上一条相同，0=后接全量新数据）」的无分隔符二进制格式。
-- 月度归档把整月日文件合并为 `YYYY-MM.bin`（重新按上一条判定 flag）后用外部 7z 压缩成 `cold/YYYY-MM.7z`，归档成功后才删除热文件。`tierOf` 按热日文件 / 冷归档判定 HOT/COLD/ABSENT。
-- `snapshotAt(Instant)` 自动跨日、跨月向前取回「不晚于给定时刻的最后一次采样」；冷月按需解压到 `cache/` 再回放，缓存保留最近若干月。格式、读取逻辑与容量估算见 [metadata-archive.md](metadata-archive.md)。
+- liveness GC 物理回收 retired incarnation 或已删除 cid 之前，把即将消失的 slot 元数据（`user_id/cid/sid/version/incarnation/size/updated_at`）作为删除事件追加到热日志 `hot/YYYY-MM/YYYY-MM-DD.bin`；不再周期性写活跃 slot 快照，归档量取决于删除量。
+- 记录格式为 `SSMA` v2：16 字节文件头（版本、UTC 基准时间）+ 带长度和 CRC32C 的事件记录；整数大端，时间用相对基准的有符号毫秒偏移。月度归档把已有冷归档与整月热日志合并、去重排序后用 7z 压缩成 `cold/YYYY-MM.7z`，成功后删除热文件；失败保留原文件可重试。`tierOf` 按热日文件 / 冷归档判定 HOT/COLD/ABSENT。
+- 控制面只读查询按身份返回仍保留的删除记录；查询流式扫描热日志与冷归档（冷月按需解压到 `cache/`，以大小+CRC32C 指纹判断新鲜度）。账号/cid 删除时 GC 同步从归档中清除该身份的记录。格式、配置、保留/容量与运维要求见 [metadata-archive.md](metadata-archive.md)。
 
 ## 4. 认证 / 限流 / 配额
 
