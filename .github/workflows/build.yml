@@ -183,19 +183,9 @@ jobs:
           echo '=== redis log ==='
           docker logs slotsync-dev-redis || true
 
-  image:
+  image-amd64:
     needs: backend
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            arch: amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            arch: arm64
-            runner: ubuntu-latest-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
       IMAGE: bcws/slotsync
@@ -215,7 +205,8 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
           tags: |
-            type=sha,suffix=-${{ matrix.arch }}
+            type=sha,suffix=-amd64
+            type=ref,event=branch,suffix=-amd64
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -224,12 +215,68 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
-      - name: Build ${{ matrix.platform }} image
+      - name: Build linux/amd64 image
         id: build
         uses: docker/build-push-action@v7
         with:
           context: backend
-          platforms: ${{ matrix.platform }}
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+          provenance: false
+          sbom: false
+
+  restart:
+    needs: image-amd64
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: gsmainagent/mcsm-restart-action@v1
+        with:
+          panel-url: ${{ secrets.MCSM_BCW2_TOP_BASE_URL }}
+          daemon-id: ${{ vars.SLOTSYNC_NODE_ID }}
+          instance-id: ${{ vars.SLOTSYNC_INSTANCE_ID }}
+          api-key: ${{ secrets.MCSM_BCW2_TOP_KEY }}
+
+  image-arm64:
+    needs: backend
+    runs-on: ubuntu-latest-arm
+    env:
+      REGISTRY: registry.cn-hangzhou.aliyuncs.com
+      IMAGE: bcws/slotsync
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: slotsync-backend-jar
+          path: backend/build/libs
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
+          tags: |
+            type=sha,suffix=-arm64
+            type=ref,event=branch,suffix=-arm64
+
+      - name: Login to ACR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build linux/arm64 image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: backend
+          platforms: linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           push: true
@@ -237,7 +284,7 @@ jobs:
           sbom: false
 
   merge:
-    needs: image
+    needs: [image-amd64, image-arm64]
     runs-on: ubuntu-latest
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
