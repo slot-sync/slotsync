@@ -231,6 +231,9 @@ jobs:
     needs: image-amd64
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-restart-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: gsmainagent/mcsm-restart-action@v1
         with:
