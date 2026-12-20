@@ -233,6 +233,8 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           push: true
+          provenance: false
+          sbom: false
 
   merge:
     needs: image
