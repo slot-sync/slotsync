@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -19,6 +21,7 @@ import top.bcw2.slotsync.config.GcProperties;
 import top.bcw2.slotsync.config.MetadataArchiveProperties;
 import top.bcw2.slotsync.dp.NamespaceCidChecker;
 import top.bcw2.slotsync.it.TestDatabases;
+import top.bcw2.slotsync.metadata.ArchivedSlotMetadata;
 import top.bcw2.slotsync.metadata.JdbcMetadataSnapshotSource;
 import top.bcw2.slotsync.metadata.MetadataArchiveService;
 import top.bcw2.slotsync.storage.JdbcSlotStorage;
@@ -299,12 +302,59 @@ class LivenessGcIT {
             assertThat(archived.get(0).metadata().size()).isEqualTo(5);
             assertThat(archived.get(0).metadata().version()).isEqualTo(1);
             assertThat(this.db.count("slot")).isZero();
+            assertThat(this.db.count("metadata_archive_outbox")).isZero();
 
             this.db.deleteCid("u1", "c1");
             archiveGc.purgeOnce();
             assertThat(enabledArchive.findArchived("u1", "c1", "s1", null, 10)).isEmpty();
+            assertThat(this.db.count("metadata_archive_outbox")).isZero();
         } finally {
             enabledArchive.close();
+        }
+    }
+
+    /// 事务只写 outbox：归档 I/O 失败时 DB 数据仍已回收，事件与固定 archivedAt 留待下轮重试。
+    @Test
+    void failedArchiveWriteLeavesOutboxEventForIdempotentRetry() {
+        this.db.createCid("u1", "c1");
+        this.storage.put("u1", "c1", "s1", bytes("hello"));
+        this.storage.delete("u1", "c1", "s1");
+
+        MetadataArchiveProperties properties = new MetadataArchiveProperties();
+        properties.setEnabled(true);
+        properties.setDirectory(Path.of(System.getProperty("java.io.tmpdir"),
+                "slotsync-archive-gc-retry-" + UUID.randomUUID()).toString());
+        AtomicBoolean fail = new AtomicBoolean(true);
+        MetadataArchiveService flakyArchive = new MetadataArchiveService(
+                new JdbcMetadataSnapshotSource(this.db.dp()), properties) {
+            @Override
+            public Instant recordDeletion(List<ArchivedSlotMetadata> slots, Instant archivedAt) {
+                if (fail.get()) {
+                    throw new IllegalStateException("simulated archive write failure");
+                }
+                return super.recordDeletion(slots, archivedAt);
+            }
+        };
+        try {
+            LivenessGc archiveGc = new LivenessGc(this.db.liveness(),
+                    new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties(), flakyArchive);
+            LivenessGc.PurgeReport failed = archiveGc.purgeOnce();
+            assertThat(failed.kept()).isPositive();
+            assertThat(this.db.count("slot")).isZero();
+            assertThat(this.db.count("metadata_archive_outbox")).isEqualTo(1);
+            assertThat(flakyArchive.findArchived("u1", "c1", "s1", null, 10)).isEmpty();
+
+            List<Map<String, Object>> outbox = this.db.rows(
+                    "SELECT archived_at FROM metadata_archive_outbox");
+            Instant archivedAt = ((java.sql.Timestamp) outbox.get(0).get("archived_at")).toInstant();
+            fail.set(false);
+            archiveGc.purgeOnce();
+            assertThat(this.db.count("metadata_archive_outbox")).isZero();
+            var archived = flakyArchive.findArchived("u1", "c1", "s1", null, 10);
+            assertThat(archived).hasSize(1);
+            assertThat(archived.get(0).archivedAt()).isEqualTo(archivedAt);
+        } finally {
+            flakyArchive.close();
         }
     }
 }

@@ -2,10 +2,13 @@ package top.bcw2.slotsync.metadata;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Objects;
@@ -33,18 +36,25 @@ public final class MetadataJournalWriter implements Closeable {
         long existingSize = Files.exists(file) ? Files.size(file) : 0L;
         long baseEpochMillis = expectedBaseEpochMillis;
 
-        if (existingSize > 0 && existingSize < MetadataJournalFormat.HEADER_BYTES) {
-            // 只有写了一半的文件头：视为创建中断，清空重建。
-            truncate(file, 0);
-        } else if (existingSize >= MetadataJournalFormat.HEADER_BYTES) {
-            MetadataJournalFormat.ScanResult scan = MetadataJournalFormat.scan(file, true, sample -> { });
-            if (scan.baseEpochMillis() != expectedBaseEpochMillis) {
-                throw new IllegalStateException("metadata journal " + file + " has base "
-                        + scan.baseEpochMillis() + ", expected " + expectedBaseEpochMillis);
-            }
-            baseEpochMillis = scan.baseEpochMillis();
-            if (scan.validBytes() < existingSize) {
-                truncate(file, scan.validBytes());
+        if (existingSize > 0) {
+            if (existingSize >= MetadataJournalFormat.LEGACY_HEADER_BYTES
+                    && MetadataJournalFormat.isLegacyFormat(file)) {
+                // 旧版快照日志不支持追加 v2 记录：先原样重写为 v2，再继续追加。
+                upgradeLegacyFile(file, expectedBaseEpochMillis);
+            } else if (existingSize < MetadataJournalFormat.HEADER_BYTES) {
+                // 只有写了一半的 v2 文件头：视为创建中断，清空重建。
+                truncate(file, 0);
+            } else {
+                MetadataJournalFormat.ScanResult scan =
+                        MetadataJournalFormat.scan(file, true, sample -> { });
+                if (scan.baseEpochMillis() != expectedBaseEpochMillis) {
+                    throw new IllegalStateException("metadata journal " + file + " has base "
+                            + scan.baseEpochMillis() + ", expected " + expectedBaseEpochMillis);
+                }
+                baseEpochMillis = scan.baseEpochMillis();
+                if (scan.validBytes() < existingSize) {
+                    truncate(file, scan.validBytes());
+                }
             }
         }
 
@@ -60,6 +70,31 @@ public final class MetadataJournalWriter implements Closeable {
             throw ex;
         }
         return new MetadataJournalWriter(file, channel, baseEpochMillis);
+    }
+
+    private static void upgradeLegacyFile(Path file, long expectedBaseEpochMillis) throws IOException {
+        MetadataJournalFormat.ScanResult scan = MetadataJournalFormat.scan(file, true, sample -> { });
+        if (scan.baseEpochMillis() != expectedBaseEpochMillis) {
+            throw new IllegalStateException("metadata journal " + file + " has base "
+                    + scan.baseEpochMillis() + ", expected " + expectedBaseEpochMillis);
+        }
+        Path temp = file.resolveSibling(file.getFileName() + ".v2.tmp");
+        try {
+            try (MetadataJournalWriter writer = create(temp, expectedBaseEpochMillis)) {
+                MetadataJournalFormat.scan(file, true, sample -> {
+                    try {
+                        writer.append(sample.sampledAtMillis(), sample.slots());
+                    } catch (IOException ex) {
+                        throw new UncheckedIOException(ex);
+                    }
+                });
+            }
+            moveReplacing(temp, file);
+        } catch (UncheckedIOException ex) {
+            throw ex.getCause();
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     public static MetadataJournalWriter create(Path file, long baseEpochMillis) throws IOException {
@@ -80,7 +115,7 @@ public final class MetadataJournalWriter implements Closeable {
         Objects.requireNonNull(slots, "slots");
         byte[] record = MetadataJournalFormat.encodeSample(baseEpochMillis, archivedAtMillis, List.copyOf(slots));
         writeFully(channel, ByteBuffer.wrap(record));
-        // 删除事件必须在 GC 提交数据库删除前落盘；否则崩溃后归档可能少了这条事件。
+        // 归档事件由 GC 提交后的 outbox 消费者写入；落盘成功后才删除 outbox 事件。
         channel.force(true);
     }
 
@@ -101,6 +136,14 @@ public final class MetadataJournalWriter implements Closeable {
     private static void truncate(Path file, long size) throws IOException {
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
             channel.truncate(size);
+        }
+    }
+
+    private static void moveReplacing(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException ex) {
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

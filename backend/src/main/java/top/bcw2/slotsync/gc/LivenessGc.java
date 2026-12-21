@@ -1,7 +1,9 @@
 package top.bcw2.slotsync.gc;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,6 +12,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.config.GcProperties;
 import top.bcw2.slotsync.dp.CidChecker;
+import top.bcw2.slotsync.metadata.ArchivedSlotMetadata;
 import top.bcw2.slotsync.metadata.MetadataArchiveService;
 import top.bcw2.slotsync.storage.LivenessStore;
 import top.bcw2.slotsync.storage.LivenessStore.CidIdentity;
@@ -28,6 +31,7 @@ import top.bcw2.slotsync.storage.LivenessStore.CidIdentity;
 ///    下轮重试（与瞬时失败同一套处理）；
 /// 4. 用户主动删除的 slot（`retired=1`）也在这里物理回收；数据行留到这一轮，
 ///    是为了让并发写/读在 retire 提交后还能安全看到旧快照。
+/// 5. 归档文件 I/O 不在数据库事务内：事务只写 outbox，提交后在事务外消费。
 ///
 /// 晚期写入：删除提交后仍可能有一笔已经通过控制面检查的写落下来。它最多给死身份补一行
 /// `cid_liveness`（有界、不再增长），下一轮 GC 会把它清掉。
@@ -84,6 +88,7 @@ public class LivenessGc {
                 kept++;
             }
         }
+        kept += flushArchiveOutbox();
         return new PurgeReport(identities, incarnations, kept);
     }
 
@@ -117,8 +122,10 @@ public class LivenessGc {
             if (this.cidChecker.existsById(identity.cidId())) {
                 return false; // 期间又注册回来了
             }
-            // 账号/cid 删除同样要清理历史归档，不能只删数据库行。
-            this.archive.purgeIdentity(identity.userId(), identity.cid());
+            // 归档清理不在事务内做：先写 outbox，提交后在事务外重写/压缩归档文件。
+            Instant archivedAt = this.archive.now();
+            this.liveness.enqueueArchivePurge(UUID.randomUUID().toString(), identity.userId(),
+                    identity.cid(), archivedAt, archivedAt);
             this.liveness.purgeIdentity(identity.cidId());
             this.liveness.deleteCid(identity.userId(), identity.cid());
             return true;
@@ -138,13 +145,57 @@ public class LivenessGc {
             if (!this.liveness.isRetired(incarnationId)) {
                 return false;
             }
-            // 必须在物理删除之前读取仍存在的 slot 行并入归档；写失败让事务回滚、下轮重试。
+            // 在物理删除之前读取仍存在的 slot 行，与删除在同一个事务里写入 outbox。
+            // 归档文件 I/O 留到提交之后，回滚不会留下幽灵删除记录。
             if (this.archive.isEnabled()) {
-                this.archive.archiveIncarnation(incarnationId);
+                List<ArchivedSlotMetadata> slots = this.archive.captureIncarnation(incarnationId);
+                if (!slots.isEmpty()) {
+                    List<LivenessStore.OutboxSlot> outboxSlots = slots.stream()
+                            .map(slot -> new LivenessStore.OutboxSlot(slot.userId(), slot.cid(), slot.sid(),
+                                    slot.version(), slot.incarnation(), slot.size(), slot.updatedAt()))
+                            .toList();
+                    Instant archivedAt = this.archive.now();
+                    this.liveness.enqueueArchiveDeletion(UUID.randomUUID().toString(), outboxSlots,
+                            archivedAt, archivedAt);
+                }
             }
             this.liveness.purgeIncarnation(incarnationId);
             return true;
         }));
+    }
+
+    /// 消费数据库提交后留下的归档 outbox；失败的事件按原顺序留待下轮。
+    ///
+    /// 事件在事务里已经固定了 archivedAt 与槽位快照，所以重试是幂等的。
+    private int flushArchiveOutbox() {
+        List<LivenessStore.ArchiveOutboxEvent> events;
+        try {
+            events = this.liveness.pendingArchiveOutbox(200);
+        } catch (RuntimeException ex) {
+            log.warn("liveness gc: unable to read archive outbox: {}", ex.toString());
+            return 1;
+        }
+        for (int i = 0; i < events.size(); i++) {
+            LivenessStore.ArchiveOutboxEvent event = events.get(i);
+            try {
+                if ("PURGE".equals(event.kind())) {
+                    this.archive.purgeIdentity(event.userId(), event.cid());
+                } else if ("DELETION".equals(event.kind())) {
+                    List<ArchivedSlotMetadata> slots = event.slots().stream()
+                            .map(slot -> new ArchivedSlotMetadata(slot.userId(), slot.cid(), slot.sid(),
+                                    slot.version(), slot.incarnation(), slot.size(), slot.updatedAt()))
+                            .toList();
+                    this.archive.recordDeletion(slots, event.archivedAt());
+                } else {
+                    throw new IllegalStateException("unknown archive outbox kind: " + event.kind());
+                }
+                this.liveness.deleteArchiveOutboxEvent(event.eventId());
+            } catch (RuntimeException ex) {
+                log.warn("liveness gc: archive outbox event {} failed: {}", event.eventId(), ex.toString());
+                return events.size() - i;
+            }
+        }
+        return 0;
     }
 
     /// 一轮回收的结果。

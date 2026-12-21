@@ -45,8 +45,8 @@ import top.bcw2.slotsync.config.MetadataArchiveProperties;
 
 /// GC 删除的 slot 元数据归档：热日志、月度 7z 冷归档、流式查询与生命周期清理。
 ///
-/// 这不是周期性的活跃数据快照：只有 [top.bcw2.slotsync.gc.LivenessGc] 在物理删除 incarnation
-/// 或整个 cid 身份之前调用 [archiveIncarnation] / [purgeIdentity]。
+/// 这不是周期性的活跃数据快照：只有 [top.bcw2.slotsync.gc.LivenessGc] 在提交数据库删除后
+/// 通过 outbox 调用 [recordDeletion] / [purgeIdentity]；归档 I/O 不进入 GC 事务。
 ///
 /// 目录布局（根目录 `slotsync.metadata-archive.directory`，时间边界一律 UTC）：
 ///
@@ -129,9 +129,21 @@ public class MetadataArchiveService {
         }
     }
 
-    /// GC 即将物理删除一个 incarnation 时调用：读取元数据并追加一条删除事件。
+    /// 读取一个 incarnation 当前的 slot 元数据（供 GC 在事务内放入 outbox）。
     ///
-    /// 读取的是当前事务中仍存在的 slot 行；归档写失败会抛异常，让 GC 事务回滚、数据保留到下一轮重试。
+    /// 只查数据库，不做任何文件 I/O。
+    public List<ArchivedSlotMetadata> captureIncarnation(long incarnationId) {
+        return source.captureIncarnation(incarnationId);
+    }
+
+    /// 归档时钟的当前时间；GC 用同一时间生成 outbox 事件，重试时保持 archivedAt 稳定。
+    public Instant now() {
+        return clock.instant();
+    }
+
+    /// 兼容旧调用：在调用线程里读取元数据并立即写归档。
+    ///
+    /// GC 不再在数据库事务内调用它，否则事务回滚会留下幽灵删除记录。
     public void archiveIncarnation(long incarnationId) {
         List<ArchivedSlotMetadata> slots = source.captureIncarnation(incarnationId);
         if (slots.isEmpty()) {
@@ -142,25 +154,30 @@ public class MetadataArchiveService {
 
     /// 追加一条删除事件批次到当天热日志。线程安全；返回归档时间。
     public Instant recordDeletion(List<ArchivedSlotMetadata> slots) {
+        return recordDeletion(slots, clock.instant());
+    }
+
+    /// 按指定归档时间追加一条删除事件；GC 重放 outbox 时使用稳定的 archivedAt。
+    public Instant recordDeletion(List<ArchivedSlotMetadata> slots, Instant archivedAt) {
         Objects.requireNonNull(slots, "slots");
+        Objects.requireNonNull(archivedAt, "archivedAt");
         if (slots.isEmpty()) {
-            return clock.instant();
+            return archivedAt;
         }
         List<ArchivedSlotMetadata> ordered = new ArrayList<>(slots);
         ordered.sort(MetadataSnapshot.SLOT_ORDER);
         List<ArchivedSlotMetadata> immutable = List.copyOf(ordered);
         return withArchiveLock(() -> {
-            Instant now = clock.instant();
-            LocalDate day = LocalDate.ofInstant(now, ZoneOffset.UTC);
+            LocalDate day = LocalDate.ofInstant(archivedAt, ZoneOffset.UTC);
             ensureWriter(day);
             try {
-                currentWriter.append(now.toEpochMilli(), immutable);
+                currentWriter.append(archivedAt.toEpochMilli(), immutable);
             } catch (IOException ex) {
                 // 丢弃可能只写了一半的 writer；下次打开时会校验并截断残片。
                 closeCurrentWriter();
                 throw new UncheckedIOException("metadata archive: unable to append deletion", ex);
             }
-            return now;
+            return archivedAt;
         });
     }
 
@@ -386,20 +403,26 @@ public class MetadataArchiveService {
             boolean changed = false;
             for (YearMonth month : availableMonths()) {
                 for (Path dayFile : listHotDayFiles(month)) {
+                    Path temp = workRoot.resolve(dayFile.getFileName() + ".purge");
                     try {
-                        FilterResult result = filterFile(dayFile, remove, workRoot.resolve(dayFile.getFileName() + ".purge"));
+                        FilterResult result = filterFile(dayFile, remove, temp);
                         if (result.changed()) {
                             changed = true;
                             if (result.records() == 0) {
                                 Files.deleteIfExists(dayFile);
                             } else {
-                                moveReplacing(workRoot.resolve(dayFile.getFileName() + ".purge"), dayFile);
+                                moveReplacing(temp, dayFile);
                             }
-                        } else {
-                            Files.deleteIfExists(workRoot.resolve(dayFile.getFileName() + ".purge"));
                         }
                     } catch (IOException ex) {
                         throw new UncheckedIOException("metadata archive: purge hot file " + dayFile + " failed", ex);
+                    } finally {
+                        try {
+                            Files.deleteIfExists(temp);
+                        } catch (IOException ex) {
+                            log.warn("metadata archive: unable to delete purge temp {}: {}",
+                                    temp, ex.toString());
+                        }
                     }
                 }
                 Path archive = coldArchivePath(month);
@@ -454,7 +477,10 @@ public class MetadataArchiveService {
     private FilterResult filterFile(Path source, Predicate<ArchivedSlotMetadata> remove, Path target) {
         // 写了一半的文件头（崩溃残留）没有可保留的记录，按空文件处理以允许删除/过滤。
         try {
-            if (Files.size(source) < MetadataJournalFormat.HEADER_BYTES) {
+            long size = Files.size(source);
+            if (size < MetadataJournalFormat.LEGACY_HEADER_BYTES
+                    || (size < MetadataJournalFormat.HEADER_BYTES
+                            && !MetadataJournalFormat.isLegacyFormat(source))) {
                 return new FilterResult(true, 0);
             }
         } catch (IOException ex) {
