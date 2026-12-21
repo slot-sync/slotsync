@@ -72,10 +72,10 @@
 | --- | --- | --- | --- |
 | `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions` | 版本列表 | `{"versions": [{version, incarnation, created_at, size, is_checkpoint, content_available}], "total"}`，分页；**存续 slot 的元数据不被 GC 裁剪，列表完整**；slot 已删除 → `404` |
 | `GET` | `/cp/v1/clients/{cid}/slots/{sid}/versions/{version}` | 按版本读值 | body=value（opaque bytes）；内容已回收 → `410`（元数据仍在）；版本不存在 → `404` |
-| `GET` | `/cp/v1/clients/{cid}/slots/{sid}/metadata-archive` | 已删除 slot 的元数据归档 | `?before=&limit=`（`before` 可选 ISO-8601，含边界；`limit` 1–200，默认 50）；响应 `{"items": [{archivedAt,userId,cid,sid,version,incarnation,size,updatedAt}], "total": N}`，按 `archivedAt` 倒序；`total` 为本次 `items` 条数（命中数可能更大）；仅返回当前登录用户的记录。归档只在 GC 物理回收时产生记录，不保证包含仍存续或刚删除但尚未回收的 slot；账号/cid 删除时对应记录会被同步清除 |
+| `GET` | `/cp/v1/clients/{cid}/slots/{sid}/metadata-archive` | 已删除 slot 的元数据归档 | `?before=&limit=`（`before` 可选 ISO-8601，含边界；`limit` 1–200，默认 50）；响应 `{"items": [{archivedAt,userId,cid,sid,version,incarnation,size,updatedAt}], "total": N}`，按 `archivedAt` 倒序；`total` 为本次 `items` 条数（命中数可能更大）；仅返回当前登录用户的记录。归档只在 GC 物理回收时产生记录，不保证包含仍存续或刚删除但尚未回收的 slot；账号/cid 删除时对应记录会在 GC 提交后通过 outbox 清除 |
 
 - **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪，只能无限稀疏**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）。**用户 DELETE slot（数据面）立即 retire 当前 incarnation：读路径（列表/读值/历史）立刻看不到；物理数据行由 liveness GC 异步回收**；**用户 DELETE cid/账号（控制面）= 凭证即时失效 + 不可见 + 最长一个 GC 周期内回收**（用户可删除性优先于历史完整）。
-- **已删除 slot 的元数据归档用于审计/回查**：热日志 + 月度 7z 冷归档，支持保留天数与总容量清理；归档不属于历史列表承诺，也不会让已删除 slot 重新可见。账号/cid 删除时归档记录随 GC 同步清除，配置与运维要求见 `../metadata-archive.md`。
+- **已删除 slot 的元数据归档用于审计/回查**：热日志 + 月度 7z 冷归档，支持保留天数与总容量清理；归档不属于历史列表承诺，也不会让已删除 slot 重新可见。GC 事务内只写 outbox，提交后消费并追加/清除归档（支持旧 v1 归档格式），配置与运维要求见 `../metadata-archive.md`。
 - **承诺（均以 slot 存续为前提）**：latest 内容可读；历史列表完整；内容可读性随稀疏化档位递减（`content_available=false` 的版本读值 `410` 是合法预期）。稀疏化保守起步，参数按 cid 策略配置。
 - 保留参数变更不构成 breaking change；SDK 不消费本组 API。
 

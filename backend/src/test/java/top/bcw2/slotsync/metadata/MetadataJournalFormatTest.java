@@ -3,6 +3,8 @@ package top.bcw2.slotsync.metadata;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -142,6 +144,55 @@ class MetadataJournalFormatTest {
         MetadataJournalFormat.scan(file, false, samples::add);
         assertThat(samples).hasSize(2);
         assertThat(samples.get(0).slots()).isEmpty();
+    }
+
+    @Test
+    void readsLegacySnapshotJournalAndUpgradesItBeforeAppending() throws IOException {
+        Path file = tempDir.resolve("legacy.bin");
+        ArchivedSlotMetadata first = slot("u1", "c1", "s1", 1, 10, 100, BASE - 1_000);
+        ArchivedSlotMetadata second = slot("u1", "c1", "s2", 2, 11, 200, BASE + 2_000);
+        byte[] payload = MetadataJournalFormat.encodePayload(BASE, List.of(first));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeLong(BASE);
+            // v1: flag 0 = full payload, flag 1 = reuse previous slot list.
+            out.writeByte(0);
+            out.writeInt(5_000);
+            out.writeInt(payload.length);
+            out.write(payload);
+            out.writeByte(1);
+            out.writeInt(6_000);
+            // Incomplete trailing record must remain tolerated for repair.
+            out.writeByte(0);
+        }
+        Files.write(file, bytes.toByteArray());
+
+        assertThat(MetadataJournalFormat.isLegacyFormat(file)).isTrue();
+        List<MetadataJournalFormat.Sample> legacySamples = new ArrayList<>();
+        MetadataJournalFormat.ScanResult legacy =
+                MetadataJournalFormat.scan(file, true, legacySamples::add);
+        assertThat(legacy.baseEpochMillis()).isEqualTo(BASE);
+        assertThat(legacy.records()).isEqualTo(2);
+        assertThat(legacy.complete()).isFalse();
+        assertThat(legacySamples.get(0).sampledAtMillis()).isEqualTo(BASE + 5_000);
+        assertThat(legacySamples.get(0).slots()).containsExactly(first);
+        assertThat(legacySamples.get(1).sampledAtMillis()).isEqualTo(BASE + 6_000);
+        assertThat(legacySamples.get(1).slots()).containsExactly(first);
+
+        try (MetadataJournalWriter writer = MetadataJournalWriter.openForAppend(file, BASE)) {
+            writer.append(BASE + 7_000, List.of(second));
+        }
+
+        assertThat(MetadataJournalFormat.isLegacyFormat(file)).isFalse();
+        List<MetadataJournalFormat.Sample> upgraded = new ArrayList<>();
+        MetadataJournalFormat.ScanResult result =
+                MetadataJournalFormat.scan(file, false, upgraded::add);
+        assertThat(result.records()).isEqualTo(3);
+        assertThat(result.complete()).isTrue();
+        assertThat(upgraded).extracting(MetadataJournalFormat.Sample::sampledAtMillis)
+                .containsExactly(BASE + 5_000, BASE + 6_000, BASE + 7_000);
+        assertThat(upgraded.get(1).slots()).containsExactly(first);
+        assertThat(upgraded.get(2).slots()).containsExactly(second);
     }
 
     private static ArchivedSlotMetadata slot(String userId, String cid, String sid,

@@ -182,6 +182,7 @@ public final class TestDatabases implements AutoCloseable {
 
     /// 清空数据行（不重建 schema），让同一测试类里的用例互不影响。
     public void clean() {
+        this.dpJdbc.update("DELETE FROM metadata_archive_outbox");
         this.dpJdbc.update("DELETE FROM slot_heat");
         this.dpJdbc.update("DELETE FROM slot_version");
         this.dpJdbc.update("DELETE FROM slot");

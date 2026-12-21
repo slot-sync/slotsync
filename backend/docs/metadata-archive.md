@@ -1,6 +1,6 @@
 # 元数据删除归档（GC 钩子 + 冷存储 + 查询）
 
-数据面的 liveness GC 在物理删除 retired incarnation 或已删除 cid 之前，把即将消失的 slot 元数据追加到热日志；跨月后把整月日日志合并并用 7z 压成冷归档。控制面通过 session 认证的只读端点按身份查询这些删除记录。归档**不是**周期性活跃 slot 快照：只在 GC 真正删除时产生记录，且账号/cid 删除时同步清理归档中的对应身份记录。
+数据面的 liveness GC 在物理删除 retired incarnation 或已删除 cid 之前，把即将消失的 slot 元数据登记到数据库 outbox；事务提交后再由 GC 在事务外把事件追加到热日志或清理身份记录，避免文件 I/O 与幽灵记录。跨月后把整月日日志合并并用 7z 压成冷归档。控制面通过 session 认证的只读端点按身份查询这些删除记录。归档**不是**周期性活跃 slot 快照：只在 GC 真正删除时产生记录，且账号/cid 删除时在事务提交后清理归档中的对应身份记录。
 
 ## 1. 记录内容
 
@@ -52,7 +52,8 @@ payload:
 - 没有记录结束标记；读取到文件尾结束。
 - 版本不符、magic 不符、payload 越界、CRC 不匹配都视为损坏并抛 `CorruptMetadataArchiveException`；文件头不足 16 字节在冷归档/严格读取时同样视为损坏。
 - `MetadataJournalFormat#scan(Path, boolean allowIncompleteTail, Consumer<Sample>)` 是流式读取：不把整个文件读入内存，只保留逐条事件。`allowIncompleteTail=true` 仅用于热日志崩溃恢复，容忍文件尾写了一半的记录或文件头；冷归档读取传 `false`。
-- `MetadataJournalWriter#openForAppend` 打开热日志时校验已有内容并截掉尾部残片；`append(archivedAtMillis, slots)` 总是写完整事件（不做「与上一条相同」压缩），并在返回前 `force` 落盘，保证 GC 提交数据库删除前事件已经持久化。
+- 兼容 `f8f44db` 之前的 v1 快照日志：v1 是 8 字节 base 头加 `flag(0=完整/1=复用上一条) + uint32 sampleOffset + [length + payload]`，不含 magic/CRC。读取端自动识别 v1 并解码（含 1 号 flag 复用上一条 slot 列表）；`openForAppend` 遇到 v1 会先流式重写为 v2 再追加，过滤/清理时会把它改写成 v2。`isLegacyFormat` 通过 magic 判定。
+- `MetadataJournalWriter#openForAppend` 打开热日志时校验已有内容并截掉尾部残片；`append(archivedAtMillis, slots)` 总是写完整事件（不做「与上一条相同」压缩），并在返回前 `force` 落盘；outbox 消费成功后才删除对应数据库事件，失败则下轮用同一 `archivedAt` 快照幂等重试。
 
 ## 3. 写入路径与目录
 
@@ -69,8 +70,10 @@ cache/YYYY-MM.bin.fingerprint 缓存对应冷归档的 `<size>:<CRC32C>` 指纹
 
 写入入口：
 
-- `LivenessGc#reclaimIncarnation` 在确认 incarnation 仍 retired、执行 `purgeIncarnation` 之前调用 `MetadataArchiveService#archiveIncarnation`。后者在 GC 事务内捕获 slot 行并追加删除事件；文件写入失败会抛异常，让 GC 事务回滚、数据保留到下一轮重试。
-- `LivenessGc#purgeIdentity` 在删除 cid 身份数据之前调用 `MetadataArchiveService#purgeIdentity(userId, cid)`，从所有热日志与冷归档中删除该身份的记录。
+- `LivenessGc#reclaimIncarnation` 在确认 incarnation 仍 retired 后，于**同一个 GC 事务**内调用 `MetadataArchiveService#captureIncarnation` 捕获 slot 行，把 `DELETION` 事件（含槽位快照与固定 `archivedAt`）写入 `metadata_archive_outbox`，再执行 `purgeIncarnation`。事务回滚会一起回滚 outbox，不会在磁盘留下幽灵删除记录，也不会有重复事件。
+- `LivenessGc#purgeIdentity` 在同一个 GC 事务内把 `PURGE` 事件写入 outbox，再删除 cid 身份数据；慢速重写/压缩不再持有 `cid_liveness` 行锁。
+- `LivenessGc#flushArchiveOutbox` 在 GC 事务提交后消费 outbox：`DELETION` 调用 `MetadataArchiveService#recordDeletion` 追加事件，`PURGE` 调用 `MetadataArchiveService#purgeIdentity` 清理所有热日志与冷归档中的该身份记录；成功后按 `event_id` 删除整组 outbox 行，失败则保留按原顺序下轮重试。事件快照固定了 `archivedAt`，重复投递不会产生不同的归档时间。
+- `purgeIdentity` 过滤热日文件的临时文件位于 `work/<day>.bin.purge`，无论成功/失败/结果为空的 `finally` 中都会删除；冷归档过滤临时文件同样在 `finally` 清理。
 - 归档默认关闭（`enabled=false`）；启用后 `MetadataArchiveScheduler` 在启动时校验 7z、补归档停机跨过的月份并清理，之后按小时扫描归档/清理。
 
 ## 4. 月度归档
@@ -99,7 +102,7 @@ cache/YYYY-MM.bin.fingerprint 缓存对应冷归档的 `<size>:<CRC32C>` 指纹
 
 - 保留期：`slotsync.metadata-archive.retention-days`（默认 90，0 表示不按天清理）。按 UTC 日文件结束/月归档结束时间判断，后台清理删除过期热日文件与冷归档及其缓存。
 - 总容量：`slotsync.metadata-archive.max-bytes`（默认 0 表示不限制）。超过上限时从最老的冷归档开始删除；热点/当前数据可能仍超限并记录警告。
-- 账号/cid 删除：GC 回收身份时同步调用 `purgeIdentity`，删除热日志与冷归档中的该身份记录（冷归档被重写或删除若为空），不会把 `userId/cid` 元数据无限保留。
+- 账号/cid 删除：GC 回收身份时在事务内登记 `PURGE` outbox，提交后调用 `purgeIdentity`，删除热日志与冷归档中的该身份记录（冷归档被重写或删除若为空），不会把 `userId/cid` 元数据无限保留。
 - 工具链：运行环境需要外部 7-Zip 命令行（`7z`/`7za`，Windows 常见路径 `C:\Program Files\7-Zip\7z.exe`）。启用归档时启动自检缺失会直接失败；压缩/解压超时 30 分钟，stderr 会截断保留并写入错误信息；解压要求目标非空。
 
 ## 7. 配置

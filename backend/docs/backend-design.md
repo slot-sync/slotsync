@@ -65,7 +65,7 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 
 - liveness GC 物理回收 retired incarnation 或已删除 cid 之前，把即将消失的 slot 元数据（`user_id/cid/sid/version/incarnation/size/updated_at`）作为删除事件追加到热日志 `hot/YYYY-MM/YYYY-MM-DD.bin`；不再周期性写活跃 slot 快照，归档量取决于删除量。
 - 记录格式为 `SSMA` v2：16 字节文件头（版本、UTC 基准时间）+ 带长度和 CRC32C 的事件记录；整数大端，时间用相对基准的有符号毫秒偏移。月度归档把已有冷归档与整月热日志合并、去重排序后用 7z 压缩成 `cold/YYYY-MM.7z`，成功后删除热文件；失败保留原文件可重试。`tierOf` 按热日文件 / 冷归档判定 HOT/COLD/ABSENT。
-- 控制面只读查询按身份返回仍保留的删除记录；查询流式扫描热日志与冷归档（冷月按需解压到 `cache/`，以大小+CRC32C 指纹判断新鲜度）。账号/cid 删除时 GC 同步从归档中清除该身份的记录。格式、配置、保留/容量与运维要求见 [metadata-archive.md](metadata-archive.md)。
+- 控制面只读查询按身份返回仍保留的删除记录；查询流式扫描热日志与冷归档（冷月按需解压到 `cache/`，以大小+CRC32C 指纹判断新鲜度）。GC 在数据库事务内只写归档 outbox，提交后再追加删除事件或清除账号/cid 的历史归档。兼容 v1 旧归档日志。格式、配置、保留/容量与运维要求见 [metadata-archive.md](metadata-archive.md)。
 
 ## 4. 认证 / 限流 / 配额
 

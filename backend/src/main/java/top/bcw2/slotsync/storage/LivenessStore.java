@@ -4,7 +4,11 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -229,7 +233,139 @@ public class LivenessStore {
                 userId, cid);
     }
 
+    /// 在 GC 事务内登记一次身份级归档清理；事务提交后由 GC 在事务外执行。
+    public void enqueueArchivePurge(String eventId, String userId, String cid, Instant archivedAt,
+            Instant createdAt) {
+        this.jdbc.update(
+                "INSERT INTO metadata_archive_outbox "
+                        + "(event_id, kind, user_id, cid, archived_at, created_at) "
+                        + "VALUES (?, 'PURGE', ?, ?, ?, ?)",
+                eventId, userId, cid, Timestamp.from(archivedAt), Timestamp.from(createdAt));
+    }
+
+    /// 在 GC 事务内登记一条 incarnation 删除事件；槽位元数据随事件一起持久化。
+    public void enqueueArchiveDeletion(String eventId, List<OutboxSlot> slots, Instant archivedAt,
+            Instant createdAt) {
+        if (slots.isEmpty()) {
+            return;
+        }
+        List<Object[]> args = new ArrayList<>(slots.size());
+        for (OutboxSlot slot : slots) {
+            args.add(new Object[] {
+                    eventId,
+                    "DELETION",
+                    slot.userId(),
+                    slot.cid(),
+                    slot.sid(),
+                    slot.version(),
+                    slot.incarnation(),
+                    slot.size(),
+                    Timestamp.from(slot.updatedAt()),
+                    Timestamp.from(archivedAt),
+                    Timestamp.from(createdAt)
+            });
+        }
+        this.jdbc.batchUpdate(
+                "INSERT INTO metadata_archive_outbox "
+                        + "(event_id, kind, user_id, cid, sid, version, incarnation, size, "
+                        + "updated_at, archived_at, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                args);
+    }
+
+    /// 按创建顺序读取待消费的 outbox 事件；每个事件的所有行一起返回，不会截断事件。
+    public List<ArchiveOutboxEvent> pendingArchiveOutbox(int maxEvents) {
+        int limit = Math.max(1, maxEvents);
+        List<String> eventIds = this.jdbc.queryForList(
+                "SELECT event_id FROM metadata_archive_outbox "
+                        + "GROUP BY event_id ORDER BY MIN(id) LIMIT ?",
+                String.class, limit);
+        if (eventIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(eventIds.size(), "?"));
+        List<OutboxRow> rows = this.jdbc.query(
+                "SELECT event_id, kind, user_id, cid, sid, version, incarnation, size, updated_at, archived_at "
+                        + "FROM metadata_archive_outbox WHERE event_id IN (" + placeholders + ") "
+                        + "ORDER BY id",
+                (rs, rowNum) -> {
+                    long version = rs.getLong("version");
+                    Long nullableVersion = rs.wasNull() ? null : version;
+                    long incarnation = rs.getLong("incarnation");
+                    Long nullableIncarnation = rs.wasNull() ? null : incarnation;
+                    long size = rs.getLong("size");
+                    Long nullableSize = rs.wasNull() ? null : size;
+                    Timestamp updatedAt = rs.getTimestamp("updated_at");
+                    return new OutboxRow(
+                            rs.getString("event_id"),
+                            rs.getString("kind"),
+                            rs.getString("user_id"),
+                            rs.getString("cid"),
+                            rs.getString("sid"),
+                            nullableVersion,
+                            nullableIncarnation,
+                            nullableSize,
+                            updatedAt == null ? null : updatedAt.toInstant(),
+                            rs.getTimestamp("archived_at").toInstant());
+                },
+                eventIds.toArray());
+        Map<String, OutboxAccumulator> byEvent = new LinkedHashMap<>();
+        for (OutboxRow row : rows) {
+            OutboxAccumulator acc = byEvent.computeIfAbsent(row.eventId(), id -> new OutboxAccumulator(
+                    row.eventId(), row.kind(), row.userId(), row.cid(), row.archivedAt()));
+            if ("DELETION".equals(row.kind())) {
+                acc.slots.add(new OutboxSlot(row.userId(), row.cid(), row.sid(), row.version(),
+                        row.incarnation(), row.size(), row.updatedAt()));
+            }
+        }
+        List<ArchiveOutboxEvent> events = new ArrayList<>(eventIds.size());
+        for (String eventId : eventIds) {
+            OutboxAccumulator acc = byEvent.get(eventId);
+            if (acc != null) {
+                events.add(new ArchiveOutboxEvent(acc.eventId, acc.kind, acc.userId, acc.cid,
+                        acc.archivedAt, List.copyOf(acc.slots)));
+            }
+        }
+        return List.copyOf(events);
+    }
+
+    /// 归档事件已成功落盘/清理后，删除整组 outbox 行。
+    public void deleteArchiveOutboxEvent(String eventId) {
+        this.jdbc.update("DELETE FROM metadata_archive_outbox WHERE event_id = ?", eventId);
+    }
+
+    private record OutboxRow(String eventId, String kind, String userId, String cid, String sid,
+            Long version, Long incarnation, Long size, Instant updatedAt, Instant archivedAt) {
+    }
+
+    private static final class OutboxAccumulator {
+        private final String eventId;
+        private final String kind;
+        private final String userId;
+        private final String cid;
+        private final Instant archivedAt;
+        private final List<OutboxSlot> slots = new ArrayList<>();
+
+        private OutboxAccumulator(String eventId, String kind, String userId, String cid, Instant archivedAt) {
+            this.eventId = eventId;
+            this.kind = kind;
+            this.userId = userId;
+            this.cid = cid;
+            this.archivedAt = archivedAt;
+        }
+    }
+
     /// 数据面身份（GC 的枚举条目）。
     public record CidIdentity(String userId, String cid, String cidId) {
+    }
+
+    /// outbox 中持久化的一条待归档 slot 元数据。
+    public record OutboxSlot(String userId, String cid, String sid, long version, long incarnation,
+            long size, Instant updatedAt) {
+    }
+
+    /// 一个待消费的归档事件：PURGE 没有 slots；DELETION 携带同批槽位。
+    public record ArchiveOutboxEvent(String eventId, String kind, String userId, String cid,
+            Instant archivedAt, List<OutboxSlot> slots) {
     }
 }

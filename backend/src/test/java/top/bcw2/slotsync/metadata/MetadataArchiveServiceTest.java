@@ -3,6 +3,9 @@ package top.bcw2.slotsync.metadata;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -214,6 +217,28 @@ class MetadataArchiveServiceTest {
     }
 
     @Test
+    void purgeIdentityFiltersLegacyHotJournalAndRemovesTemporaryFiles() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-01-15T10:00:00Z"));
+        service = newService(clock, new AtomicReference<>(List.of()), null);
+        service.recordDeletion(List.of(
+                slot("u1", "c1", "s1", 1, 11, 100, "2026-01-15T09:00:00Z"),
+                slot("u2", "c1", "s2", 1, 12, 100, "2026-01-15T09:30:00Z")));
+        Path dayFile = service.dayFile(LocalDate.of(2026, 1, 15));
+        service.close();
+        writeLegacyJournal(dayFile, Instant.parse("2026-01-15T00:00:00Z").toEpochMilli(), List.of(
+                slot("u1", "c1", "s1", 1, 11, 100, "2026-01-15T09:00:00Z"),
+                slot("u2", "c1", "s2", 1, 12, 100, "2026-01-15T09:30:00Z")));
+
+        assertThat(service.purgeIdentity("u1", "c1")).isTrue();
+        assertThat(service.findArchived("u1", "c1", "s1", null, 10)).isEmpty();
+        assertThat(service.findArchived("u2", "c1", "s2", null, 10)).hasSize(1);
+        try (var files = Files.walk(tempDir)) {
+            assertThat(files.map(path -> path.getFileName().toString()))
+                    .noneMatch(name -> name.endsWith(".purge"));
+        }
+    }
+
+    @Test
     void purgeIdentityReturnsFalseWhenColdArchiveHasNoMatchingRecords() throws Exception {
         MutableClock clock = new MutableClock(Instant.parse("2026-01-15T10:00:00Z"));
         service = newService(clock, new AtomicReference<>(List.of()), null);
@@ -290,6 +315,22 @@ class MetadataArchiveServiceTest {
             long version, long incarnation, long size, String updatedAt) {
         return new ArchivedSlotMetadata(userId, cid, sid, version, incarnation, size,
                 Instant.parse(updatedAt));
+    }
+
+    private static void writeLegacyJournal(Path file, long base, List<ArchivedSlotMetadata> slots)
+            throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeLong(base);
+            for (ArchivedSlotMetadata slot : slots) {
+                byte[] payload = MetadataJournalFormat.encodePayload(base, List.of(slot));
+                out.writeByte(0);
+                out.writeInt((int) (slot.updatedAt().toEpochMilli() - base));
+                out.writeInt(payload.length);
+                out.write(payload);
+            }
+        }
+        Files.write(file, bytes.toByteArray());
     }
 
     private static final class MutableClock extends Clock {
