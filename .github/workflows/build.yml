@@ -246,7 +246,7 @@ jobs:
   image-arm64:
     needs: backend
     if: github.repository == 'slot-sync/slotsync'
-    runs-on: ubuntu-latest-arm
+    runs-on: ubuntu-24.04-arm
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
       IMAGE: bcws/slotsync
