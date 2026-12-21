@@ -187,9 +187,6 @@ jobs:
     needs: backend
     if: github.repository == 'slot-sync/slotsync'
     runs-on: ubuntu-latest
-    # 供 merge 作业按 digest 组装多架构清单（不靠 tag 名推断，原因见 merge 里的注释）。
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
       IMAGE: bcws/slotsync
@@ -250,8 +247,6 @@ jobs:
     needs: backend
     if: github.repository == 'slot-sync/slotsync'
     runs-on: ubuntu-24.04-arm
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
       IMAGE: bcws/slotsync
@@ -319,14 +314,18 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
-      # 源引用必须用两个构建作业实际上推的 digest，不能用 steps.meta.outputs.version 拼 <version>-amd64/-arm64：
-      # 在默认分支上 metadata 的 version 输出会解析成 raw 标签 latest，
-      # 于是去拉 latest-amd64 / latest-arm64 必然 not found（PR 分支上恰好是 sha-xxxx 才碰巧能过）。
+      # 合并源 = 两个架构作业推的 sha-<7>-amd64 / sha-<7>-arm64 标签。
+      # 只能用 tag 列表里的 sha- 项拼源引用，不能用 steps.meta.outputs.version：
+      # 默认分支上该输出会解析成 raw 标签 latest，去拉 latest-amd64 / latest-arm64 必然 not found
+      # （PR 分支上 version 恰好是 sha-<7>，所以此前只有 CD 挂）。
       - name: Create manifest list and push
         run: |
+          set -euo pipefail
+          sha_tag=$(jq -r '[."tag-names"[] | select(startswith("sha-"))][0] // empty' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          test -n "$sha_tag"
+          src="${{ env.REGISTRY }}/${{ env.IMAGE }}:${sha_tag}"
           docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            ${{ env.REGISTRY }}/${{ env.IMAGE }}@${{ needs.image-amd64.outputs.digest }} \
-            ${{ env.REGISTRY }}/${{ env.IMAGE }}@${{ needs.image-arm64.outputs.digest }}
+            "${src}-amd64" "${src}-arm64"
 
       - name: Inspect image
         run: docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
