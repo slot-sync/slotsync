@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -352,7 +353,10 @@ class LivenessGcIT {
             assertThat(this.db.count("metadata_archive_outbox")).isZero();
             var archived = flakyArchive.findArchived("u1", "c1", "s1", null, 10);
             assertThat(archived).hasSize(1);
-            assertThat(archived.get(0).archivedAt()).isEqualTo(archivedAt);
+            // The journal stores millisecond timestamps, while the DB TIMESTAMP(6) keeps
+            // sub-millisecond precision from the injected clock.
+            assertThat(archived.get(0).archivedAt())
+                    .isEqualTo(archivedAt.truncatedTo(ChronoUnit.MILLIS));
         } finally {
             flakyArchive.close();
         }
