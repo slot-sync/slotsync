@@ -18,6 +18,7 @@
     shortId,
     type PasskeyInfo,
   } from '../lib/control.js';
+  import { passkeysLoadKey } from '../lib/passkeys.js';
   import { passkeysSupported, registerPasskey } from '../lib/webauthn.js';
 
   interface Props {
@@ -53,13 +54,10 @@
   // 验证邮箱后 account.email_verified 会从 false 变成 true；此时重新拉取
   // passkey 列表，而不是只在首次挂载时检查一次。
   $effect(() => {
-    if (!account.email_verified) {
-      passkeysLoadedFor = '';
-      return;
-    }
-    if (passkeysLoadedFor === account.user_id) return;
-    passkeysLoadedFor = account.user_id;
-    void loadPasskeys();
+    const key = passkeysLoadKey(account.email_verified, account.user_id);
+    if (passkeysLoadedFor === key) return;
+    passkeysLoadedFor = key;
+    if (key) void loadPasskeys();
   });
 
   async function loadPasskeys(): Promise<void> {
