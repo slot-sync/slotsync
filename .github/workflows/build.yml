@@ -314,11 +314,18 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
+      # 合并源 = 两个架构作业推的 sha-<7>-amd64 / sha-<7>-arm64 标签。
+      # 只能用 tag 列表里的 sha- 项拼源引用，不能用 steps.meta.outputs.version：
+      # 默认分支上该输出会解析成 raw 标签 latest，去拉 latest-amd64 / latest-arm64 必然 not found
+      # （PR 分支上 version 恰好是 sha-<7>，所以此前只有 CD 挂）。
       - name: Create manifest list and push
         run: |
+          set -euo pipefail
+          sha_tag=$(jq -r '[."tag-names"[] | select(startswith("sha-"))][0] // empty' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          test -n "$sha_tag"
+          src="${{ env.REGISTRY }}/${{ env.IMAGE }}:${sha_tag}"
           docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ steps.meta.outputs.version }}-amd64 \
-            ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ steps.meta.outputs.version }}-arm64
+            "${src}-amd64" "${src}-arm64"
 
       - name: Inspect image
         run: docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
