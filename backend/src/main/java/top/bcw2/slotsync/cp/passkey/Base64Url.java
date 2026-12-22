@@ -17,6 +17,9 @@ public final class Base64Url {
     }
 
     public static byte[] decode(String text) {
+        if (text == null) {
+            throw top.bcw2.slotsync.cp.ApiException.invalid("missing base64url value");
+        }
         try {
             return DECODER.decode(text);
         } catch (IllegalArgumentException ex) {

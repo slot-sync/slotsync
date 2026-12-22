@@ -62,7 +62,8 @@ public final class WebAuthn {
         }
         byte[] authData = Cbor.asBytes(attestation.get("authData"));
         AuthenticatorData parsed = parse(authData, rpId, true);
-        int algorithm = (int) Cbor.asLong(Cbor.get(parsed.coseKey(), 3));
+        Map<Object, Object> coseKey = asMap(Cbor.decode(parsed.coseKey()));
+        int algorithm = (int) Cbor.asLong(Cbor.get(coseKey, 3));
         if (algorithm != ALG_ES256) {
             throw ApiException.invalid("unsupported credential algorithm");
         }
