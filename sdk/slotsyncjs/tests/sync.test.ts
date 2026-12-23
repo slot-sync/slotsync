@@ -16,7 +16,7 @@ function emptyStream(): Response {
 function fakeData() {
   return {
     refreshSlot: vi.fn().mockResolvedValue(null),
-    cachedVersion: vi.fn().mockResolvedValue(null),
+    shouldRefresh: vi.fn().mockReturnValue(true),
     openChangeStream: vi.fn().mockResolvedValue(emptyStream()),
     dropLocal: vi.fn().mockResolvedValue(undefined),
   };

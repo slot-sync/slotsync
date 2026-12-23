@@ -11,6 +11,12 @@ export interface RetryOptions {
   baseDelayMs?: number;
   /** Maximum delay in milliseconds for exponential backoff. Defaults to 5000. */
   maxDelayMs?: number;
+  /**
+   * Maximum random delay in milliseconds before retrying a 412 conflict.
+   * Defaults to 50; `0` disables. Jitter spreads concurrent writers out so a
+   * herd of losers does not re-collide in lockstep.
+   */
+  conflictJitterMs?: number;
 }
 
 /** A slot as returned by the data-plane list endpoint. */

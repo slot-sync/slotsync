@@ -1,6 +1,6 @@
 {
-  "name": "slotsyncjs",
-  "version": "0.1.0",
+  "name": "@slot-sync/slotsyncjs",
+  "version": "0.1.0-alpha.0",
   "description": "Browser SDK for SlotSync: OAuth PKCE, IndexedDB cache, and list-reconciliation subscriptions.",
   "type": "module",
   "exports": {
@@ -15,6 +15,10 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "sideEffects": false,
   "scripts": {
     "build": "tsup",

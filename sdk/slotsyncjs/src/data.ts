@@ -1,7 +1,7 @@
 import type { SlotCache, CachedSlot } from './cache.js';
 import { ConvergedError, NetworkError, RateLimitedError, SlotSyncError } from './errors.js';
 import type { HttpClient, WriteConditions } from './http.js';
-import { versionEquals, versionToken, type VersionRef } from './version.js';
+import { compareVersions, versionEquals, versionToken, type VersionRef } from './version.js';
 import { decompressPatch } from './zstd.js';
 import type { RetryOptions, SlotListResponse, SlotValue, Value } from './types.js';
 
@@ -11,6 +11,7 @@ interface ResolvedRetryOptions {
   maxRetries: number;
   baseDelayMs: number;
   maxDelayMs: number;
+  conflictJitterMs: number;
 }
 
 interface SlotSnapshot {
@@ -21,11 +22,13 @@ interface SlotSnapshot {
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY_MS = 250;
 const DEFAULT_MAX_DELAY_MS = 5000;
+const DEFAULT_CONFLICT_JITTER_MS = 50;
 
 function resolveRetryOptions(options?: RetryOptions): ResolvedRetryOptions {
   const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
   const baseDelayMs = options?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
   const maxDelayMs = options?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
+  const conflictJitterMs = options?.conflictJitterMs ?? DEFAULT_CONFLICT_JITTER_MS;
   if (!Number.isFinite(maxRetries) || maxRetries < 0) {
     throw new SlotSyncError('maxRetries must be a non-negative finite number.', {
       code: 'invalid_options',
@@ -41,7 +44,12 @@ function resolveRetryOptions(options?: RetryOptions): ResolvedRetryOptions {
       code: 'invalid_options',
     });
   }
-  return { maxRetries: Math.floor(maxRetries), baseDelayMs, maxDelayMs };
+  if (!Number.isFinite(conflictJitterMs) || conflictJitterMs < 0) {
+    throw new SlotSyncError('conflictJitterMs must be a non-negative finite number.', {
+      code: 'invalid_options',
+    });
+  }
+  return { maxRetries: Math.floor(maxRetries), baseDelayMs, maxDelayMs, conflictJitterMs };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -77,16 +85,42 @@ function toBytes(value: SlotValue): Uint8Array {
   return typeof value === 'string' ? new TextEncoder().encode(value) : value;
 }
 
+/**
+ * Per-instance record of what this SDK instance's subscribers have observed:
+ * the highest version delivered for each slot, or `'deleted'` after a
+ * deletion notification. Kept in memory on purpose: the IndexedDB cache is
+ * shared across tabs/profiles and therefore cannot tell a self-write echo from
+ * a change written by another instance.
+ */
+type DeliveredMark = VersionRef | 'deleted';
+
 export class DataApi {
   private readonly http: HttpClient;
   private readonly cache: SlotCache;
   private readonly dispatch: SlotDispatch;
   private readonly inflight = new Map<string, Promise<CachedSlot | null>>();
+  private readonly delivered = new Map<string, DeliveredMark>();
 
   constructor(http: HttpClient, cache: SlotCache, dispatch: SlotDispatch) {
     this.http = http;
     this.cache = cache;
     this.dispatch = dispatch;
+  }
+
+  /** Whether a change-stream version is newer than what this instance has delivered. */
+  shouldRefresh(sid: string, version: VersionRef): boolean {
+    const known = this.delivered.get(sid);
+    if (known === undefined || known === 'deleted') return true;
+    return compareVersions(version, known) > 0;
+  }
+
+  /** Record a self-write version and deliver the value to this instance's subscribers. */
+  private markWritten(sid: string, version: VersionRef): void {
+    const known = this.delivered.get(sid);
+    if (known !== undefined && known !== 'deleted' && compareVersions(version, known) <= 0) {
+      return;
+    }
+    this.delivered.set(sid, version);
   }
 
   /**
@@ -121,15 +155,20 @@ export class DataApi {
       checkpointValue: previous?.checkpointValue,
     };
     await this.writeCache(entry);
+    this.markWritten(sid, version);
     this.dispatch(sid, bytes);
   }
 
   async delete(sid: string): Promise<void> {
     const existed = await this.readCache(sid);
+    const known = this.delivered.get(sid);
     await this.http.deleteSlot(sid);
     await this.deleteCache(sid);
-    // A repeated delete (cache already gone) does not fire a second callback.
-    if (existed) this.dispatch(sid, null);
+    // A repeated delete (already delivered as deleted) does not fire a second callback.
+    if (existed || (known !== undefined && known !== 'deleted')) {
+      this.delivered.set(sid, 'deleted');
+      this.dispatch(sid, null);
+    }
   }
 
   /**
@@ -170,6 +209,8 @@ export class DataApi {
       } catch (error) {
         if (isPreconditionFailed(error)) {
           attempts += 1;
+          // Randomize the retry instant so concurrent losers do not re-collide in lockstep.
+          await sleep(Math.random() * retry.conflictJitterMs);
           continue;
         }
         throw error;
@@ -216,12 +257,18 @@ export class DataApi {
       } catch (error) {
         if (isPreconditionFailed(error)) {
           attempts += 1;
+          // Randomize the retry instant so concurrent losers do not re-collide in lockstep.
+          await sleep(Math.random() * retry.conflictJitterMs);
           continue;
         }
         throw error;
       }
       await this.deleteCache(sid);
-      if (cached || snapshot.value !== null) this.dispatch(sid, null);
+      const known = this.delivered.get(sid);
+      if (cached || snapshot.value !== null || (known !== undefined && known !== 'deleted')) {
+        this.delivered.set(sid, 'deleted');
+        this.dispatch(sid, null);
+      }
       return;
     }
   }
@@ -276,6 +323,7 @@ export class DataApi {
       checkpointValue: previous?.checkpointValue,
     };
     await this.writeCache(entry);
+    this.markWritten(sid, version);
     this.dispatch(sid, bytes);
   }
 
@@ -288,14 +336,9 @@ export class DataApi {
     return this.http.openChangeStream();
   }
 
-  /** Locally cached version for a slot, or null when it is not cached. */
-  async cachedVersion(sid: string): Promise<VersionRef | null> {
-    const entry = await this.readCache(sid);
-    return entry ? entry.version : null;
-  }
-
   /**
-   * Fetch one slot, update the cache, and notify subscribers on a version change.
+   * Fetch one slot, update the cache, and notify subscribers when this instance
+   * has not yet delivered the current version.
    *
    * @param suppressDeletedCallback used for the first read of a fresh subscription:
    *   a slot that was deleted before the subscription produces no callback.
@@ -321,8 +364,10 @@ export class DataApi {
 
   async dropLocal(sid: string): Promise<void> {
     const existing = await this.readCache(sid);
-    if (!existing) return;
+    const known = this.delivered.get(sid);
+    if (!existing && (known === undefined || known === 'deleted')) return;
     await this.deleteCache(sid);
+    this.delivered.set(sid, 'deleted');
     this.dispatch(sid, null);
   }
 
@@ -331,16 +376,30 @@ export class DataApi {
     const entry = await this.fetchEntry(sid, previous);
 
     if (!entry) {
-      if (previous) {
+      const known = this.delivered.get(sid);
+      if (previous || (known !== undefined && known !== 'deleted')) {
         await this.deleteCache(sid);
-        if (!suppressDeletedCallback) this.dispatch(sid, null);
+        if (!suppressDeletedCallback) {
+          this.delivered.set(sid, 'deleted');
+          this.dispatch(sid, null);
+        }
       }
       return null;
     }
 
     await this.writeCache(entry);
-    if (!previous || !versionEquals(previous.version, entry.version)) {
+    const known = this.delivered.get(sid);
+    // First observation on this instance: the shared cache is only a baseline,
+    // never proof that this instance's subscribers already saw the version.
+    const changed =
+      known === undefined
+        ? !previous || !versionEquals(previous.version, entry.version)
+        : this.shouldRefresh(sid, entry.version);
+    if (changed) {
+      this.delivered.set(sid, entry.version);
       this.dispatch(sid, entry.value);
+    } else if (known === undefined) {
+      this.delivered.set(sid, entry.version);
     }
     return entry;
   }

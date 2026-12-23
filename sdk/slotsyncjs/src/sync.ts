@@ -1,7 +1,7 @@
 import { CidDeletedError, RateLimitedError, ScopeDeniedError, SlotSyncError } from './errors.js';
 import type { DataApi } from './data.js';
 import type { EventBus } from './events.js';
-import { compareVersions, type VersionRef } from './version.js';
+import type { VersionRef } from './version.js';
 import { ChangeStream } from './stream.js';
 
 export type SlotSubscriber = (value: Uint8Array | null) => void;
@@ -181,12 +181,14 @@ export class SyncEngine {
     }
   }
 
-  /** Skip frames whose version is not newer than the local cache (§6.5). */
+  /**
+   * Skip frames whose version is not newer than what this instance has
+   * already delivered: a self-write echo or a stale out-of-order frame (§6.5).
+   * The ledger is per-instance (in memory), not the shared IndexedDB cache, so
+   * a write by another tab/device still triggers a callback here.
+   */
   private async onUpsert(sid: string, version: VersionRef): Promise<void> {
-    const local = await this.options.data.cachedVersion(sid);
-    if (local !== null && compareVersions(version, local) <= 0) {
-      return;
-    }
+    if (!this.options.data.shouldRefresh(sid, version)) return;
     await this.options.data.refreshSlot(sid);
   }
 
