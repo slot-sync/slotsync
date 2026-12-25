@@ -24,6 +24,11 @@ export interface JsonRequest {
   signal?: AbortSignal;
 }
 
+export interface BytesRequest {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+}
+
 async function toApiError(response: Response): Promise<ApiError> {
   let code = 'unknown_error';
   let message = `请求失败（HTTP ${response.status}）`;
@@ -56,4 +61,16 @@ export async function requestJson<T>(path: string, options: JsonRequest = {}): P
   const text = await response.text();
   if (text.length === 0) return undefined as T;
   return JSON.parse(text) as T;
+}
+
+/// 读取接口返回的原始字节（例如版本内容）；失败时抛出 {@link ApiError}。
+export async function requestBytes(path: string, options: BytesRequest = {}): Promise<Uint8Array> {
+  const response = await fetch(path, {
+    method: 'GET',
+    headers: { Accept: 'application/octet-stream', ...options.headers },
+    credentials: 'same-origin',
+    signal: options.signal,
+  });
+  if (!response.ok) throw await toApiError(response);
+  return new Uint8Array(await response.arrayBuffer());
 }

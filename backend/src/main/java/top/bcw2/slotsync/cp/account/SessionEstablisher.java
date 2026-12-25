@@ -37,6 +37,6 @@ public class SessionEstablisher {
         context.setAuthentication(authentication);
         SecurityContextHolder.setContext(context);
         this.securityContextRepository.saveContext(context, request, response);
-        this.sessions.track(session, authentication.getName(), request.getHeader("User-Agent"));
+        this.sessions.track(request, response, authentication.getName());
     }
 }

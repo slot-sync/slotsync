@@ -20,6 +20,7 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.cp.ApiException;
+import top.bcw2.slotsync.cp.admin.AdminService;
 import top.bcw2.slotsync.cp.client.ClientRepository;
 import top.bcw2.slotsync.cp.security.AuthHardeningProperties;
 import top.bcw2.slotsync.cp.security.LockoutService;
@@ -38,6 +39,7 @@ class AccountServiceDeleteAccountTest {
     private final TotpService totp = mock(TotpService.class);
     private final EmailVerificationService emails = mock(EmailVerificationService.class);
     private final AccountTokenRepository accountTokens = mock(AccountTokenRepository.class);
+    private final AdminService admins = mock(AdminService.class);
 
     private AccountService service;
 
@@ -45,7 +47,7 @@ class AccountServiceDeleteAccountTest {
     void setUp() {
         this.service = new AccountService(this.users, this.passwordEncoder, this.tx, this.tokens, this.clients,
                 this.sessions, this.lockouts, this.totp, this.emails, this.accountTokens,
-                new AuthHardeningProperties());
+                new AuthHardeningProperties(), this.admins);
         doAnswer(invocation -> {
             Consumer<TransactionStatus> action = invocation.getArgument(0);
             action.accept(null);
@@ -68,6 +70,8 @@ class AccountServiceDeleteAccountTest {
         // 一次性令牌与锁定状态一并清掉：账号没了，验证/重置链接和失败计数也不该留着。
         verify(this.accountTokens).deleteAll("u1");
         verify(this.lockouts).forget("u1");
+        verify(this.admins).ensureRemovalKeepsAdmin("u1");
+        verify(this.admins).purgeUserQuota("u1");
     }
 
     @Test

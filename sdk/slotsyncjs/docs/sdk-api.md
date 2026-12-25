@@ -1,6 +1,6 @@
 # slotsyncjs — SDK API
 
-> 对应用暴露的稳定 API。数据契约：完整值 + 版本号，永不感知 full/delta。p1 范围以本文件标注为准。
+> 对应用暴露的稳定 API。数据契约：应用始终拿到完整值 + 版本号，不感知服务端的 full/delta 传输细节（内部自动解包 zstd patch，见 issue #18）。
 
 ## 1. 构造
 
@@ -31,9 +31,9 @@ auth.logout()
 auth.status            // 'authenticated' | 'expired' | 'anonymous'
 ```
 
-- refresh 自动续期；p1 refresh 不轮换。
+- refresh 自动续期；响应返回新 refresh token 时 SDK 用其替换并持久化（服务端 refresh token 轮换），未返回则保留原值。
 - **动态注册（RFC 7591）**：`clientId` 可选。缺省时 SDK 在首次登录前调 `POST /oauth2/register` 注册 public client，持久化 `client_id` 并复用于 authorize、回调换 token 与 refresh；`logout()` 不删除注册。传入 `clientId` 时原样使用，不调用注册端点。注册失败抛 `SlotSyncError`（`code` 为端点返回的 RFC 7591 错误码，如 `invalid_redirect_uri`/`invalid_client_metadata`/`too_many_requests`/`not_found`，`status` 为 HTTP 状态码），不落盘，下次 `login()` 重试。
-- **token/注册存储**：token 存 localStorage；显式 `clientId` 时键仍含 clientId + cid（与 p1 一致）；动态模式用「网关 origin + cid + redirectUri」生成稳定作用域（不依赖动态 `client_id`），所以 authorize 跳转前后、刷新页面后都能命中同一份 token/PKCE/注册/缓存。PKCE 中间态存 sessionStorage；动态注册记录存 localStorage（键 `slotsync.registration.<scope>`）。注入模式不落持久化存储、不触发注册。
+- **token/注册存储**：token 存 localStorage；显式 `clientId` 时键仍含 clientId + cid；动态模式用「网关 origin + cid + redirectUri」生成稳定作用域（不依赖动态 `client_id`），所以 authorize 跳转前后、刷新页面后都能命中同一份 token/PKCE/注册/缓存。PKCE 中间态存 sessionStorage；动态注册记录存 localStorage（键 `slotsync.registration.<scope>`）。注入模式不落持久化存储、不触发注册。
 - **回调路由**：redirect_uri 由应用定（构造参数 `redirectUri`；动态注册时它就是提交给 `/oauth2/register` 的 `redirect_uris`，须为 https 或 loopback http、无 fragment，且与 authorize/token 完全一致），SDK 不约定硬编码路径；SDK 在构造时检测当前 URL 匹配 redirectUri 且 query 含 `code`/`state`，用已持久化的 `client_id` 换 token，清参数（history.replaceState）后跳回发起页（发起页经 `state` 恢复）。
 - **回跳缺少注册记录的恢复**：若回调时 local/session 中的数据被清导致找不到已持久化的动态注册，SDK 清理 PKCE 与回调参数并抛出 `code: 'registration_missing'`；应用提示用户后再次调用 `auth.login()` 即可重新注册并继续登录。`localStorage` 不可写时抛 `code: 'storage_unavailable'`（动态注册需跨跳转持久化，可改用预注册 `clientId`）。
 - 完整接入步骤、网关前置条件与可运行示例见 [integration.md](./integration.md)。
@@ -122,16 +122,16 @@ interface SlotMeta {
 subscribe(sid, cb): Unsubscribe    // 变更流 + 对订阅 slot 的条件读
 ```
 
-- 生命周期：第一个 `subscribe` 启动同步引擎，最后一个退订停止。**不再整轮拉 slot 列表**：每条订阅只对自己的 slot 做条件读（`If-None-Match: <incarnation>:<version>`），`304` 表示没变、不回调；`200` 且版本变化才回调；`404` 表示已删除，清缓存并回调一次 `null`。请求数随订阅数增长，不随 cid 的 slot 总数增长（issue #46）。
-- 重连后对当前订阅的 slot 各做一次条件读；连接断开即结束这一代订阅，断线期间发生的变化不属于任何订阅。订阅前就已删除的 slot 不会产生删除回调。
-- 页面隐藏/429/401/403 的处理不变：429 按 `Retry-After` 退避、缺失时指数退避；401/403/cid 删除时停止，下一次 `subscribe` 可重新拉起。
-- `subscribeAll`：**加入 API 但不在 p1**（p1 应用应用 `list()` + 逐个 subscribe 替代）。
+- 生命周期：第一个 `subscribe` 启动同步引擎，最后一个退订停止。主通道是 SSE 元数据变更流（`GET /dp/v1/clients/{cid}/events`，见 protocol §6）：`upsert` 事件触发该订阅的条件读，`delete` 事件触发本地删除回调；流断开后 SDK 自动重连并重新订阅。**不再整轮拉 slot 列表**：每条订阅只对自己的 slot 做条件读（`If-None-Match: <incarnation>:<version>`），`304` 表示没变、不回调；`200` 且版本变化才回调；`404` 表示已删除，清缓存并回调一次 `null`。请求数随订阅数增长，不随 cid 的 slot 总数增长（issue #46）。
+- 连接建立及重连后对当前每条订阅的 slot 各做一次条件读补齐缺口；断开期间发生的变化在这轮条件读中体现。订阅前就已删除的 slot 不会产生删除回调；订阅期间被删除的 slot 通过 `delete` 事件或重连后的 `404` 回调一次 `null`。
+- 重连采用指数退避（`pollInterval` 为基数，下限 1s、上限 5min）；`429` 优先遵循 `Retry-After`，缺失时按退避重试；`401`、`403` scope 拒绝、cid 被删除时停止，下一次 `subscribe` 可重新拉起。页面重新可见且流已断开时立即重连。
+- `subscribeAll`：未提供（决策：由应用用 `list()` 取当前 sid 后逐个 `subscribe`，SDK 不内置该便捷 API）。
 
 ## 5. 策略（数据面只读；修改仅限用户经 WebUI，SDK 无写入权限）
 
 ```ts
 policy.get(): Promise<Policy>      // GET /dp/v1/clients/{cid}/policy；返回当前值，应用自行判断
-// p1 之后：policy.editUrl(): string  // 生成 WebUI 配置预填 URL
+// 尚未提供（见 #31）：policy.editUrl(): string  // 生成 WebUI 配置预填 URL
 
 interface Policy {                 // 策略 spec v1 JSON 直映射
   v: 1

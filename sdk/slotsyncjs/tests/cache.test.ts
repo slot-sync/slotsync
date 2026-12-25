@@ -203,7 +203,7 @@ class FakeStore {
 class FakeDatabase {
   onversionchange: (() => void) | null = null;
   private readonly names = new Set<string>();
-  private closed = false;
+  closed = false;
 
   constructor(readonly factory: FakeFactory, readonly name: string) {}
 
@@ -237,6 +237,7 @@ class FakeDatabase {
 
 class FakeFactory {
   readonly connections = new Set<FakeDatabase>();
+  readonly openCalls: string[] = [];
   private readonly databases = new Map<string, Map<string, Map<string, CachedSlot>>>();
 
   records(dbName: string, storeName: string): Map<string, CachedSlot> {
@@ -254,6 +255,7 @@ class FakeFactory {
   }
 
   open(name: string): FakeRequest<FakeDatabase> {
+    this.openCalls.push(name);
     const request = new FakeRequest<FakeDatabase>();
     queueMicrotask(() => {
       const existing = [...this.connections].find((db) => db.name === name);
@@ -366,5 +368,116 @@ describe('SlotCache IndexedDB behavior', () => {
     expect(await legacy.all()).toEqual([]);
     expect(await one.all()).toEqual([]);
     expect((await other.all()).map((value) => value.sid)).toEqual(['x']);
+  });
+
+  it('opens the scoped database lazily only on the first operation', async () => {
+    const factory = installIndexedDb();
+    const cache = new SlotCache('slotsync.db');
+
+    expect(factory.openCalls).toEqual([]);
+    await expect(cache.get('missing')).resolves.toBeNull();
+    expect(factory.openCalls).toEqual(['slotsync.db']);
+  });
+
+  it('round-trips values, versions and checkpoint data through IndexedDB', async () => {
+    installIndexedDb();
+    const cache = new SlotCache('slotsync.db');
+    const cached: CachedSlot = {
+      ...entry('a', 'hello'),
+      version: { incarnation: 1, version: 3 },
+      checkpointVersion: { incarnation: 0, version: 1 },
+      checkpointValue: new TextEncoder().encode('base'),
+    };
+
+    await cache.put(cached);
+    const loaded = await cache.get('a');
+
+    expect(loaded).toMatchObject(cached);
+    expect(loaded?.value).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(loaded?.value)).toBe('hello');
+    expect(new TextDecoder().decode(loaded?.checkpointValue)).toBe('base');
+  });
+
+  it('overwrites an existing sid in place and lists every stored entry', async () => {
+    installIndexedDb();
+    const cache = new SlotCache('slotsync.db');
+    await cache.put(entry('a', 'first'));
+    await cache.put(entry('b', 'bee'));
+    await cache.put({ ...entry('a', 'second'), version: { incarnation: 1, version: 2 } });
+
+    const all = await cache.all();
+    expect(all.map((item) => item.sid)).toEqual(['a', 'b']);
+    expect(all.find((item) => item.sid === 'a')?.version).toEqual({ incarnation: 1, version: 2 });
+    expect(new TextDecoder().decode(all.find((item) => item.sid === 'a')?.value)).toBe('second');
+    expect((await cache.get('a'))?.version.version).toBe(2);
+  });
+
+  it('deletes a single sid without touching the others and clears the store', async () => {
+    installIndexedDb();
+    const cache = new SlotCache('slotsync.db');
+    await cache.put(entry('a', 'a'));
+    await cache.put(entry('b', 'b'));
+
+    await cache.delete('a');
+    await cache.delete('never-existed');
+    expect(await cache.get('a')).toBeNull();
+    expect((await cache.all()).map((item) => item.sid)).toEqual(['b']);
+
+    await cache.clear();
+    expect(await cache.all()).toEqual([]);
+    expect(await cache.get('b')).toBeNull();
+  });
+
+  it('reuses one open connection for concurrent and later operations', async () => {
+    const factory = installIndexedDb();
+    const cache = new SlotCache('slotsync.db');
+    await cache.put(entry('a', 'a'));
+    await cache.put(entry('b', 'b'));
+    expect(factory.openCalls).toHaveLength(1);
+
+    await Promise.all([cache.get('a'), cache.get('b'), cache.all()]);
+    await cache.get('a');
+    expect(factory.openCalls).toHaveLength(1);
+  });
+
+  it('closes the connection on versionchange and transparently reopens it', async () => {
+    const factory = installIndexedDb();
+    const cache = new SlotCache('slotsync.db');
+    await cache.put(entry('a', 'kept'));
+    const firstConnection = [...factory.connections][0];
+    expect(firstConnection).toBeDefined();
+
+    firstConnection?.onversionchange?.();
+    expect(firstConnection?.closed).toBe(true);
+    expect(new TextDecoder().decode((await cache.get('a'))?.value)).toBe('kept');
+    expect(factory.openCalls).toHaveLength(2);
+  });
+
+  it('rejects with cache_unavailable when IndexedDB does not exist', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    const cache = new SlotCache('slotsync.db');
+    await expect(cache.get('a')).rejects.toMatchObject({
+      name: 'SlotSyncError',
+      code: 'cache_unavailable',
+      message: 'IndexedDB is unavailable in this environment.',
+    });
+    await expect(cache.put(entry('a', 'a'))).rejects.toMatchObject({ code: 'cache_unavailable' });
+  });
+
+  it('propagates an IndexedDB open error instead of treating the cache as empty', async () => {
+    const open = vi.fn((): FakeRequest<FakeDatabase> => {
+      const request = new FakeRequest<FakeDatabase>();
+      queueMicrotask(() => {
+        request.error = new Error('open blocked');
+        request.onerror?.();
+      });
+      return request;
+    });
+    vi.stubGlobal('indexedDB', { open });
+    const cache = new SlotCache('slotsync.db');
+
+    await expect(cache.get('a')).rejects.toThrow('open blocked');
+    await expect(cache.get('a')).rejects.toThrow('open blocked');
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });

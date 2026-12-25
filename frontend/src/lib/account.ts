@@ -1,9 +1,13 @@
 import { ApiError, requestJson } from './api.js';
 
 /// `/cp/v1/account/login` 与 `/register` 的返回值。
+///
+/// `is_admin` 来自控制面数据库的管理员位：仅用于显示管理入口，真正的权限由后端
+/// `/cp/v1/admin/**` 的实时校验强制（见 issue #36）。
 export interface AccountSummary {
   user_id: string;
   email_verified: boolean;
+  is_admin: boolean;
 }
 
 /// `/cp/v1/account/me` 的返回值。

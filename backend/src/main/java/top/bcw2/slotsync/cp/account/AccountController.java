@@ -47,7 +47,8 @@ public class AccountController {
     public ResponseEntity<Map<String, Object>> register(@RequestBody Credentials body) {
         UserAccount account = this.accounts.register(body.email(), body.password());
         return ResponseEntity.status(HttpStatus.CREATED).body(
-                Map.of("user_id", account.id(), "email_verified", account.emailVerified()));
+                Map.of("user_id", account.id(), "email_verified", account.emailVerified(),
+                        "is_admin", account.isAdmin()));
     }
 
     @PostMapping("/login")
@@ -60,12 +61,13 @@ public class AccountController {
                 .cacheControl(CacheControl.noStore())
                 .body(Map.of(
                         "user_id", account.id(),
-                        "email_verified", account.emailVerified()));
+                        "email_verified", account.emailVerified(),
+                        "is_admin", account.isAdmin()));
     }
 
     @PostMapping("/logout")
-    public ResponseEntity<Void> logout(HttpServletRequest request) {
-        this.sessions.invalidateCurrent(request);
+    public ResponseEntity<Void> logout(HttpServletRequest request, HttpServletResponse response) {
+        this.sessions.invalidateCurrent(request, response);
         SecurityContextHolder.clearContext();
         return ResponseEntity.noContent().build();
     }
@@ -79,6 +81,7 @@ public class AccountController {
         body.put("created_at", account.createdAtText());
         body.put("email_verified", account.emailVerified());
         body.put("totp_enabled", account.totp().activated());
+        body.put("is_admin", account.isAdmin());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
 
