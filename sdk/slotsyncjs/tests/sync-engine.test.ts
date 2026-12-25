@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CidDeletedError, NetworkError, ScopeDeniedError, SlotSyncError } from '../src/errors.js';
 import { Subscriptions, SyncEngine } from '../src/sync.js';
+import { compareVersions } from '../src/version.js';
 
 const encoder = new TextEncoder();
 
@@ -47,7 +48,7 @@ function deleteFrame(sid: string): string {
 function fakeData() {
   return {
     refreshSlot: vi.fn().mockResolvedValue(null),
-    cachedVersion: vi.fn().mockResolvedValue(null),
+    shouldRefresh: vi.fn().mockReturnValue(true),
     openChangeStream: vi.fn(),
     dropLocal: vi.fn().mockResolvedValue(undefined),
   };
@@ -443,18 +444,20 @@ describe('SyncEngine change frames and browser events', () => {
     const unsubscribe = env.engine.subscribe('doc', () => {});
     await flush();
     env.data.refreshSlot.mockClear();
-    env.data.cachedVersion.mockResolvedValue({ incarnation: 2, version: 5 });
+    env.data.shouldRefresh.mockImplementation(
+      (_sid, version) => compareVersions(version, { incarnation: 2, version: 5 }) > 0,
+    );
 
     stream.send(upsertFrame('doc', 5, 2));
     // A lower incarnation is older even when its version number is much higher.
     stream.send(upsertFrame('doc', 999, 1));
     await flush();
-    expect(env.data.cachedVersion).toHaveBeenCalledTimes(2);
+    expect(env.data.shouldRefresh).toHaveBeenCalledTimes(2);
     expect(env.data.refreshSlot).not.toHaveBeenCalled();
 
     stream.send(upsertFrame('other', 99, 9));
     await flush();
-    expect(env.data.cachedVersion).toHaveBeenCalledTimes(2);
+    expect(env.data.shouldRefresh).toHaveBeenCalledTimes(2);
     expect(env.data.refreshSlot).not.toHaveBeenCalled();
 
     stream.send(upsertFrame('doc', 6, 2));
@@ -462,7 +465,7 @@ describe('SyncEngine change frames and browser events', () => {
     expect(env.data.refreshSlot).toHaveBeenCalledTimes(1);
     expect(env.data.refreshSlot).toHaveBeenCalledWith('doc');
 
-    env.data.cachedVersion.mockResolvedValue(null);
+    env.data.shouldRefresh.mockReturnValue(true);
     stream.send(upsertFrame('doc', 1));
     await flush();
     expect(env.data.refreshSlot).toHaveBeenCalledTimes(2);

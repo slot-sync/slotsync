@@ -1,7 +1,7 @@
 import { CidDeletedError, RateLimitedError, ScopeDeniedError, SlotSyncError } from './errors.js';
 import type { DataApi } from './data.js';
 import type { EventBus } from './events.js';
-import { compareVersions, type VersionRef } from './version.js';
+import type { VersionRef } from './version.js';
 import { ChangeStream } from './stream.js';
 
 export type SlotSubscriber = (value: Uint8Array | null) => void;
@@ -55,6 +55,8 @@ interface SyncEngineOptions {
   data: DataApi;
   subscriptions: Subscriptions;
   events: EventBus;
+  /** Clear cache, then report a deleted cid. Falls back to emitting directly. */
+  onCidDeleted?: (error: CidDeletedError) => void | Promise<void>;
   /** Reconnect backoff base. The change stream replaces periodic polling. */
   pollInterval: number;
 }
@@ -166,8 +168,13 @@ export class SyncEngine {
             }
           },
           onFatal: () => {
-            this.options.events.emit('cid-deleted', new CidDeletedError('cid deleted'));
             this.stop();
+            const error = new CidDeletedError('cid deleted');
+            if (this.options.onCidDeleted) {
+              void Promise.resolve(this.options.onCidDeleted(error)).catch(() => undefined);
+            } else {
+              this.options.events.emit('cid-deleted', error);
+            }
           },
           onDisconnect: () => {
             this.onDisconnect();
@@ -181,12 +188,9 @@ export class SyncEngine {
     }
   }
 
-  /** Skip frames whose version is not newer than the local cache (§6.5). */
+  /** Skip frames whose version is not newer than what this instance delivered (§6.5). */
   private async onUpsert(sid: string, version: VersionRef): Promise<void> {
-    const local = await this.options.data.cachedVersion(sid);
-    if (local !== null && compareVersions(version, local) <= 0) {
-      return;
-    }
+    if (!this.options.data.shouldRefresh(sid, version)) return;
     await this.options.data.refreshSlot(sid);
   }
 

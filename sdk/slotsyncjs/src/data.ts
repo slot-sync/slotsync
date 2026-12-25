@@ -1,11 +1,14 @@
 import type { SlotCache, CachedSlot } from './cache.js';
 import { ConvergedError, NetworkError, RateLimitedError, SlotSyncError } from './errors.js';
 import type { HttpClient, WriteConditions } from './http.js';
-import { versionEquals, versionToken, type VersionRef } from './version.js';
+import { compareVersions, versionToken, type VersionRef } from './version.js';
 import { decompressPatch } from './zstd.js';
 import type { RetryOptions, SlotListResponse, SlotValue, Value } from './types.js';
 
 export type SlotDispatch = (sid: string, value: Uint8Array | null) => void;
+
+/** What this instance last told its subscribers about a slot. */
+type DeliveredState = VersionRef | 'deleted';
 
 interface ResolvedRetryOptions {
   maxRetries: number;
@@ -81,7 +84,20 @@ export class DataApi {
   private readonly http: HttpClient;
   private readonly cache: SlotCache;
   private readonly dispatch: SlotDispatch;
-  private readonly inflight = new Map<string, Promise<CachedSlot | null>>();
+  private readonly inflight = new Map<
+    string,
+    { epoch: number; promise: Promise<CachedSlot | null> }
+  >();
+  /**
+   * Per-instance delivery ledger. The cache is only an optimization: whether
+   * this client returns a value, calls a subscriber, or reports an error must
+   * not depend on whether a value happened to be present in IndexedDB.
+   */
+  private readonly delivered = new Map<string, DeliveredState>();
+  /** Bumped by every local state change so stale in-flight reads cannot overwrite it. */
+  private readonly epochs = new Map<string, number>();
+  /** Serializes cache writes/deletes in state-change order. */
+  private cacheQueue: Promise<void> = Promise.resolve();
 
   constructor(http: HttpClient, cache: SlotCache, dispatch: SlotDispatch) {
     this.http = http;
@@ -90,10 +106,28 @@ export class DataApi {
   }
 
   /**
-   * Stale-while-revalidate: a cached value is returned immediately and the
-   * network refresh runs in the background (fresh values arrive via subscribe).
+   * Pass-through read: return the server's current value (or null for a deleted
+   * slot). Only a network failure falls back to the last cached value, if any.
    */
   async get(sid: string): Promise<Uint8Array | null> {
+    try {
+      const entry = await this.refreshSlot(sid);
+      return entry ? entry.value : null;
+    } catch (error) {
+      if (!(error instanceof NetworkError)) throw error;
+      const cached = await this.readCache(sid);
+      if (cached) return cached.value;
+      throw error;
+    }
+  }
+
+  /**
+   * Explicit stale-while-revalidate read: a cached value is returned
+   * immediately and a network refresh runs in the background (fresh values
+   * arrive through subscribers). Without a cached value this waits for the
+   * network, like {@link get}.
+   */
+  async getSWR(sid: string): Promise<Uint8Array | null> {
     const cached = await this.readCache(sid);
     if (cached) {
       void this.refreshSlot(sid).catch(() => {
@@ -101,7 +135,6 @@ export class DataApi {
       });
       return cached.value;
     }
-
     const entry = await this.refreshSlot(sid);
     return entry ? entry.value : null;
   }
@@ -110,6 +143,8 @@ export class DataApi {
     const bytes = toBytes(value);
     const previous = await this.readCache(sid);
     const version = await this.http.putSlot(sid, bytes);
+    if (!this.recordWrite(sid, version)) return;
+    this.dispatch(sid, bytes);
     const entry: CachedSlot = {
       sid,
       version,
@@ -121,15 +156,14 @@ export class DataApi {
       checkpointValue: previous?.checkpointValue,
     };
     await this.writeCache(entry);
-    this.dispatch(sid, bytes);
   }
 
   async delete(sid: string): Promise<void> {
-    const existed = await this.readCache(sid);
     await this.http.deleteSlot(sid);
+    const wasLive = this.isLive(sid);
+    this.markDeleted(sid);
+    if (wasLive) this.dispatch(sid, null);
     await this.deleteCache(sid);
-    // A repeated delete (cache already gone) does not fire a second callback.
-    if (existed) this.dispatch(sid, null);
   }
 
   /**
@@ -210,7 +244,6 @@ export class DataApi {
         continue;
       }
       const conditions = DataApi.writeConditions(snapshot.version);
-      const cached = await this.readCache(sid);
       try {
         await this.retryTransient(() => this.http.deleteSlot(sid, conditions), retry);
       } catch (error) {
@@ -220,8 +253,12 @@ export class DataApi {
         }
         throw error;
       }
+      const wasLive = this.isLive(sid);
+      this.markDeleted(sid);
+      // A fresh conditional read that observed bytes is a new lifecycle even
+      // when this instance's ledger already held a tombstone from before.
+      if (wasLive || snapshot.value !== null) this.dispatch(sid, null);
       await this.deleteCache(sid);
-      if (cached || snapshot.value !== null) this.dispatch(sid, null);
       return;
     }
   }
@@ -266,6 +303,8 @@ export class DataApi {
     bytes: Uint8Array,
   ): Promise<void> {
     const previous = await this.readCache(sid);
+    if (!this.recordWrite(sid, version)) return;
+    this.dispatch(sid, bytes);
     const entry: CachedSlot = {
       sid,
       version,
@@ -276,7 +315,6 @@ export class DataApi {
       checkpointValue: previous?.checkpointValue,
     };
     await this.writeCache(entry);
-    this.dispatch(sid, bytes);
   }
 
   async list(range?: { start: number; end: number }): Promise<SlotListResponse> {
@@ -295,6 +333,19 @@ export class DataApi {
   }
 
   /**
+   * Whether a frame/version is newer than what this instance has delivered.
+   * Unlike {@link cachedVersion} this does not depend on the cache retaining it.
+   */
+  shouldRefresh(sid: string, version: VersionRef): boolean {
+    const known = this.delivered.get(sid);
+    return (
+      known === undefined ||
+      known === 'deleted' ||
+      compareVersions(version, known) > 0
+    );
+  }
+
+  /**
    * Fetch one slot, update the cache, and notify subscribers on a version change.
    *
    * @param suppressDeletedCallback used for the first read of a fresh subscription:
@@ -302,12 +353,13 @@ export class DataApi {
    */
   refreshSlot(sid: string, suppressDeletedCallback = false): Promise<CachedSlot | null> {
     const existing = this.inflight.get(sid);
-    if (existing) return existing;
+    if (existing && existing.epoch === this.epochOf(sid)) return existing.promise;
 
+    const epoch = this.epochOf(sid);
     const pending = this.fetchAndCache(sid, suppressDeletedCallback).finally(() => {
-      this.inflight.delete(sid);
+      if (this.inflight.get(sid)?.promise === pending) this.inflight.delete(sid);
     });
-    this.inflight.set(sid, pending);
+    this.inflight.set(sid, { epoch, promise: pending });
     return pending;
   }
 
@@ -320,26 +372,62 @@ export class DataApi {
   }
 
   async dropLocal(sid: string): Promise<void> {
-    const existing = await this.readCache(sid);
-    if (!existing) return;
+    // A stream deletion is an observable transition even if this instance
+    // never managed to deliver the previous value. Only a tombstone already
+    // recorded in the ledger suppresses a duplicate callback.
+    const alreadyDeleted = this.delivered.get(sid) === 'deleted';
+    this.markDeleted(sid);
+    if (!alreadyDeleted) this.dispatch(sid, null);
     await this.deleteCache(sid);
-    this.dispatch(sid, null);
   }
 
   private async fetchAndCache(sid: string, suppressDeletedCallback: boolean): Promise<CachedSlot | null> {
+    const epoch = this.epochOf(sid);
     const previous = await this.readCache(sid);
     const entry = await this.fetchEntry(sid, previous);
 
+    // A local write/delete/event landed while this read was in flight. Its
+    // result may already be stale, so it must not overwrite or notify.
+    if (this.epochOf(sid) !== epoch) return entry;
+
     if (!entry) {
-      if (previous) {
+      const known = this.delivered.get(sid);
+      if (known === 'deleted') {
+        // Another co-resident instance may have written an old in-flight read
+        // back into the shared cache. A server confirmation of absence must
+        // still win over that cache entry.
         await this.deleteCache(sid);
-        if (!suppressDeletedCallback) this.dispatch(sid, null);
+        return null;
+      }
+      this.markDeleted(sid);
+      const stateEpoch = this.epochOf(sid);
+      await this.deleteCache(sid);
+      if (
+        known !== undefined &&
+        !suppressDeletedCallback &&
+        this.epochOf(sid) === stateEpoch
+      ) {
+        this.dispatch(sid, null);
       }
       return null;
     }
 
+    const known = this.delivered.get(sid);
+    if (
+      known !== undefined &&
+      known !== 'deleted' &&
+      compareVersions(entry.version, known) <= 0
+    ) {
+      // A cached baseline never suppresses a delivery: only the ledger does.
+      if (compareVersions(entry.version, known) === 0) await this.writeCache(entry);
+      return entry;
+    }
+
+    this.delivered.set(sid, entry.version);
+    this.bumpEpoch(sid);
+    const stateEpoch = this.epochOf(sid);
     await this.writeCache(entry);
-    if (!previous || !versionEquals(previous.version, entry.version)) {
+    if (this.epochOf(sid) === stateEpoch) {
       this.dispatch(sid, entry.value);
     }
     return entry;
@@ -348,7 +436,22 @@ export class DataApi {
   /** One network round: delta path when a checkpoint is held, full otherwise (issue #18). */
   private async fetchEntry(sid: string, previous: CachedSlot | null): Promise<CachedSlot | null> {
     if (previous && previous.checkpointVersion !== undefined && previous.checkpointValue) {
-      const patch = await this.http.patchSlot(sid, previous.checkpointVersion, previous.version);
+      let patch;
+      try {
+        patch = await this.http.patchSlot(sid, previous.checkpointVersion, previous.version);
+      } catch (error) {
+        // The patch endpoint reports a missing slot as a 404 error (unlike a
+        // full GET). It means the cached value is gone, not that the read
+        // failed, so expose the same null a cache-less pass-through read gets.
+        if (
+          error instanceof SlotSyncError &&
+          error.status === 404 &&
+          error.code === 'slot_not_found'
+        ) {
+          return null;
+        }
+        throw error;
+      }
       if (patch.notModified) {
         return previous;
       }
@@ -415,18 +518,67 @@ export class DataApi {
   }
 
   private async writeCache(entry: CachedSlot): Promise<void> {
-    try {
-      await this.cache.put(entry);
-    } catch {
-      // The SDK remains usable online when IndexedDB is unavailable.
-    }
+    await this.enqueueCache(async () => {
+      try {
+        const existing = await this.cache.get(entry.sid);
+        if (existing && compareVersions(normalizeVersion(existing.version), entry.version) > 0) {
+          return;
+        }
+        await this.cache.put(entry);
+      } catch {
+        // The SDK remains usable online when IndexedDB is unavailable.
+      }
+    });
   }
 
   private async deleteCache(sid: string): Promise<void> {
-    try {
-      await this.cache.delete(sid);
-    } catch {
-      // Best-effort cache invalidation.
+    await this.enqueueCache(async () => {
+      try {
+        await this.cache.delete(sid);
+      } catch {
+        // Best-effort cache invalidation.
+      }
+    });
+  }
+
+  private enqueueCache(operation: () => Promise<void>): Promise<void> {
+    const next = this.cacheQueue.then(operation, operation);
+    this.cacheQueue = next.catch(() => undefined);
+    return this.cacheQueue;
+  }
+
+  private epochOf(sid: string): number {
+    return this.epochs.get(sid) ?? 0;
+  }
+
+  private bumpEpoch(sid: string): void {
+    this.epochs.set(sid, this.epochOf(sid) + 1);
+  }
+
+  private isLive(sid: string): boolean {
+    const known = this.delivered.get(sid);
+    return known !== undefined && known !== 'deleted';
+  }
+
+  /** Record a successful write unless an older response arrived out of order. */
+  private recordWrite(sid: string, version: VersionRef): boolean {
+    const known = this.delivered.get(sid);
+    if (
+      known !== undefined &&
+      known !== 'deleted' &&
+      compareVersions(version, known) <= 0
+    ) {
+      return false;
     }
+    this.delivered.set(sid, version);
+    this.bumpEpoch(sid);
+    return true;
+  }
+
+  /** Mark a slot deleted locally; only a previously live version is a callback transition. */
+  private markDeleted(sid: string): void {
+    if (this.delivered.get(sid) === 'deleted') return;
+    this.delivered.set(sid, 'deleted');
+    this.bumpEpoch(sid);
   }
 }
