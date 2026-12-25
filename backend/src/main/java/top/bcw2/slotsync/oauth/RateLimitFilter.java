@@ -21,23 +21,36 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-/// user 维度限流（Bucket4j 内存桶，单 filter；库托管不手搓）。
+/// user 维度限流（Bucket4j 内存桶，每套预算一个 filter 实例；库托管不手搓）。
 ///
 /// 由 `SecurityConfig` 挂在各安全链的 `AuthorizationFilter` 之后：到达这里时认证与授权已通过，
 /// 用户身份在 `SecurityContextHolder` 中；匿名请求在链前面就被 401/302，不消耗预算。
-/// 预算为用户级、不下发客户端，默认 600 次/分钟（yaml 可调），给列表对账轮询留额度。
+/// 预算为用户级、不下发客户端，默认数据面 120 次/分钟、控制面 240 次/分钟（yaml 可调）。
 ///
-/// 多实例部署时内存桶是「每实例预算」；p1 单实例部署，故可接受。超限 `429` + `Retry-After`。
+/// 数据面与控制面各用独立实例（各自的桶表、各自的预算）：两者互不消耗（issue #48）。
+/// 多实例部署时内存桶是「每实例预算」。
 public class RateLimitFilter extends OncePerRequestFilter {
 
-    private final RateLimitProperties properties;
+    private final long capacity;
+
+    private final Duration refillPeriod;
+
+    private final String pathPrefix;
 
     private final ObjectMapper objectMapper;
 
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
 
+    /// 数据面预算（`slotsync.rate-limit.*`，只作用于 `/dp/**`）。
     public RateLimitFilter(RateLimitProperties properties, ObjectMapper objectMapper) {
-        this.properties = properties;
+        this(properties.getCapacity(), properties.getRefillPeriod(), objectMapper, "/dp/");
+    }
+
+    /// 一般形态：指定一套独立预算（容量 / 补充窗口）与它作用的路径前缀。
+    public RateLimitFilter(long capacity, Duration refillPeriod, ObjectMapper objectMapper, String pathPrefix) {
+        this.capacity = Math.max(1L, capacity);
+        this.refillPeriod = refillPeriod;
+        this.pathPrefix = pathPrefix;
         this.objectMapper = objectMapper;
     }
 
@@ -55,7 +68,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (!probe.isConsumed()) {
             long retryAfterSeconds = Math.max(1L, TimeUnit.NANOSECONDS.toSeconds(probe.getNanosToWaitForRefill()) + 1L);
             response.setHeader(HttpHeaders.RETRY_AFTER, Long.toString(retryAfterSeconds));
-            OAuthErrorWriter.write(response, objectMapper, 429, "rate_limited", "请求过于频繁，请稍后重试");
+            OAuthErrorWriter.write(response, this.objectMapper, 429, "rate_limited", "请求过于频繁，请稍后重试");
             return;
         }
         filterChain.doFilter(request, response);
@@ -63,15 +76,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = path(request);
-        return !(path.startsWith("/dp/") || path.startsWith("/cp/"));
+        return !path(request).startsWith(this.pathPrefix);
     }
 
     private Bucket newBucket() {
-        long capacity = Math.max(1L, this.properties.getCapacity());
-        Duration period = this.properties.getRefillPeriod();
         return Bucket.builder()
-                .addLimit(Bandwidth.builder().capacity(capacity).refillGreedy(capacity, period).build())
+                .addLimit(Bandwidth.builder().capacity(this.capacity).refillGreedy(this.capacity, this.refillPeriod).build())
                 .build();
     }
 

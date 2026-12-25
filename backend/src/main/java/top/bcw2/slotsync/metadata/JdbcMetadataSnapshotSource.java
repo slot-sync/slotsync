@@ -8,10 +8,9 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/// 从数据面读取活跃 slot 的元数据。
+/// 在 GC 物理回收前读取被删除 incarnation 的 slot 元数据。
 ///
-/// 过滤条件与 [top.bcw2.slotsync.storage.JdbcSlotStorage#list] 一致：只取未 retire 的 incarnation；
-/// 这里不分页、不按 cid 过滤，因为归档记录的是整个数据面在同一时刻的完整视图。
+/// 这里故意不按 `retired = 0` 过滤：GC 已确认 incarnation retired，正要删除同一事务里的行。
 @Component
 public class JdbcMetadataSnapshotSource implements MetadataSnapshotSource {
 
@@ -21,7 +20,7 @@ public class JdbcMetadataSnapshotSource implements MetadataSnapshotSource {
             JOIN slot_version v ON v.id = s.version
             JOIN slot_incarnation i ON i.id = s.incarnation_id
             JOIN cid_liveness l ON l.cid_id = i.cid_id
-            WHERE i.retired = 0
+            WHERE s.incarnation_id = ?
             ORDER BY l.user_id, l.cid, s.sid
             """;
 
@@ -32,7 +31,7 @@ public class JdbcMetadataSnapshotSource implements MetadataSnapshotSource {
     }
 
     @Override
-    public List<ArchivedSlotMetadata> capture() {
+    public List<ArchivedSlotMetadata> captureIncarnation(long incarnationId) {
         return jdbcTemplate.query(SQL, (rs, rowNum) -> {
             Timestamp updatedAt = rs.getTimestamp("updated_at");
             Instant updated = updatedAt == null ? Instant.EPOCH : updatedAt.toInstant();
@@ -44,6 +43,6 @@ public class JdbcMetadataSnapshotSource implements MetadataSnapshotSource {
                     rs.getLong("incarnation_id"),
                     rs.getLong("size"),
                     updated);
-        });
+        }, incarnationId);
     }
 }

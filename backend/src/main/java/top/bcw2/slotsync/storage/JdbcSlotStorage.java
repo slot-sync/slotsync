@@ -16,6 +16,7 @@ import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.oauth.QuotaProperties;
+import top.bcw2.slotsync.oauth.QuotaLimits;
 
 /// MySQL 实现（方言 SQL 收口于此）。
 ///
@@ -47,14 +48,22 @@ public class JdbcSlotStorage implements SlotStorage {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final QuotaProperties quota;
+    private final QuotaLimits quotaLimits;
     private final LivenessStore liveness;
     private final CidIdentitySource identities;
 
     public JdbcSlotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate,
             QuotaProperties quota, LivenessStore liveness, CidIdentitySource identities) {
+        this(dpJdbcTemplate, dpTransactionTemplate, quota, liveness, identities, QuotaLimits.fixed(quota));
+    }
+
+    public JdbcSlotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate,
+            QuotaProperties quota, LivenessStore liveness, CidIdentitySource identities,
+            QuotaLimits quotaLimits) {
         this.jdbc = dpJdbcTemplate;
         this.tx = dpTransactionTemplate;
         this.quota = quota;
+        this.quotaLimits = quotaLimits;
         this.liveness = liveness;
         this.identities = identities;
     }
@@ -431,8 +440,16 @@ public class JdbcSlotStorage implements SlotStorage {
                 // 配额按**物化后**的保留字节判定，不是当前值；超限整体回滚。
                 for (String user : usersOf(versionIds)) {
                     long used = totalBytes(user);
-                    if (used > this.quota.getMaxUserBytes()) {
-                        throw new QuotaExceededException(user, used, this.quota.getMaxUserBytes());
+                    long limit = this.quotaLimits.maxUserBytes(user);
+                    if (used > limit) {
+                        throw new QuotaExceededException(user, used, limit);
+                    }
+                }
+                for (UserCid key : userCidsOf(versionIds)) {
+                    long used = totalBytes(key.userId(), key.cid());
+                    long limit = this.quotaLimits.maxCidBytes(key.userId(), key.cid());
+                    if (used > limit) {
+                        throw new QuotaExceededException(key.userId(), key.cid(), used, limit);
                     }
                 }
                 for (Long id : versionIds) {
@@ -453,6 +470,21 @@ public class JdbcSlotStorage implements SlotStorage {
         return this.jdbc.queryForList(
                 "SELECT DISTINCT user_id FROM slot_version WHERE id IN (" + placeholders + ")",
                 String.class, versionIds.toArray());
+    }
+
+    private record UserCid(String userId, String cid) {
+    }
+
+    /// 这批版本涉及到的 (user, cid)：物化后同样要受 cid 级配额约束。
+    private List<UserCid> userCidsOf(List<Long> versionIds) {
+        if (versionIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(versionIds.size(), "?"));
+        return this.jdbc.query(
+                "SELECT DISTINCT user_id, cid FROM slot_version WHERE id IN (" + placeholders + ")",
+                (rs, rowNum) -> new UserCid(rs.getString("user_id"), rs.getString("cid")),
+                versionIds.toArray());
     }
 
     /// 回滚后记录一次失败：checkpoint 保留，下轮扫描会看到 attempts / last_error。

@@ -3,9 +3,13 @@ package top.bcw2.slotsync.gc;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -15,8 +19,12 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import top.bcw2.slotsync.config.GcProperties;
+import top.bcw2.slotsync.config.MetadataArchiveProperties;
 import top.bcw2.slotsync.dp.NamespaceCidChecker;
 import top.bcw2.slotsync.it.TestDatabases;
+import top.bcw2.slotsync.metadata.ArchivedSlotMetadata;
+import top.bcw2.slotsync.metadata.JdbcMetadataSnapshotSource;
+import top.bcw2.slotsync.metadata.MetadataArchiveService;
 import top.bcw2.slotsync.storage.JdbcSlotStorage;
 import top.bcw2.slotsync.storage.VersionRef;
 
@@ -34,14 +42,25 @@ class LivenessGcIT {
 
     private LivenessGc gc;
 
+    private MetadataArchiveService archive;
+
     @BeforeAll
     void setUpDatabase() {
         this.db = TestDatabases.create();
         this.db.migrateCp();
         this.db.migrateDp();
         this.storage = this.db.storage();
+        this.archive = newArchive();
         this.gc = new LivenessGc(this.db.liveness(),
-                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties());
+                new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties(), this.archive);
+    }
+
+    private static MetadataArchiveService newArchive() {
+        MetadataArchiveProperties properties = new MetadataArchiveProperties();
+        properties.setEnabled(false);
+        properties.setDirectory(Path.of(System.getProperty("java.io.tmpdir"),
+                "slotsync-archive-gc-it-" + UUID.randomUUID()).toString());
+        return new MetadataArchiveService(incarnationId -> List.of(), properties);
     }
 
     @AfterAll
@@ -259,5 +278,87 @@ class LivenessGcIT {
         assertThat(this.db.count("cid_liveness")).isZero();
         List<Map<String, Object>> noSlots = this.db.rows("SELECT * FROM slot");
         assertThat(noSlots).isEmpty();
+    }
+
+    /// GC 物理删除前归档 slot 元数据；cid 删除时归档记录也一起清掉。
+    @Test
+    void gcArchivesRemovedSlotMetadataAndPurgesArchiveWithCid() {
+        this.db.createCid("u1", "c1");
+        this.storage.put("u1", "c1", "s1", bytes("hello"));
+        this.storage.delete("u1", "c1", "s1");
+
+        MetadataArchiveProperties properties = new MetadataArchiveProperties();
+        properties.setEnabled(true);
+        properties.setDirectory(Path.of(System.getProperty("java.io.tmpdir"),
+                "slotsync-archive-gc-enabled-" + UUID.randomUUID()).toString());
+        MetadataArchiveService enabledArchive = new MetadataArchiveService(
+                new JdbcMetadataSnapshotSource(this.db.dp()), properties);
+        try {
+            LivenessGc archiveGc = new LivenessGc(this.db.liveness(),
+                    new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties(), enabledArchive);
+            archiveGc.purgeOnce();
+
+            var archived = enabledArchive.findArchived("u1", "c1", "s1", null, 10);
+            assertThat(archived).hasSize(1);
+            assertThat(archived.get(0).metadata().size()).isEqualTo(5);
+            assertThat(archived.get(0).metadata().version()).isEqualTo(1);
+            assertThat(this.db.count("slot")).isZero();
+            assertThat(this.db.count("metadata_archive_outbox")).isZero();
+
+            this.db.deleteCid("u1", "c1");
+            archiveGc.purgeOnce();
+            assertThat(enabledArchive.findArchived("u1", "c1", "s1", null, 10)).isEmpty();
+            assertThat(this.db.count("metadata_archive_outbox")).isZero();
+        } finally {
+            enabledArchive.close();
+        }
+    }
+
+    /// 事务只写 outbox：归档 I/O 失败时 DB 数据仍已回收，事件与固定 archivedAt 留待下轮重试。
+    @Test
+    void failedArchiveWriteLeavesOutboxEventForIdempotentRetry() {
+        this.db.createCid("u1", "c1");
+        this.storage.put("u1", "c1", "s1", bytes("hello"));
+        this.storage.delete("u1", "c1", "s1");
+
+        MetadataArchiveProperties properties = new MetadataArchiveProperties();
+        properties.setEnabled(true);
+        properties.setDirectory(Path.of(System.getProperty("java.io.tmpdir"),
+                "slotsync-archive-gc-retry-" + UUID.randomUUID()).toString());
+        AtomicBoolean fail = new AtomicBoolean(true);
+        MetadataArchiveService flakyArchive = new MetadataArchiveService(
+                new JdbcMetadataSnapshotSource(this.db.dp()), properties) {
+            @Override
+            public Instant recordDeletion(List<ArchivedSlotMetadata> slots, Instant archivedAt) {
+                if (fail.get()) {
+                    throw new IllegalStateException("simulated archive write failure");
+                }
+                return super.recordDeletion(slots, archivedAt);
+            }
+        };
+        try {
+            LivenessGc archiveGc = new LivenessGc(this.db.liveness(),
+                    new NamespaceCidChecker(this.db.cp()), this.db.dpTx(), new GcProperties(), flakyArchive);
+            LivenessGc.PurgeReport failed = archiveGc.purgeOnce();
+            assertThat(failed.kept()).isPositive();
+            assertThat(this.db.count("slot")).isZero();
+            assertThat(this.db.count("metadata_archive_outbox")).isEqualTo(1);
+            assertThat(flakyArchive.findArchived("u1", "c1", "s1", null, 10)).isEmpty();
+
+            List<Map<String, Object>> outbox = this.db.rows(
+                    "SELECT archived_at FROM metadata_archive_outbox");
+            Instant archivedAt = ((java.sql.Timestamp) outbox.get(0).get("archived_at")).toInstant();
+            fail.set(false);
+            archiveGc.purgeOnce();
+            assertThat(this.db.count("metadata_archive_outbox")).isZero();
+            var archived = flakyArchive.findArchived("u1", "c1", "s1", null, 10);
+            assertThat(archived).hasSize(1);
+            // The journal stores millisecond timestamps, while the DB TIMESTAMP(6) keeps
+            // sub-millisecond precision from the injected clock.
+            assertThat(archived.get(0).archivedAt())
+                    .isEqualTo(archivedAt.truncatedTo(ChronoUnit.MILLIS));
+        } finally {
+            flakyArchive.close();
+        }
     }
 }

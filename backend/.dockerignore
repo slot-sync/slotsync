@@ -1,0 +1,5 @@
+# Dockerfile 的构建上下文只需要打包好的 bootJar；排除其余全部（源码、docs、gradle 等）。
+**
+!build
+!build/libs
+!build/libs/slotsync-0.0.1-SNAPSHOT.jar

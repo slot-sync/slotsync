@@ -31,7 +31,7 @@ import { createSlotSync, type SlotSync } from '@slot-sync/slotsyncjs';
 
 ## 3. 最小接入（现有应用只需删掉 clientId）
 
-`createSlotSync` 的调用只比 p1 少一个 `clientId`：
+`createSlotSync` 的调用可以只带 `cid` 与 `redirectUri`（不传 `clientId`，首次登录走动态注册）：
 
 ```ts
 const sync = createSlotSync({
@@ -217,7 +217,7 @@ npm run dev
 
 ## 5. 可选：继续使用预注册 clientId
 
-如果网关关闭了动态注册，或应用已在 yaml `slotsync.oauth.clients[]` 里登记，照旧传入 `clientId` 即可：SDK 原样使用该值，不调用 `/oauth2/register`，存储键与 p1 保持一致。
+如果网关关闭了动态注册，或应用已在 yaml `slotsync.oauth.clients[]` 里登记，照旧传入 `clientId` 即可：SDK 原样使用该值，不调用 `/oauth2/register`，token 与注册存储键保持稳定（含 clientId + cid）。
 
 ```ts
 const sync = createSlotSync({

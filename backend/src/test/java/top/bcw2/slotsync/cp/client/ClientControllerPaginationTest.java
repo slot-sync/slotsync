@@ -18,6 +18,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import top.bcw2.slotsync.cp.ApiExceptionHandler;
 import top.bcw2.slotsync.oauth.QuotaProperties;
+import top.bcw2.slotsync.oauth.QuotaLimits;
 
 class ClientControllerPaginationTest {
 
@@ -25,7 +26,8 @@ class ClientControllerPaginationTest {
 
     @BeforeEach
     void setUp() {
-        ClientController controller = new ClientController(mock(ClientService.class), new QuotaProperties(),
+        ClientController controller = new ClientController(mock(ClientService.class),
+                QuotaLimits.fixed(new QuotaProperties()),
                 username -> 0L);
         this.mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new ApiExceptionHandler())

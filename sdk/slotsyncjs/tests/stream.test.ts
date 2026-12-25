@@ -78,4 +78,54 @@ describe('ChangeStream', () => {
 
     expect(events).toEqual(['disconnect']);
   });
+
+  it('ignores malformed change frames and incomplete upserts', async () => {
+    const events: string[] = [];
+    const stream = new ChangeStream(
+      async () =>
+        streamResponse([
+          'event: change\ndata: not-json\n\n',
+          'event: change\ndata: {"op":"upsert","sid":"s1"}\n\n',
+          'event: change\ndata: {"op":"upsert","sid":42,"version":1}\n\n',
+          'event: change\ndata: {"op":"upsert","sid":"s1","version":"1"}\n\n',
+          'event: change\ndata: {"op":"delete","sid":"s2"}\n\n',
+        ]),
+      recordingHandlers(events),
+    );
+
+    await stream.connect();
+
+    expect(events).toEqual(['delete:s2', 'disconnect']);
+  });
+
+  it('defaults a missing incarnation to zero and reports unknown fatal reasons', async () => {
+    const events: string[] = [];
+    const stream = new ChangeStream(
+      async () =>
+        streamResponse([
+          'event: ping\ndata: {}\n\n',
+          'event: change\ndata: {"op":"upsert","sid":"s1","version":3}\n\n',
+          'event: change\ndata: {"op":"upsert","sid":"s1","version":4,"incarnation":2}\n\n',
+          'event: fatal\ndata: not-json\n\n',
+        ]),
+      recordingHandlers(events),
+    );
+
+    await stream.connect();
+
+    expect(events).toEqual(['upsert:s1:0:3', 'upsert:s1:2:4', 'fatal:unknown', 'disconnect']);
+  });
+
+  it('does not report a disconnect when close() ends consumption locally', async () => {
+    const events: string[] = [];
+    const body = new ReadableStream<Uint8Array>();
+    const stream = new ChangeStream(async () => new Response(body), recordingHandlers(events));
+
+    const connected = stream.connect();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    stream.close();
+    await connected;
+
+    expect(events).toEqual([]);
+  });
 });
