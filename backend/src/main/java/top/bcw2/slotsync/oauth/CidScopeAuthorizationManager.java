@@ -59,7 +59,7 @@ public final class CidScopeAuthorizationManager implements AuthorizationManager<
                         CidScopes.grants(scopeAuthorities(current), cid, requiresWrite(request.getMethod())));
             }
         }
-        // 非 cid 路由（如未来的 /dp/v1/me）：带任意有效 token 即放行本体路由，
+        // 非 cid 路由（如未来的 /dp/v1/me）：带任意有效 token 即放行本体路由， 
         // cid 级权限由具体 handler 所需的 cid 再判——本类不越权猜测。
         return new AuthorizationDecision(true);
     }

@@ -13,6 +13,7 @@ createSlotSync({
   policy?,             // 应用策略配置，与 SDK 内置默认值合并（section 浅合并，数组整体替换）；
                        // 合并产物经 authorize policy 扩展参数发给 WebUI 确认页，用户确认后生效
   pollInterval?,       // 重连退避基准（毫秒），默认 30000；不再用于整轮列表对账
+  cache?,              // 本地缓存保留上限 { maxEntries?, maxBytes? }，见 §3「缓存、容量与隔离」
   accessToken?,        // token 注入模式（如 WebUI）：跳过 PKCE/持久化/失效清理，401 交宿主应用重签
   refreshToken?,
   expiresAt?,          // epoch 毫秒；与 accessToken 一起注入
@@ -40,7 +41,8 @@ auth.status            // 'authenticated' | 'expired' | 'anonymous'
 ## 3. 数据
 
 ```ts
-get(sid): Promise<Uint8Array | null>   // null = 无（不存在或已删除）
+get(sid): Promise<Uint8Array | null>   // 直读：网关当前值；null = 无（不存在或已删除）
+getSWR(sid): Promise<Uint8Array | null> // 显式 stale-while-revalidate：有缓存先返回缓存并后台刷新
 put(sid, value: string | Uint8Array): Promise<void>   // string 自动 UTF-8 编码
 delete(sid): Promise<void>
 list(range?: { start: number, end: number }): Promise<{ slots: SlotMeta[], total: number }>
@@ -76,14 +78,24 @@ interface SlotMeta {
 ```
 
 - 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.(version, incarnation)` 供应用自行对账/展示。**版本比较必须用 `(incarnation, version)` 元组**：删除后重建的 slot 版本从 1 重新开始。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
-- `get` 为 **stale-while-revalidate**：有缓存立即返回，同时后台 GET 刷新；刷新到的版本变化经 `subscribe` 分发。断网时缓存存在则返回缓存，无缓存抛 `NetworkError`；后台刷新失败静默保留缓存。
+- **`get` 是 pass-through 读取**：调用时向网关读取当前值，网络可达时返回服务端当前字节（304 时复用与其同版本的缓存字节）；服务端当前无此 slot 时返回 `null`。成功读到的新版本会更新缓存并按版本变化通知订阅者。`get` 不把旧值当成功结果返回：只有发生 `NetworkError`（离线/请求未能到达服务端）时才回退到本地最近一次缓存值；没有缓存则原样抛出 `NetworkError`。401/403/429/5xx、`CidDeletedError` 等其他错误绝不由缓存掩盖，缓存也从不用于写路径。
+- **`getSWR` 是唯一的 stale-while-revalidate 读取**：有缓存时立即返回该值（不等待网络），同时在后台刷新、失败静默保留缓存，新值经 `subscribe` 分发；因此它可能返回旧值，应用需要自行接受这一点。没有缓存时行为与 `get` 相同（等网络）。其他读写 API 均不提供 stale 返回值，缓存只是不影响契约的内部优化。
+- **离线的语义是「两个都不变」**：断线期间网关上的值和当前凭据都被视为冻结；SDK 不设 TTL、最大 age、在线校验次数或其它时间/次数熔断。`get` 在断网时有缓存就一直回退该缓存，无缓存抛 `NetworkError`；每次 `getSWR` 调用都会在返回缓存后重新静默尝试刷新。重连后下一次 `get`/条件读以服务端当前版本对账：相同则保留，新版本则替换并通知订阅者；离线写入不在 p1 范围，只读缓存不会把离线期间的本地变更伪装成已同步。
 - `delete` 对已不存在的 slot（`slot_not_found`）按幂等成功处理；`cid_not_found` 仍抛 `CidDeletedError`。
+
+### 缓存、容量与隔离
+
+- 缓存是 IndexedDB 中按 **`(存储作用域, tab)`** 分区的本地副本。作用域沿用 SDK 现有的客户端隔离规则：显式 `clientId` 时为 `clientId + cid`，动态注册时为网关 origin + cid + redirectUri；不同 cid 的同名 slot 不共享缓存。每个新标签页在 `sessionStorage` 中持久化自己的随机 tab id，因此同源不同标签页各有独立缓存、互不读取对方的本地值（浏览器「复制标签页」会连同 `sessionStorage` 复制，属于同一分区的共驻实例）。`sessionStorage` 不可用时退化为当前页面模块内共享的随机 id；同一页面中同一存储作用域的多个实例仍共用一份缓存。
+- 同一标签页、同一存储作用域内共驻的多个实例（以及被复制的标签页）共享**同一份缓存值视图**：任一实例 `get`/`getSWR`/写入/删除/刷新成功的值都会更新它，另一个实例随后的 `get` 回退或 `getSWR` 读到的是这份共享视图的最新值，而不是各自冻结的旧副本；写入后等待该实例的写 Promise 完成即可看到共享更新。各实例仍有独立的内存投递账本与订阅回调（一个实例的 `subscribe` 不会收到另一个实例的操作通知；跨标签页的同一 slot 通过各自在线读取/变更流对账）。
+- `cache.maxEntries`（默认 **256**）是保留的 slot 条目总数上限，`cache.maxBytes`（默认 **32 MiB**）是 `value` 与 `checkpointValue` 字节数之和的上限；二者可分别设置，均是硬上限，负数或非安全整数在构造时抛 `invalid_options`。任一限制达到后按**最近使用**（`get`/`put` 会刷新使用时间，`getSWR` 命中同样算使用）淘汰最久未用的条目，直到同时满足两个上限——不是按 `updated_at` 的年龄淘汰，也不存在时间 TTL。单个新条目本身超过 `maxBytes` 时也会被立即淘汰。上限统计的是逻辑 payload 字节，不含键名、版本等 IndexedDB 元数据开销；`maxEntries: 0` 或 `maxBytes: 0` 禁用保留，等价于没有可用缓存。
+- 淘汰/清除/缓存不可用都是缓存侧的静默降级：在线 `get`/写/订阅仍正常，`get` 的重试与通知由实例自己的版本账本决定，不因缓存被淘汰或清空而重复投递已通知过的旧版本；全新的实例即使直接拿到一个预填缓存，也与空缓存实例一样投递首次真实结果/删除。只有确实需要缓存才能满足的离线回退（无缓存 → `NetworkError`）或显式 `getSWR` 的即时返回会随缓存是否存在而不同。
+- 缓存淘汰与清除不会改变版本比较规则；`get` 的缓存回退只返回最近一次确认过的副本，版本号仍以 `(incarnation, version)` 判断。
 
 ### 条件写
 
 `putConditional` / `deleteConditional` 把「读当前值 → 回调 → 带前提写/删」封装成乐观循环，**任何参数、返回值、回调参数里都不出现 version**：
 
-1. 每次迭代用**网络 GET**（绕过 stale-while-revalidate 缓存）读取当前值；slot 不存在时 `old = null`。读取本身不通知订阅者、不更新缓存。
+1. 每次迭代用**网络 GET**读取当前值（`get` 也如此，不经过 `getSWR` 的旧值短路）；slot 不存在时 `old = null`。读取本身不通知订阅者、不更新缓存。
 2. 调用 `merge(old, attempts)` 或 `predicate(old, attempts)`：
    - `merge`：返回新值（string 自动 UTF-8；写成功前不会落缓存）。
    - `predicate`：返回 `true` 删除；返回 `false` 则**退避后重读重判**（`attempts` 不变）；这个循环没有次数上限，需要停止时在回调里抛 `ConvergedError`。
@@ -140,7 +152,26 @@ interface Policy {                 // 策略 spec v1 JSON 直映射
 on('offline' | 'online' | 'scope-denied' | 'cid-deleted' | 'auth-expired', cb)
 ```
 
-- `auth-expired`：refresh 被 OAuth 明确拒绝时，SDK 清 token + IndexedDB 值缓存，`auth.status` 转 `anonymous` 后发出；纯网络失败不清。注入模式下 401 只发事件，不清 token/缓存，交宿主应用重签。
+- `auth-expired`：refresh 被 OAuth **明确拒绝**（HTTP 4xx，`408` 超时与 `429` 限流除外）时，SDK 清 token 与当前存储作用域在所有标签页的 IndexedDB 值缓存，`auth.status` 转 `anonymous` 后发出。纯网络错误、`408`、`429` 与 5xx 只表示这次刷新没成功，不代表授权失效：凭据和缓存都不清，后续按原有重试/下次请求再刷新。注入模式下 401 只发事件，不清 token/缓存，交宿主应用重签。
+
+### 缓存清理矩阵
+
+下表列出每个生命周期事件对**当前存储作用域**的本地值缓存做什么；清理是整个作用域的多标签页分区一起清，不只是发起事件的实例。
+
+| 事件 | 缓存 | 凭据 / 可见状态 |
+| --- | --- | --- |
+| `auth.logout()` | **清**：删除本作用域所有 tab 分区（及历史单区），随后本地 token/PKCE 已不存在 | 转 `anonymous`；不删动态注册，不发 `auth-expired`。失败/网络不可用不影响本地退出 |
+| refresh 被 OAuth 明确拒绝（4xx，除 `408`/`429`） | **清**：清本作用域所有 tab 分区 | 清本地 token，`auth.status='anonymous'` 后发 `auth-expired` |
+| refresh 网络失败、超时、`408`、`429`、5xx | **不清** | 保留 token 与缓存，等待重试；不误报 `auth-expired` |
+| `cid` 改变 | **不按全局清理，但也不复用**：cid 是构造参数、实例不可变；用新 cid 构造即进入不同的存储作用域和缓存分区，旧 cid 的值永远不会被新 cid 读到。旧 cid 的分区留待旧实例的 logout / `cid_not_found` / 要求失效的操作清理，旧实例若仍在运行也不受影响 | 新实例独立认证/订阅；不会把旧 cid 的缓存当新 cid 数据返回 |
+| 任一请求（读/写/list/policy/订阅/流）收到 `cid_not_found` | **清**：将该 404 转成 `CidDeletedError` 前，先清本作用域所有 tab 分区 | 发一次 `cid-deleted`（带 `CidDeletedError`）；数据方法以 `CidDeletedError` 拒绝。缓存清除后该错误仍保持原类型，不因无缓存变成别的错误 |
+| 注入模式收到 401 | **不清** | 只发 `auth-expired`（宿主提供/重签的 token 与缓存由宿主负责）；`auth.login()`/`logout()` 在注入模式不可用（`injected_tokens`）。重签后由宿主创建/注入新的访问凭据 |
+| 账户被删除 | **清**（通过下列服务端凭据失效路径）：服务端删除账户同时撤销所有 token/session，下一次访问 401 → refresh 被拒 → 按上表清 token+缓存并发 `auth-expired`；若发现 cid 已不存在则按 `cid_not_found` 清理并发 `cid-deleted` | 没有专门的账户删除事件；最终本地状态为匿名。注入模式按上一行只发事件、不碰缓存 |
+| 密码被修改/重置 | **清**（通过服务端凭据失效路径）：服务端撤销该用户所有 token，下一次访问 401 → refresh 被拒 → 清 token+缓存并发 `auth-expired` | 同上，没有单独的密码事件；若 access token 仍有效则不凭猜测清缓存，直到服务端明确拒绝 |
+| 离线/在线 | **不清**；在线重新对账，离线可按上面读取规则回退 | 服务端与凭据视为冻结；见 §3 离线说明 |
+| 403 `insufficient_scope` | **不清**（只校验权限并抛 `ScopeDeniedError`/发 `scope-denied`） | 不把权限错误伪装成缓存命中；需要应用重新授权 |
+
+`403` 与 `CidDeletedError` 的清理口径不同：前者只表示当前授权不足，不清已经合法的本地副本；后者表示命名空间已不存在，必须清缓存后再报 `CidDeletedError`。`auth.logout()` 只清缓存、token 与 PKCE，保留 `slotsync.registration.<scope>`，所以再次 `login()` 会复用注册；`cid` 变化和所有缓存清理都不会删除注册记录。
 - 错误形态：**typed error 类 hierarchy**——基类 `SlotSyncError`，每类一个子类，`instanceof` 分流；子类可带专属字段：
   - `ScopeDeniedError`（403 insufficient_scope，提示重新授权）
   - `CidDeletedError`（cid 已删，提示重新 OAuth 授权）

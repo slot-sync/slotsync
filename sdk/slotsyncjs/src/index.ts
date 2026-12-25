@@ -1,10 +1,11 @@
 import { AuthManager } from './auth.js';
 import type { AuthStatus } from './auth.js';
-import { SlotCache, cacheDatabaseName } from './cache.js';
+import { SlotCache, cacheDatabaseName, getCacheTabId } from './cache.js';
 import { DataApi } from './data.js';
 import { EventBus } from './events.js';
 import type { SlotSyncEventName, SlotSyncListener } from './events.js';
 import { SlotSyncError } from './errors.js';
+import type { CidDeletedError } from './errors.js';
 import { HttpClient } from './http.js';
 import { mergePolicy } from './policy-config.js';
 import { clientStorageScope } from './scope.js';
@@ -20,6 +21,7 @@ import type {
 
 export * from './errors.js';
 export type {
+  CacheOptions,
   Policy,
   PolicyConfig,
   PolicyRetention,
@@ -43,6 +45,8 @@ export interface SlotSync {
     readonly status: AuthStatus;
   };
   get(sid: string): Promise<Uint8Array | null>;
+  /** Explicit stale-while-revalidate read; unlike get(), may return a cached value. */
+  getSWR(sid: string): Promise<Uint8Array | null>;
   put(sid: string, value: SlotValue): Promise<void>;
   delete(sid: string): Promise<void>;
   putConditional(
@@ -128,7 +132,10 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     cid: options.cid,
     redirectUri: options.redirectUri,
   });
-  const cache = new SlotCache(cacheDatabaseName(storageScope));
+  const cache = new SlotCache(cacheDatabaseName(storageScope, getCacheTabId()), {
+    ...options.cache,
+    scope: storageScope,
+  });
 
   const injected =
     options.accessToken !== undefined
@@ -150,6 +157,14 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     injected,
   });
 
+  let cidDeletedReported = false;
+  const handleCidDeleted = async (error: CidDeletedError) => {
+    await cache.clearScope().catch(() => undefined);
+    if (cidDeletedReported) return;
+    cidDeletedReported = true;
+    events.emit('cid-deleted', error);
+  };
+
   const http = new HttpClient({
     baseUrl,
     cid: options.cid,
@@ -157,13 +172,19 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     refreshAccessToken: () => auth.refreshAccessToken(),
     isInjected: injected !== undefined,
     onScopeDenied: (error) => events.emit('scope-denied', error),
-    onCidDeleted: (error) => events.emit('cid-deleted', error),
+    onCidDeleted: handleCidDeleted,
     onInjectedAuthRejected: (error) => events.emit('auth-expired', error),
   });
 
   const subscriptions = new Subscriptions();
   const data = new DataApi(http, cache, (sid, value) => subscriptions.dispatch(sid, value));
-  const sync = new SyncEngine({ data, subscriptions, events, pollInterval });
+  const sync = new SyncEngine({
+    data,
+    subscriptions,
+    events,
+    pollInterval,
+    onCidDeleted: handleCidDeleted,
+  });
 
   return {
     auth: {
@@ -174,6 +195,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
       },
     },
     get: (sid) => data.get(sid),
+    getSWR: (sid) => data.getSWR(sid),
     put: (sid, value) => data.put(sid, value),
     delete: (sid) => data.delete(sid),
     putConditional: (sid, merge, options) => data.putConditional(sid, merge, options),

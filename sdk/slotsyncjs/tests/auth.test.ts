@@ -179,6 +179,124 @@ describe('AuthManager', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('logout clears all cache partitions for the scope instead of only this tab', async () => {
+    const { localStorage } = installWindow();
+    localStorage.setItem(
+      'slotsync.token.client.cid',
+      JSON.stringify({ accessToken: 'access', refreshToken: 'refresh' }),
+    );
+    const cache = {
+      clear: vi.fn(async () => undefined),
+      clearScope: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 200 })));
+    const auth = makeAuth({ cache: cache as unknown as SlotCache });
+
+    await auth.logout();
+
+    expect(cache.clearScope).toHaveBeenCalledOnce();
+    expect(cache.clear).not.toHaveBeenCalled();
+  });
+
+  it('a server-rejected refresh clears the cache and tokens before auth-expired', async () => {
+    const { localStorage } = installWindow();
+    localStorage.setItem(
+      'slotsync.token.client.cid',
+      JSON.stringify({ accessToken: 'access', refreshToken: 'refresh' }),
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ error: 'invalid_grant', error_description: 'revoked refresh token' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    const events = new EventBus();
+    const expired = vi.fn();
+    events.on('auth-expired', expired);
+    const cache = {
+      clear: vi.fn(async () => undefined),
+      clearScope: vi.fn(async () => undefined),
+    };
+    const auth = makeAuth({ cache: cache as unknown as SlotCache, events });
+
+    expect(await auth.refreshAccessToken()).toBe(false);
+
+    expect(cache.clearScope).toHaveBeenCalledOnce();
+    expect(cache.clear).not.toHaveBeenCalled();
+    expect(auth.status).toBe('anonymous');
+    expect(localStorage.getItem('slotsync.token.client.cid')).toBeNull();
+    expect(expired).toHaveBeenCalledOnce();
+  });
+
+  it('a network failure while refreshing keeps tokens and cached values', async () => {
+    const { localStorage } = installWindow();
+    localStorage.setItem(
+      'slotsync.token.client.cid',
+      JSON.stringify({ accessToken: 'access', refreshToken: 'refresh' }),
+    );
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    const events = new EventBus();
+    const expired = vi.fn();
+    events.on('auth-expired', expired);
+    const cache = {
+      clear: vi.fn(async () => undefined),
+      clearScope: vi.fn(async () => undefined),
+    };
+    const auth = makeAuth({ cache: cache as unknown as SlotCache, events });
+
+    await expect(auth.refreshAccessToken()).rejects.toBeInstanceOf(NetworkError);
+
+    expect(cache.clearScope).not.toHaveBeenCalled();
+    expect(cache.clear).not.toHaveBeenCalled();
+    expect(auth.status).toBe('authenticated');
+    expect(expired).not.toHaveBeenCalled();
+    expect(localStorage.getItem('slotsync.token.client.cid')).toContain('refresh');
+  });
+
+  it('a transient refresh error is not treated as a rejected session', async () => {
+    installWindow().localStorage.setItem(
+      'slotsync.token.client.cid',
+      JSON.stringify({ accessToken: 'access', refreshToken: 'refresh' }),
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('busy', { status: 503, statusText: 'Unavailable' })),
+    );
+    const events = new EventBus();
+    const expired = vi.fn();
+    events.on('auth-expired', expired);
+    const cache = {
+      clear: vi.fn(async () => undefined),
+      clearScope: vi.fn(async () => undefined),
+    };
+    const auth = makeAuth({ cache: cache as unknown as SlotCache, events });
+
+    await expect(auth.refreshAccessToken()).rejects.toMatchObject({ status: 503 });
+
+    expect(cache.clearScope).not.toHaveBeenCalled();
+    expect(auth.status).toBe('authenticated');
+    expect(expired).not.toHaveBeenCalled();
+  });
+
+  it('injected mode never clears its host-managed cache', async () => {
+    const cache = {
+      clear: vi.fn(async () => undefined),
+      clearScope: vi.fn(async () => undefined),
+    };
+    const auth = makeAuth({
+      cache: cache as unknown as SlotCache,
+      injected: { accessToken: 'token', expiresAt: Date.now() - 1_000 },
+    });
+
+    expect(await auth.refreshAccessToken()).toBe(false);
+    await expect(auth.logout()).rejects.toMatchObject({ code: 'injected_tokens' });
+    expect(cache.clearScope).not.toHaveBeenCalled();
+    expect(cache.clear).not.toHaveBeenCalled();
+  });
+
   it('uses an explicit clientId verbatim without calling the registration endpoint', async () => {
     const { calls, localStorage } = installWindow();
     const fetchMock = vi.fn();
@@ -563,7 +681,7 @@ describe('AuthManager token refresh lifecycle', () => {
     expect(expired).toHaveLength(1);
   });
 
-  it('falls back to the HTTP status text when a failed refresh has no JSON body', async () => {
+  it('falls back to the HTTP status text when a rejected refresh has no JSON body', async () => {
     const { localStorage } = installWindow();
     const scope = 'client.cid';
     seedTokens(localStorage, scope, {
@@ -572,7 +690,7 @@ describe('AuthManager token refresh lifecycle', () => {
       expiresAt: Date.now() - 1_000,
     });
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response('unavailable', { status: 503, statusText: 'Service Unavailable' }),
+      new Response('unavailable', { status: 400, statusText: 'Bad Request' }),
     );
     vi.stubGlobal('fetch', fetchMock);
     const events = new EventBus();
@@ -586,7 +704,7 @@ describe('AuthManager token refresh lifecycle', () => {
     expect(expired[0]).toMatchObject({
       code: 'auth_expired',
       status: 401,
-      message: 'Service Unavailable',
+      message: 'Bad Request',
     });
     expect(auth.status).toBe('anonymous');
   });

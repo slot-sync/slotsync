@@ -147,7 +147,7 @@ describe('DataApi cache and refresh semantics', () => {
     expect(decode(cache.map.get('a')?.value ?? null)).toBe('old');
   });
 
-  it('does not dispatch when a fetched value has the cached version, but updates the cache', async () => {
+  it('dispatches a fetched value even when the cache already has its version', async () => {
     const http = fakeHttp();
     const { cache, data, dispatched } = makeData(http);
     cache.map.set('a', cached('a', 'before', 2));
@@ -156,7 +156,9 @@ describe('DataApi cache and refresh semantics', () => {
     const refreshed = await data.refreshSlot('a');
 
     expect(http.getSlot).toHaveBeenCalledWith('a', '1:2');
-    expect(dispatched).toEqual([]);
+    // A prefilled cache is not a delivery ledger: this fresh instance has
+    // never told its subscribers about the slot, so the network result wins.
+    expect(dispatched).toEqual([['a', 'after']]);
     expect(refreshed?.version).toEqual({ incarnation: 1, version: 2 });
     expect(decode(cache.map.get('a')?.value ?? null)).toBe('after');
   });
@@ -184,7 +186,7 @@ describe('DataApi cache and refresh semantics', () => {
     expect(http.getSlot).toHaveBeenCalledTimes(2);
   });
 
-  it('deletes a stale cache entry and dispatches null when the slot is gone', async () => {
+  it('deletes a stale cache entry without dispatching when the slot is gone', async () => {
     const http = fakeHttp();
     const { cache, data, dispatched } = makeData(http);
     cache.map.set('a', cached('a', 'stale', 1));
@@ -194,7 +196,8 @@ describe('DataApi cache and refresh semantics', () => {
 
     expect(refreshed).toBeNull();
     expect(cache.map.has('a')).toBe(false);
-    expect(dispatched).toEqual([['a', null]]);
+    // A cache entry alone does not mean this instance ever delivered a value.
+    expect(dispatched).toEqual([]);
   });
 
   it('returns null without dispatching when an uncached slot is absent', async () => {
@@ -293,7 +296,7 @@ describe('DataApi cache and refresh semantics', () => {
     await expect(data.localSlots()).resolves.toEqual([]);
   });
 
-  it('dropLocal removes a cached slot, dispatches null, and ignores absent slots', async () => {
+  it('dropLocal removes cached data and reports every first deletion', async () => {
     const http = fakeHttp();
     const { cache, data, dispatched } = makeData(http);
     cache.map.set('a', cached('a', 'a', 1));
@@ -302,7 +305,12 @@ describe('DataApi cache and refresh semantics', () => {
     await data.dropLocal('missing');
 
     expect(cache.map.has('a')).toBe(false);
-    expect(dispatched).toEqual([['a', null]]);
+    // Whether a cached value happened to exist cannot decide whether this
+    // fresh instance observes the stream deletion.
+    expect(dispatched).toEqual([
+      ['a', null],
+      ['missing', null],
+    ]);
     expect(http.deleteSlot).not.toHaveBeenCalled();
   });
 
@@ -368,7 +376,7 @@ describe('DataApi delta reads', () => {
     );
   }
 
-  it('keeps the cached entry and does not dispatch when a patch is not modified', async () => {
+  it('dispatches the cached value when a patch is not modified but this instance never delivered it', async () => {
     const http = fakeHttp();
     const { cache, data, dispatched } = makeData(http);
     seedCheckpoint(cache);
@@ -382,7 +390,7 @@ describe('DataApi delta reads', () => {
       { incarnation: 1, version: 1 },
     );
     expect(http.getSlot).not.toHaveBeenCalled();
-    expect(dispatched).toEqual([]);
+    expect(dispatched).toEqual([['a', 'base-value']]);
     expect(entry).toBe(cache.map.get('a'));
   });
 
