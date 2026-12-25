@@ -7,12 +7,12 @@
 
 - **网关兼 OAuth server**，由 Spring Boot 4 + Spring Security + Spring Authorization Server 托管：授权码/PKCE/token 端点均为框架实现，不手搓登录态。
 - **两层 client 概念**：
-  - **OAuth client**：public client（无 secret，`token_endpoint_auth_method=none`）。两种来源：**预注册**（yaml `slotsync.oauth.clients[]`，第一方应用如 WebUI）与**动态注册**（RFC 7591，`POST /oauth2/register`，CLI 等非浏览器运行时首次启动自助登记，见 §2.1）。
+  - **OAuth client**：public client（无 secret，`token_endpoint_auth_method=none`）。两种来源：**预注册**（yaml `slotsync.oauth.clients[]`，第一方应用如 WebUI）与**动态注册**（RFC 7591，`POST /oauth2/register`，未传 `clientId` 的 slotsyncjs SDK 等 public client 首次登录前自助登记，见 §2.1）。
   - **cid（client namespace）**：应用传给 SDK 的唯一 id，数据寻址与授权粒度（见 §3 scope）。
 - **enduser 登录跳转 Gateway WebUI**：authorize → 未登录则跳 WebUI 登录页（授权请求上下文由 `OAuth2AuthorizationService`（JDBC，MySQL 控制面库）托管，TTL 默认 15min）→ 认证/授权确认 → 回跳 client 带 code。
 - **授权确认时同步创建新 cid**：请求的 cid 尚不存在也可授出 scope；用户在确认页勾选同意即同步创建该 cid（注册原子携带完整策略 JSON，服务端不预设初值）。WebUI 此时持会话，创建走控制面会话认证通道；SDK 拿到 token 时 cid 已存在，不持有注册权限。
 - **已登记的 cid 不重复创建**：确认上下文按当前用户自己的 client 登记表标出每个 cid 是"新建"还是"已登记"（`permission.existing`）。已登记的 cid **沿用已保存的策略**（本次授权不改动策略，页面不提供策略编辑入口）；只有未登记的 cid 才用确认后的策略 JSON 原子注册。
-- **策略经 authorize 扩展参数传递**：SDK 将完整策略 JSON 编码为 authorize 的扩展 query 参数 `policy`（base64url(JSON)，RFC 6749 允许扩展参数，框架透传）；WebUI 确认页解析预填，用户可修改后提交，注册时携带的是**用户确认后的策略**。与 p2+ 配置预填 URL 同一套编码。
+- **策略经 authorize 扩展参数传递**：SDK 将完整策略 JSON 编码为 authorize 的扩展 query 参数 `policy`（base64url(JSON)，RFC 6749 允许扩展参数，框架透传）；WebUI 确认页解析预填，用户可修改后提交，注册时携带的是**用户确认后的策略**。与 #31 的配置预填 URL 使用同一套编码。
 - 授权类型：**授权码 + PKCE**（S256，必须）。无密码模式、无隐式流。
 
 ## 2. 端点
@@ -40,7 +40,7 @@ OIDC 与现有 OAuth 流的关系：
 
 ### 2.1 动态注册（RFC 7591）
 
-CLI 等非浏览器运行时第一次启动时没有 client_id 可填，预注册表也不可能预知；`POST /oauth2/register` 让它们自助登记一个 public client。登记出来的 client 与 yaml 预注册 client 在后续流程里**完全等价**：同样 PKCE、同样确认页、同样 scope 校验与 refresh 轮换。
+第一次接入、尚未预注册的 public client（例如默认未传 `clientId` 的 slotsyncjs SDK）没有 `client_id` 可填，预注册表也不可能预知；`POST /oauth2/register` 让它们自助登记一个 public client。登记出来的 client 与 yaml 预注册 client 在后续流程里**完全等价**：同样 PKCE、同样确认页、同样 scope 校验与 refresh 轮换。
 
 请求（`application/json`）：
 

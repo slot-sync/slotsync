@@ -48,6 +48,8 @@ import org.springframework.security.oauth2.server.authorization.token.OAuth2Acce
 import org.springframework.security.oauth2.server.authorization.token.OAuth2TokenGenerator;
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
@@ -57,6 +59,8 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import top.bcw2.slotsync.config.SecurityConfig;
+import top.bcw2.slotsync.cp.session.SessionService;
+import top.bcw2.slotsync.cp.session.SessionTouchFilter;
 
 /// OAuth server 装配：`/oauth2/*` 四个框架端点 + 确认页 + 动态注册端点 + 相关 bean。
 ///
@@ -64,7 +68,8 @@ import top.bcw2.slotsync.config.SecurityConfig;
 /// `GET /oauth2/consent` 与 `POST /oauth2/register`，认证策略沿用表单登录（未登录 → `/login`）。
 /// 数据面 `/dp/**` 的 bearer 校验与 cid scope 在 `SecurityConfig` 的链 1。
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties({OAuthProperties.class, RateLimitProperties.class, QuotaProperties.class,
+@EnableConfigurationProperties({OAuthProperties.class, RateLimitProperties.class, CpRateLimitProperties.class,
+        QuotaProperties.class,
         CorsProperties.class, ClientRegistrationProperties.class})
 public class OAuthServerConfiguration {
 
@@ -198,7 +203,8 @@ public class OAuthServerConfiguration {
             OAuth2TokenGenerator<?> tokenGenerator,
             AuthorizationServerSettings authorizationServerSettings,
             ClientRegistrationProperties registration,
-            CorsConfigurationSource corsConfigurationSource) throws Exception {
+            CorsConfigurationSource corsConfigurationSource,
+            SessionService sessions) throws Exception {
         OAuth2AuthorizationServerConfigurer configurer = new OAuth2AuthorizationServerConfigurer();
         RequestMatcher endpoints = configurer.getEndpointsMatcher();
         RequestMatcher consentPage = PathPatternRequestMatcher.withDefaults().matcher("/oauth2/consent");
@@ -248,7 +254,10 @@ public class OAuthServerConfiguration {
                 // CSRF 令牌来源显式钉住：请求头 X-CSRF-TOKEN 优先，其次表单参数 _csrf
                 // （WebUI 的 XHR 走请求头，服务端直出页面走表单参数）。
                 .csrf(csrf -> csrf.ignoringRequestMatchers(csrfExemptEndpoints())
-                        .csrfTokenRequestHandler(CsrfTokens.requestHandler()))
+                        .csrfTokenRequestHandler(CsrfTokens.requestHandler())
+                        // 多实例：令牌放 Cookie 而不是实例本地 HttpSession，确认页在任一实例都能通过校验。
+                        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))
+                .addFilterAfter(new SessionTouchFilter(sessions), SecurityContextHolderFilter.class)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .exceptionHandling(exceptions -> exceptions
                         // 浏览器导航：跳 WebUI 登录页，并带上 continue（原授权请求）。

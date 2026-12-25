@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, requestJson } from '../src/lib/api.js';
+import { ApiError, requestBytes, requestJson } from '../src/lib/api.js';
 
 interface Call {
   url: string;
@@ -12,6 +12,18 @@ function mockResponse(status: number, body: string): Response {
     status,
     json: async () => JSON.parse(body) as unknown,
     text: async () => body,
+  } as unknown as Response;
+}
+
+function mockBytesResponse(status: number, bytes: Uint8Array): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => {
+      throw new SyntaxError('not json');
+    },
+    text: async () => '',
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
   } as unknown as Response;
 }
 
@@ -72,5 +84,42 @@ describe('requestJson', () => {
     const error = await requestJson<void>('/api/test').catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ status: 502, code: 'unknown_error', message: '请求失败（HTTP 502）' });
+  });
+});
+
+describe('requestBytes', () => {
+  it('reads raw response bytes with the control-plane session', async () => {
+    const bytes = new Uint8Array([0, 1, 127, 128, 255]);
+    const calls = stubFetch(mockBytesResponse(200, bytes));
+    const result = await requestBytes('/cp/v1/value', { headers: { 'X-Test': 'yes' } });
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(Array.from(result)).toEqual([0, 1, 127, 128, 255]);
+    expect(calls[0].url).toBe('/cp/v1/value');
+    expect(calls[0].init.method).toBe('GET');
+    expect(calls[0].init.credentials).toBe('same-origin');
+    expect(calls[0].init.headers).toEqual({
+      Accept: 'application/octet-stream',
+      'X-Test': 'yes',
+    });
+  });
+
+  it('turns 410 gone responses into ApiError', async () => {
+    stubFetch(
+      mockResponse(410, JSON.stringify({ error: 'gone', message: 'version content has been reclaimed' })),
+    );
+    const error = await requestBytes('/cp/v1/value').catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 410,
+      code: 'gone',
+      message: 'version content has been reclaimed',
+    });
+  });
+
+  it('turns 404 responses into ApiError', async () => {
+    stubFetch(mockResponse(404, JSON.stringify({ error: 'not_found', message: 'version not found' })));
+    const error = await requestBytes('/cp/v1/value').catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 404, code: 'not_found' });
   });
 });

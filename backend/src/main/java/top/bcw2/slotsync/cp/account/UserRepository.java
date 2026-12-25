@@ -19,7 +19,7 @@ public class UserRepository {
 
     private static final String SELECT_COLUMNS =
             "SELECT id, email, password_hash, created_at, email_verified, email_verified_at, "
-                    + "totp_secret, totp_activated_at FROM app_user ";
+                    + "totp_secret, totp_activated_at, is_admin FROM app_user ";
 
     private static final RowMapper<UserAccount> ROW_MAPPER = (rs, rowNum) -> new UserAccount(
             rs.getString("id"),
@@ -29,7 +29,8 @@ public class UserRepository {
             rs.getBoolean("email_verified"),
             timestampToInstant(rs.getTimestamp("email_verified_at")),
             new UserAccount.TotpState(rs.getString("totp_secret"),
-                    timestampToInstant(rs.getTimestamp("totp_activated_at"))));
+                    timestampToInstant(rs.getTimestamp("totp_activated_at"))),
+            rs.getBoolean("is_admin"));
 
     private final JdbcTemplate jdbc;
 
@@ -54,11 +55,44 @@ public class UserRepository {
 
     public void insert(UserAccount account) {
         jdbc.update("INSERT INTO app_user (id, email, email_normalized, password_hash, created_at, "
-                        + "email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        + "email_verified, email_verified_at, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 account.id(), account.email(), account.email().toLowerCase(Locale.ROOT),
                 account.passwordHash(), Timestamp.from(account.createdAt()),
                 account.emailVerified(),
-                account.emailVerifiedAt() == null ? null : Timestamp.from(account.emailVerifiedAt()));
+                account.emailVerifiedAt() == null ? null : Timestamp.from(account.emailVerifiedAt()),
+                account.isAdmin());
+    }
+
+    /// 认领「实例首位管理员」：instance_state 的单例行不存在时插入成功（返回 1）。
+    ///
+    /// 并发注册由主键冲突串行化：后到的事务会等先到的事务提交，然后返回 0。
+    /// 必须与账号插入处于同一个控制面事务里——插入失败（如邮箱重复）时认领一并回滚。
+    ///
+    /// 用 `INSERT IGNORE` 而不是 `ON DUPLICATE KEY UPDATE id = id`：连接默认带
+    /// CLIENT_FOUND_ROWS 时后者对「重复且不改值」也返回 1，会把每一位新用户都当成首位管理员。
+    public int claimFirstRegistration() {
+        return jdbc.update("INSERT IGNORE INTO instance_state (id) VALUES (1)");
+    }
+
+    public void recordFirstAdmin(String userId) {
+        jdbc.update("UPDATE instance_state SET first_admin_user_id = ? WHERE id = 1", userId);
+    }
+
+    /// 锁住全部管理员行并返回其 id（调用方必须在控制面事务内使用）。
+    /// 用于「不能删掉/降级最后一位管理员」的并发安全判定：锁住后当前读，别人再提交也看得到。
+    public List<String> lockAdminIds() {
+        return jdbc.queryForList("SELECT id FROM app_user WHERE is_admin = true FOR UPDATE", String.class);
+    }
+
+    public void updateAdmin(String id, boolean admin) {
+        jdbc.update("UPDATE app_user SET is_admin = ? WHERE id = ?", admin, id);
+    }
+
+    /// 管理端点的实时角色判定：不信任会话里登录时留存的权利，降级立即生效。
+    public boolean isAdmin(String id) {
+        List<Boolean> rows = jdbc.query("SELECT is_admin FROM app_user WHERE id = ?",
+                (rs, rowNum) -> rs.getBoolean(1), id);
+        return !rows.isEmpty() && Boolean.TRUE.equals(rows.get(0));
     }
 
     public void updatePassword(String id, String passwordHash) {

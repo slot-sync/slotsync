@@ -30,4 +30,9 @@ public class SlotBytesUsage implements UserByteUsage {
     public long usedBytes(String username) {
         return this.storage.totalBytes(username);
     }
+
+    @Override
+    public long usedCidBytes(String username, String cid) {
+        return this.storage.totalBytes(username, cid);
+    }
 }

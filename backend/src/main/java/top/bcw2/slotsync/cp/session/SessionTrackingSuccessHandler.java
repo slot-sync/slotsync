@@ -24,7 +24,7 @@ public final class SessionTrackingSuccessHandler extends SavedRequestAwareAuthen
     @Override
     public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response,
             Authentication authentication) throws ServletException, IOException {
-        this.sessions.track(request, authentication.getName());
+        this.sessions.track(request, response, authentication.getName());
         super.onAuthenticationSuccess(request, response, authentication);
     }
 
