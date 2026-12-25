@@ -23,6 +23,7 @@
     type Usage,
   } from '../lib/control.js';
   import AccountPanel from './AccountPanel.svelte';
+  import AdminPanel from './AdminPanel.svelte';
   import EmailVerificationModal from './EmailVerificationModal.svelte';
   import OverviewPanel from './OverviewPanel.svelte';
   import SessionsPanel from './SessionsPanel.svelte';
@@ -30,7 +31,7 @@
   import SpacesPanel from './SpacesPanel.svelte';
   import TokensPanel from './TokensPanel.svelte';
 
-  type Tab = 'overview' | 'spaces' | 'slots' | 'tokens' | 'sessions' | 'account';
+  type Tab = 'overview' | 'spaces' | 'slots' | 'tokens' | 'sessions' | 'account' | 'admin';
 
   const TABS: Array<{ id: Tab; label: string }> = [
     { id: 'overview', label: '概览' },
@@ -39,6 +40,7 @@
     { id: 'tokens', label: '设备令牌' },
     { id: 'sessions', label: '登录会话' },
     { id: 'account', label: '账号' },
+    { id: 'admin', label: '实例管理' },
   ];
   const TAB_KEY = 'slotsync.dashboard.tab';
 
@@ -69,6 +71,8 @@
   // 待验证账号的 `/cp/v1/account/me` 会 403，拿不到 `account`；用登录时带过来的
   // 邮箱渲染验证界面，避免落到空白控制台。
   let pendingEmail = $state<string | null>(readPendingVerification()?.email ?? null);
+  // 管理入口只对管理员显示；真正的权限强制在后端（非管理员直连 /cp/v1/admin/** 得到 403）。
+  let visibleTabs = $derived(TABS.filter((item) => item.id !== 'admin' || account?.is_admin === true));
 
   onMount(() => {
     void refresh(true);
@@ -129,6 +133,7 @@
       account = me;
       pendingEmail = null;
       clearPendingVerification();
+      if (tab === 'admin' && !me.is_admin) selectTab('overview');
       if (!me.email_verified) {
         verificationOpen = true;
         resourcesLoaded = false;
@@ -245,7 +250,7 @@
   {:else if account}
     <div class="dashboard__layout">
       <nav class="dashboard__nav" aria-label="控制台导航">
-        {#each TABS as item (item.id)}
+        {#each visibleTabs as item (item.id)}
           <button
             class:active={tab === item.id}
             type="button"
@@ -299,6 +304,12 @@
           {/if}
         {:else if tab === 'account'}
           <AccountPanel {account} onChanged={() => refresh()} onError={reportAccountError} />
+        {:else if tab === 'admin' && account.is_admin}
+          {#if account.email_verified}
+            <AdminPanel onChanged={() => refresh()} onError={reportError} />
+          {:else}
+            <section class="panel-card"><p class="muted">验证邮箱后可管理实例。</p></section>
+          {/if}
         {/if}
       </main>
     </div>

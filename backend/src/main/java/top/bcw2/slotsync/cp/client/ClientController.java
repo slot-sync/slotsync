@@ -20,7 +20,7 @@ import top.bcw2.slotsync.common.Page;
 import top.bcw2.slotsync.common.PageResponse;
 import top.bcw2.slotsync.cp.AccountPrincipal;
 import top.bcw2.slotsync.cp.Pagination;
-import top.bcw2.slotsync.oauth.QuotaProperties;
+import top.bcw2.slotsync.oauth.QuotaLimits;
 import top.bcw2.slotsync.oauth.UserByteUsage;
 import top.bcw2.slotsync.storage.SlotMeta;
 import top.bcw2.slotsync.storage.SlotPage;
@@ -34,11 +34,11 @@ public class ClientController {
 
     private final ClientService clients;
 
-    private final QuotaProperties quota;
+    private final QuotaLimits quota;
 
     private final UserByteUsage usage;
 
-    public ClientController(ClientService clients, QuotaProperties quota, UserByteUsage usage) {
+    public ClientController(ClientService clients, QuotaLimits quota, UserByteUsage usage) {
         this.clients = clients;
         this.quota = quota;
         this.usage = usage;
@@ -104,7 +104,7 @@ public class ClientController {
     @GetMapping("/usage")
     public UsageResponse usage() {
         String userId = AccountPrincipal.currentUserId();
-        return new UsageResponse(this.usage.usedBytes(userId), this.quota.getMaxUserBytes());
+        return new UsageResponse(this.usage.usedBytes(userId), this.quota.maxUserBytes(userId));
     }
 
     /// `POST /cp/v1/clients` 请求体：`{cid, policy}`，policy 为完整策略对象。

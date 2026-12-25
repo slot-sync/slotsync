@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.cp.ApiException;
+import top.bcw2.slotsync.cp.admin.AdminService;
 import top.bcw2.slotsync.cp.client.ClientRepository;
 import top.bcw2.slotsync.cp.security.AuthHardeningProperties;
 import top.bcw2.slotsync.cp.security.LockoutService;
@@ -57,13 +58,15 @@ public class AccountService {
 
     private final AuthHardeningProperties properties;
 
+    private final AdminService admins;
+
     /// 邮箱不存在时也做一次哈希比较，避免用响应时间枚举账号。
     private final String dummyHash;
 
     public AccountService(UserRepository users, PasswordEncoder passwordEncoder,
             TransactionTemplate cpTransactionTemplate, TokenRepository tokens, ClientRepository clients,
             SessionService sessions, LockoutService lockouts, TotpService totp, EmailVerificationService emails,
-            AccountTokenRepository accountTokens, AuthHardeningProperties properties) {
+            AccountTokenRepository accountTokens, AuthHardeningProperties properties, AdminService admins) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tx = cpTransactionTemplate;
@@ -75,6 +78,7 @@ public class AccountService {
         this.emails = emails;
         this.accountTokens = accountTokens;
         this.properties = properties;
+        this.admins = admins;
         this.dummyHash = passwordEncoder.encode("slotsync-dummy-password");
     }
 
@@ -88,12 +92,25 @@ public class AccountService {
         boolean verified = !this.properties.isEmailVerificationRequired();
         Instant now = Instant.now();
         String id = UUID.randomUUID().toString();
-        UserAccount account = new UserAccount(id, normalized, this.passwordEncoder.encode(password), now, verified,
+        UserAccount draft = new UserAccount(id, normalized, this.passwordEncoder.encode(password), now, verified,
                 verified ? now : null, UserAccount.TotpState.none());
+        UserAccount account;
         try {
-            this.tx.executeWithoutResult(status -> this.users.insert(account));
+            account = this.tx.execute(status -> {
+                // 全新实例的第一次成功注册拥有管理员身份：认领与插入同事务，失败一并回滚。
+                boolean first = this.users.claimFirstRegistration() == 1;
+                UserAccount created = draft.withAdmin(first);
+                this.users.insert(created);
+                if (first) {
+                    this.users.recordFirstAdmin(id);
+                }
+                return created;
+            });
         } catch (DuplicateKeyException ex) {
             throw ApiException.conflict("email already registered");
+        }
+        if (account == null) {
+            throw new IllegalStateException("registration transaction returned no account");
         }
         if (!verified) {
             this.emails.sendForNewAccount(account);
@@ -130,15 +147,16 @@ public class AccountService {
         }
         this.lockouts.recordSuccess(account.id());
         return UsernamePasswordAuthenticationToken.authenticated(
-                account.id(), null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+                account.id(), null, authorities(account));
     }
 
     /// passkey 登录通过后建立会话用的认证对象（不经过密码）。
     public Authentication authenticatePasskey(String userId) {
+        UserAccount account = require(userId);
         this.lockouts.assertNotLocked(userId);
         this.lockouts.recordSuccess(userId);
         return UsernamePasswordAuthenticationToken.authenticated(
-                userId, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+                userId, null, authorities(account));
     }
 
     /// 当前会话对应的账号；账号已注销 → 401（旧会话不再有效）。
@@ -193,7 +211,9 @@ public class AccountService {
             throw ApiException.forbidden("password is incorrect");
         }
         this.tx.executeWithoutResult(status -> {
+            this.admins.ensureRemovalKeepsAdmin(userId);
             this.users.deleteById(userId);
+            this.admins.purgeUserQuota(userId);
             this.tokens.deleteAll(userId);
             this.tokens.deleteConsents(userId);
             this.clients.deleteAll(userId);
@@ -201,6 +221,14 @@ public class AccountService {
             this.lockouts.forget(userId);
         });
         this.sessions.revokeAll(userId);
+    }
+
+    /// 会话里保存的是登录那一刻的角色；实例管理员身份只有登录/刷新会话之后才进入权限集合。
+    private static List<SimpleGrantedAuthority> authorities(UserAccount account) {
+        if (account.isAdmin()) {
+            return List.of(new SimpleGrantedAuthority("ROLE_USER"), new SimpleGrantedAuthority("ROLE_ADMIN"));
+        }
+        return List.of(new SimpleGrantedAuthority("ROLE_USER"));
     }
 
     static void requirePasswordPolicy(String password) {

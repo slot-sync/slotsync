@@ -121,6 +121,126 @@ class QuotaFilterTest {
         assertThat(response.getStatus()).isEqualTo(200);
     }
 
+    /// cid 级配额与用户总配额同时生效：用户总额还有余量时，单个 cid 也不能越线（issue #36）。
+    @Test
+    void rejectsBodyThatExceedsTheCidQuotaWith507() throws Exception {
+        authenticateAs("alice@example.com");
+        QuotaLimits limits = new QuotaLimits() {
+            @Override
+            public long maxObjectBytes() {
+                return 16L;
+            }
+
+            @Override
+            public long maxUserBytes(String userId) {
+                return 100L;
+            }
+
+            @Override
+            public long maxCidBytes(String userId, String cid) {
+                return "work".equals(cid) ? 9L : 100L;
+            }
+        };
+        UserByteUsage usage = new UserByteUsage() {
+            @Override
+            public long usedBytes(String username) {
+                return 0L;
+            }
+
+            @Override
+            public long usedCidBytes(String username, String cid) {
+                return "work".equals(cid) ? 5L : 0L;
+            }
+        };
+        QuotaFilter filter = new QuotaFilter(properties(), usage, new ObjectMapper(), limits);
+        MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/dp/v1/clients/work/slots/a");
+        request.setContent("0123456789".getBytes(StandardCharsets.UTF_8));
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, new MockFilterChain());
+
+        assertThat(response.getStatus()).isEqualTo(507);
+        assertThat(response.getContentAsString()).contains("quota_exceeded").contains("cid");
+    }
+
+    @Test
+    void cidQuotaIsPerCidAndDoesNotAffectAnotherCid() throws Exception {
+        authenticateAs("alice@example.com");
+        QuotaLimits limits = new QuotaLimits() {
+            @Override
+            public long maxObjectBytes() {
+                return 16L;
+            }
+
+            @Override
+            public long maxUserBytes(String userId) {
+                return 100L;
+            }
+
+            @Override
+            public long maxCidBytes(String userId, String cid) {
+                return "work".equals(cid) ? 9L : 100L;
+            }
+        };
+        UserByteUsage usage = new UserByteUsage() {
+            @Override
+            public long usedBytes(String username) {
+                return 0L;
+            }
+
+            @Override
+            public long usedCidBytes(String username, String cid) {
+                return "work".equals(cid) ? 5L : 0L;
+            }
+        };
+        QuotaFilter filter = new QuotaFilter(properties(), usage, new ObjectMapper(), limits);
+        MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/dp/v1/clients/personal/slots/a");
+        request.setContent("0123456789".getBytes(StandardCharsets.UTF_8));
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, new MockFilterChain());
+
+        assertThat(response.getStatus()).isEqualTo(200);
+    }
+
+    /// 动态上限每次请求都从 QuotaLimits 读：管理员改完上限后无需重启立即生效。
+    @Test
+    void readsTheEffectiveLimitsOnEveryRequest() throws Exception {
+        authenticateAs("alice@example.com");
+        properties().setMaxObjectBytes(16);
+        AtomicReference<Long> cidLimit = new AtomicReference<>(9L);
+        QuotaLimits limits = new QuotaLimits() {
+            @Override
+            public long maxObjectBytes() {
+                return 16L;
+            }
+
+            @Override
+            public long maxUserBytes(String userId) {
+                return 100L;
+            }
+
+            @Override
+            public long maxCidBytes(String userId, String cid) {
+                return cidLimit.get();
+            }
+        };
+        QuotaFilter filter = new QuotaFilter(properties(), username -> 0L, new ObjectMapper(), limits);
+        MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/dp/v1/clients/work/slots/a");
+        request.setContent("0123456789".getBytes(StandardCharsets.UTF_8));
+
+        MockHttpServletResponse rejected = new MockHttpServletResponse();
+        filter.doFilter(request, rejected, new MockFilterChain());
+        assertThat(rejected.getStatus()).isEqualTo(507);
+
+        cidLimit.set(100L);
+        MockHttpServletRequest retry = new MockHttpServletRequest("PUT", "/dp/v1/clients/work/slots/a");
+        retry.setContent("0123456789".getBytes(StandardCharsets.UTF_8));
+        MockHttpServletResponse allowed = new MockHttpServletResponse();
+        filter.doFilter(retry, allowed, new MockFilterChain());
+        assertThat(allowed.getStatus()).isEqualTo(200);
+    }
+
     @Test
     void allowsReadsThrough() throws Exception {
         authenticateAs("alice@example.com");

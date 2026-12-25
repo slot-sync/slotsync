@@ -1,10 +1,18 @@
 name: sdk
 
+permissions:
+  contents: read
+
 on:
   # 路径过滤（细节见 backend/docs/deployment/ci.md）：
   # - 只有 SDK 源码/工作区锁文件变了才跑这条流水线；后端与前端改动不触发。
   # - `!` 开头是排除项，必须排在它要覆盖的包含项之后（后写的覆盖先写的）。
+  # - main 的 SDK 变更跑 next 预发布；v* 标签推送跑稳定发布（latest）。PR 只验证不发布。
   push:
+    branches:
+      - main
+    tags:
+      - 'v*'
     paths:
       - 'sdk/slotsyncjs/**'
       - 'pnpm-lock.yaml'
@@ -57,3 +65,55 @@ jobs:
         with:
           name: slotsyncjs-dist
           path: sdk/slotsyncjs/dist
+
+  publish:
+    needs: sdk
+    if: >-
+      github.event_name == 'push' && github.repository == 'slot-sync/slotsync' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # dev = next 预发布（每次 main 构建一个不重复的版本）；
+      # stable = 标签版本本身（v1.0.0 → 1.0.0），发布到 latest。
+      - name: Compute publish version and dist-tag
+        id: version
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            dist_tag="latest"
+          else
+            base=$(node -p "require('./sdk/slotsyncjs/package.json').version")
+            version="${base}-next.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+            dist_tag="next"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=${dist_tag}" >> "$GITHUB_OUTPUT"
+          (cd sdk/slotsyncjs && npm version "$version" --no-git-tag-version --allow-same-version)
+
+      - name: Build
+        run: pnpm --filter slotsyncjs build
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: >-
+          pnpm --filter slotsyncjs publish
+          --tag "${{ steps.version.outputs.dist_tag }}"
+          --access public
+          --no-git-checks

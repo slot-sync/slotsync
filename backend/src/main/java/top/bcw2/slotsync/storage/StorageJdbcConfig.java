@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import top.bcw2.slotsync.cp.client.ClientRepository;
 import top.bcw2.slotsync.oauth.QuotaProperties;
+import top.bcw2.slotsync.oauth.QuotaLimits;
 
 /// 数据面 JDBC 组件（dp 库专用）。
 ///
@@ -51,9 +52,10 @@ public class StorageJdbcConfig {
     @Bean
     public SlotStorage slotStorage(JdbcTemplate dpJdbcTemplate, TransactionTemplate dpTransactionTemplate,
             SlotCache slotCache, QuotaProperties quota, LivenessStore livenessStore,
-            CidIdentitySource cidIdentitySource) {
+            CidIdentitySource cidIdentitySource, QuotaLimits quotaLimits) {
         return new CachingSlotStorage(
-                new JdbcSlotStorage(dpJdbcTemplate, dpTransactionTemplate, quota, livenessStore, cidIdentitySource),
+                new JdbcSlotStorage(dpJdbcTemplate, dpTransactionTemplate, quota, livenessStore, cidIdentitySource,
+                        quotaLimits),
                 slotCache);
     }
 }

@@ -12,4 +12,9 @@ public class QuotaExceededException extends RuntimeException {
         super("materializing the star would exceed the quota: user=" + userId
                 + " used_bytes=" + usedBytes + " limit_bytes=" + limitBytes);
     }
+
+    public QuotaExceededException(String userId, String cid, long usedBytes, long limitBytes) {
+        super("materializing the star would exceed the cid quota: user=" + userId + " cid=" + cid
+                + " used_bytes=" + usedBytes + " limit_bytes=" + limitBytes);
+    }
 }
