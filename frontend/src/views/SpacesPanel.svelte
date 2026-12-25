@@ -7,15 +7,22 @@
     putClientPolicy,
     type ClientSummary,
   } from '../lib/control.js';
-  import { defaultPolicyJson, prettyPolicy, validatePolicy } from '../lib/policy.js';
+  import {
+    defaultPolicyJson,
+    prettyPolicy,
+    validatePolicy,
+    type PolicyPrefill,
+  } from '../lib/policy.js';
 
   interface Props {
     clients: ClientSummary[];
+    prefill: PolicyPrefill;
+    onPrefillConsumed: () => void;
     onChanged: () => Promise<void>;
     onError: (cause: unknown) => string;
   }
 
-  let { clients, onChanged, onError }: Props = $props();
+  let { clients, prefill, onPrefillConsumed, onChanged, onError }: Props = $props();
 
   let cid = $state('');
   let policy = $state(defaultPolicyJson());
@@ -24,6 +31,27 @@
   let busy = $state<string | null>(null);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
+  let appliedPrefill = false;
+
+  /// 链接预填只应用一次：展示可编辑表单，不自动保存（保存仍走 PUT policy）。
+  $effect(() => {
+    if (appliedPrefill || prefill.status === 'none') return;
+    appliedPrefill = true;
+    if (prefill.status === 'invalid') {
+      error = prefill.message;
+      onPrefillConsumed();
+      return;
+    }
+    if (!clients.some((client) => client.cid === prefill.cid)) {
+      error = `未找到空间 ${prefill.cid}，无法预填策略。`;
+      onPrefillConsumed();
+      return;
+    }
+    editingCid = prefill.cid;
+    editPolicy = prefill.policyJson;
+    notice = `已按链接预填空间 ${prefill.cid} 的策略，请核对后保存。`;
+    onPrefillConsumed();
+  });
 
   function parseChecked(text: string, action: string): unknown | null {
     const check = validatePolicy(text);

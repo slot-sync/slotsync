@@ -1,4 +1,4 @@
-import { AuthManager } from './auth.js';
+import { AuthManager, encodePolicy } from './auth.js';
 import type { AuthStatus } from './auth.js';
 import { SlotCache, cacheDatabaseName, getCacheTabId } from './cache.js';
 import { DataApi } from './data.js';
@@ -63,6 +63,8 @@ export interface SlotSync {
   subscribe(sid: string, listener: (value: Uint8Array | null) => void): () => void;
   policy: {
     get(): Promise<Policy>;
+    /** WebUI policy-editor URL prefilled with this instance's merged policy. */
+    editUrl(): string;
   };
   on<K extends SlotSyncEventName>(event: K, listener: SlotSyncListener<K>): () => void;
 }
@@ -204,6 +206,13 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     subscribe: (sid, listener) => sync.subscribe(sid, listener),
     policy: {
       get: () => http.getPolicy(),
+      editUrl: () => {
+        const url = new URL(`${baseUrl}/dashboard`);
+        url.searchParams.set('tab', 'spaces');
+        url.searchParams.set('cid', options.cid);
+        url.searchParams.set('policy', encodePolicy(policy));
+        return url.toString();
+      },
     },
     on: (event, listener) => events.on(event, listener),
   };
