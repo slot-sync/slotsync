@@ -3,6 +3,14 @@ export type Value = string | Uint8Array;
 /** @deprecated Prefer {@link Value}; kept for the existing API surface. */
 export type SlotValue = Value;
 
+/** Local retention bounds. Eviction is oldest-used first and never time-based. */
+export interface CacheOptions {
+  /** Maximum retained slots. Defaults to 256; zero disables retention. */
+  maxEntries?: number;
+  /** Maximum value plus checkpoint bytes. Defaults to 32 MiB; zero disables retention. */
+  maxBytes?: number;
+}
+
 /** Retry policy for non-conflict failures (429 / network) of conditional writes. */
 export interface RetryOptions {
   /** Maximum retries after the first failure. Defaults to 3. */
@@ -68,6 +76,8 @@ export interface SlotSyncOptions {
   policy?: PolicyConfig;
   /** Reconnect backoff base; subscriptions use conditional single-slot reads. */
   pollInterval?: number;
+  /** Bounds for the internal IndexedDB read cache. */
+  cache?: CacheOptions;
   /**
    * Token injection mode (e.g. WebUI). When accessToken is supplied, the SDK
    * does not run PKCE, persist tokens, or clear tokens on failure; a 401 is

@@ -54,6 +54,16 @@ interface TokenResponse {
 const ACCESS_EXPIRY_SKEW_MS = 60_000;
 const PKCE_TTL_MS = 15 * 60_000;
 
+/**
+ * A refresh endpoint 4xx (other than timeout/rate limiting) definitively
+ * rejects the refresh grant. Network errors and 429/5xx say nothing about
+ * whether the stored grant is still valid, so they must leave credentials and
+ * cached reads untouched.
+ */
+function isRefreshRejected(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -197,11 +207,7 @@ export class AuthManager {
     this.removeStoredTokens();
     this.removePkce();
 
-    try {
-      await this.options.cache.clear();
-    } catch {
-      // Cache invalidation is best-effort; the local token is already gone.
-    }
+    await this.clearCache();
 
     if (tokens) {
       await Promise.allSettled([
@@ -247,6 +253,7 @@ export class AuthManager {
 
       if (!response.ok) {
         const error = await this.readOAuthError(response);
+        if (!isRefreshRejected(response.status)) throw error;
         await this.failAuth(error.message);
         return false;
       }
@@ -389,16 +396,25 @@ export class AuthManager {
     this.tokens = null;
     this.removeStoredTokens();
 
-    try {
-      await this.options.cache.clear();
-    } catch {
-      // Nothing else to invalidate if IndexedDB is unavailable.
-    }
+    await this.clearCache();
 
     this.options.events.emit(
       'auth-expired',
       new SlotSyncError(message, { code: 'auth_expired', status: 401 }),
     );
+  }
+
+  private async clearCache(): Promise<void> {
+    try {
+      const cache = this.options.cache as SlotCache & { clearScope?: () => Promise<void> };
+      if (typeof cache.clearScope === 'function') {
+        await cache.clearScope();
+      } else {
+        await cache.clear();
+      }
+    } catch {
+      // Cache invalidation is best-effort; credentials are already handled.
+    }
   }
 
   private isAccessExpired(): boolean {

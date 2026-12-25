@@ -16,7 +16,7 @@ export interface HttpClientOptions {
   /** Injected-token mode: never refresh; report 401 to the host app. */
   isInjected?: boolean;
   onScopeDenied?: (error: ScopeDeniedError) => void;
-  onCidDeleted?: (error: CidDeletedError) => void;
+  onCidDeleted?: (error: CidDeletedError) => void | Promise<void>;
   onInjectedAuthRejected?: (error: SlotSyncError) => void;
 }
 
@@ -288,7 +288,7 @@ export class HttpClient {
     if (error instanceof ScopeDeniedError) {
       this.options.onScopeDenied?.(error);
     } else if (error instanceof CidDeletedError) {
-      this.options.onCidDeleted?.(error);
+      await this.options.onCidDeleted?.(error);
     } else if (
       response.status === 404 &&
       error.code === 'slot_not_found' &&

@@ -95,6 +95,102 @@ describe('HttpClient', () => {
     expect(onCidDeleted).toHaveBeenCalledOnce();
   });
 
+  it('waits for the cid-deleted cleanup before rejecting the request', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(json({ error: 'cid_not_found', message: 'gone' }, 404)),
+    );
+    let finish!: () => void;
+    const onCidDeleted = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    let settled = false;
+    const pending = makeClient({ onCidDeleted })
+      .getSlot('a')
+      .catch((caught: unknown) => {
+        settled = true;
+        return caught;
+      });
+
+    await vi.waitFor(() => expect(onCidDeleted).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    expect(await pending).toBeInstanceOf(CidDeletedError);
+  });
+
+  it('injected mode reports 401 to the host without refreshing', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ error: 'invalid_token', message: 'bad' }, 401));
+    vi.stubGlobal('fetch', fetchMock);
+    const refreshAccessToken = vi.fn(async () => true);
+    const onInjectedAuthRejected = vi.fn();
+
+    await expect(
+      makeClient({ isInjected: true, refreshAccessToken, onInjectedAuthRejected }).getSlot('a'),
+    ).rejects.toMatchObject({ status: 401, code: 'invalid_token' });
+
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(onInjectedAuthRejected).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for refresh-triggered cleanup before rejecting a 401', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(json({ error: 'invalid_token', message: 'expired' }, 401)),
+    );
+    const order: string[] = [];
+    const client = makeClient({
+      refreshAccessToken: async () => {
+        await Promise.resolve();
+        order.push('cleanup');
+        return false;
+      },
+    });
+
+    const error = await client.getSlot('a').catch((caught: unknown) => {
+      order.push('rejected');
+      return caught;
+    });
+
+    expect(error).toMatchObject({ status: 401 });
+    expect(order).toEqual(['cleanup', 'rejected']);
+  });
+
+  it('propagates a network failure during refresh without retrying the request', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(json({ error: 'invalid_token', message: 'expired' }, 401));
+    vi.stubGlobal('fetch', fetchMock);
+    const offline = new NetworkError('offline');
+    const client = makeClient({
+      refreshAccessToken: async () => {
+        throw offline;
+      },
+    });
+
+    await expect(client.getSlot('a')).rejects.toBe(offline);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh more than once for consecutive 401 responses', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(json({ error: 'invalid_token', message: 'still bad' }, 401));
+    vi.stubGlobal('fetch', fetchMock);
+    const refreshAccessToken = vi.fn(async () => true);
+
+    await expect(makeClient({ refreshAccessToken }).getSlot('a')).rejects.toMatchObject({
+      status: 401,
+    });
+
+    expect(refreshAccessToken).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('returns null for a missing slot when allowSlotNotFound is set', async () => {
     vi.stubGlobal(
       'fetch',
