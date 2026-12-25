@@ -49,6 +49,7 @@ flowchart TB
 - **SDK 吸收复杂度**：缓存、变更流订阅与重连、透明 zstd 增量解压、429 退避、token 续期，应用只看到 `get / put / subscribe`。
 - **版本元数据不被 GC 裁剪**：GC 只回收内容字节，存续 slot 的历史列表完整；用户删除 slot/cid 则彻底清除；保留策略按 cid（client namespace）配置（注册时原子携带，后续仅用户经 WebUI 修改），执行在服务端。
 - **安全模型**：网关兼 OAuth server，设备级 token 可单独吊销；Redis/MySQL 仅内网，公网只暴露网关；控制面库与数据库不耦合。
+- **v1 范围边界**：本架构逐项的纳入 / 不纳入清单见 [backend/docs/v1-scope.md](backend/docs/v1-scope.md)。
 
 ## 发布通道
 
