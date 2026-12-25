@@ -1,34 +1,130 @@
 name: release-sdk
 
+# npm publishing for @slot-sync/slotsyncjs lives here (single trusted publisher
+# on npmjs.com -> this file). sdk.yml only validates. See
+# backend/docs/deployment/ci.md for the channel model.
+
 on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to publish (semver, e.g. 0.2.0). Applied to sdk/slotsyncjs/package.json for this run only.'
-        required: true
+        description: 'Explicit version to publish (semver). Empty = version in sdk/slotsyncjs/package.json.'
+        required: false
         type: string
+      dist_tag:
+        description: 'npm dist-tag for a manual publish'
+        required: false
+        default: 'latest'
+        type: choice
+        options:
+          - latest
+          - next
+          - alpha
 
 permissions:
   contents: read
   id-token: write
 
 concurrency:
-  group: release-sdk
+  group: release-sdk-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
+  decide:
+    if: github.repository == 'slot-sync/slotsync'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+      dist_tag: ${{ steps.version.outputs.dist_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Verify the workflow runs on main
+      - name: Decide whether this ref should publish
+        id: check
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::run this workflow on main (got $GITHUB_REF)"
-            exit 1
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+                echo "::error::run this workflow on main (got $GITHUB_REF)"
+                exit 1
+              fi
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              ;;
+            push)
+              if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+                echo "publish=true" >> "$GITHUB_OUTPUT"
+              else
+                # main push = dev channel; only publish when SDK build inputs changed
+                if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                  changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+                else
+                  changed=$(git show --name-only --format= "$GITHUB_SHA")
+                fi
+                changed=$(printf '%s\n' "$changed" | grep -v '\.md$' || true)
+                if printf '%s\n' "$changed" | grep -qE '(^sdk/slotsyncjs/|^pnpm-(lock|workspace)\.yaml$|^\.github/workflows/release-sdk\.yml$)'; then
+                  echo "publish=true" >> "$GITHUB_OUTPUT"
+                else
+                  echo "publish=false" >> "$GITHUB_OUTPUT"
+                  echo "No SDK build-input changes in this push; skipping dev publish."
+                fi
+              fi
+              ;;
+            *)
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+      - name: Compute version and dist-tag
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          base=$(node -p "require('./sdk/slotsyncjs/package.json').version")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            # stable tags (v1.0.0) go to latest; prerelease tags (v1.0.0-alpha.1,
+            # v1.0.0-rc.2) go to a dist-tag named after their first identifier
+            case "$version" in
+              *-*) dist_tag="${version#*-}"; dist_tag="${dist_tag%%.*}" ;;
+              *)   dist_tag="latest" ;;
+            esac
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            version="${INPUT_VERSION:-$base}"
+            dist_tag="${INPUT_DIST_TAG:-latest}"
+          else
+            version="${base}-next.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+            dist_tag="next"
           fi
+          # validate semver before handing it to the publish job
+          node -e 'const v=process.argv[1]; if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/.test(v)) { console.error("invalid semver: " + v); process.exit(1) }' "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
+          echo "planned: @slot-sync/slotsyncjs@$version (dist-tag: $dist_tag)"
+
+  publish:
+    needs: decide
+    if: needs.decide.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.decide.outputs.version }}
+      DIST_TAG: ${{ needs.decide.outputs.dist_tag }}
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
         with:
@@ -42,18 +138,11 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Apply version from the workflow input
+      - name: Apply version for this run
         working-directory: sdk/slotsyncjs
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          npm version "$VERSION" --no-git-tag-version --allow-same-version
-          echo "publishing @slot-sync/slotsyncjs $(node -p "require('./package.json').version")"
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
 
       - name: Reject an already published version
-        working-directory: sdk/slotsyncjs
-        env:
-          VERSION: ${{ inputs.version }}
         run: |
           if npm view "@slot-sync/slotsyncjs@$VERSION" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
             echo "::error::@slot-sync/slotsyncjs@$VERSION is already published; npm versions are immutable"
@@ -79,10 +168,11 @@ jobs:
         run: |
           if [ -n "$NPM_TOKEN" ]; then
             printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > .npmrc
+            echo "Publishing with the NPM_TOKEN secret."
           else
-            echo "No NPM_TOKEN secret; relying on npm trusted publishing (OIDC)."
+            echo "No NPM_TOKEN secret; publishing via npm trusted publishing (OIDC)."
           fi
 
       - name: Publish to npm
         working-directory: sdk/slotsyncjs
-        run: npm publish --provenance --access public --registry=https://registry.npmjs.org
+        run: npm publish --provenance --access public --tag "$DIST_TAG" --registry=https://registry.npmjs.org

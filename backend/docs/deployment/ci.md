@@ -5,7 +5,7 @@
 | Workflow | Job | 触发 | 步骤 |
 | --- | --- | --- | --- |
 | `sdk.yml` | `sdk` | push `main` / `v*` 标签，或 PR 改动 SDK/工作区锁文件 | lint → tsc → 单测 → build（ESM 产物）→ 上传 `slotsyncjs-dist` |
-| `sdk.yml` | `publish` | 同上，仅 `slot-sync/slotsync` 的 push（PR 不发布） | 按通道计算版本与 dist-tag → build → `pnpm --filter slotsyncjs publish`（`NPM_TOKEN`） |
+| `release-sdk.yml` | `decide` + `publish` | push `main`（仅当 SDK 构建输入有变更）/ `v*` 标签 / 手动 dispatch（`main`） | 计算通道版本与 dist-tag → registry 查重 → lint → tsc → 单测 → build → `npm publish --provenance --access public --tag <dist-tag>`（OIDC trusted publishing，免 token） |
 | `build.yml` | `frontend` | push `main` / `v*` 标签，或 PR 改动 backend / frontend / SDK / 工作区锁文件 / 本 workflow | pnpm install → lint → vitest → build（Svelte 静态产物，workspace 引用 SDK）→ 上传 `slotsync-webui-dist` |
 | `build.yml` | `backend` | 同 `frontend`（`needs: frontend`） | 下载前端产物到 `frontend/dist` → Gradle 校验配置模板（`./gradlew checkConfigTemplate`）→ Gradle test（MySQL 8.4 service container；真库集成测试用 `SLOTSYNC_TEST_MYSQL_URL` 打开，未设自动跳过）→ bootJar（前端产物拷进 jar 的 `static/`）→ 上传 jar |
 | `build.yml` | `smoke` | 同 `backend`（`needs: backend`） | 下载 jar → `scripts/dev-up.sh` 起 MySQL/Redis → 复制 `application.yml.template` → 启动两个实例（8080 / 8081）→ 8080 注册并登录 → 带同一 cookie 请求 8081 的 `/cp/v1/account/me`，断言 200 且首个注册账号 `"is_admin":true`；失败 dump 两个实例与容器日志 |
@@ -21,18 +21,18 @@
 
 ## dev / stable 发布通道
 
-镜像仓库：`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync`；npm 包：`slotsyncjs`。
+镜像仓库：`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync`；npm 包：`@slot-sync/slotsyncjs`（发布统一走 `release-sdk.yml`）。
 
 | 通道 | 触发 | Docker 标签 | npm 版本 / dist-tag |
 | --- | --- | --- | --- |
 | dev | push 到 `main` | `dev`、`sha-<7>`（提交快照） | `<package.json 版本>-next.<run_number>.<run_attempt>` → `next` |
-| stable | push 形如 `v<semver>` 的标签 | `1.0.0`、`1.0`、`1`、`stable`、`latest`（以 `v1.0.0` 为例）、`sha-<7>` | 标签去掉 `v` 后的版本（`1.0.0`）→ `latest` |
+| stable | push 形如 `v<semver>` 的标签 | `1.0.0`、`1.0`、`1`、`stable`、`latest`（以 `v1.0.0` 为例）、`sha-<7>` | 标签去掉 `v` 后的版本；纯版本（`v1.0.0`）→ `latest`，预发布标签（`v1.0.0-alpha.1`）→ 首个标识同名 dist-tag（`alpha`/`beta`/`rc`） |
 
 - **稳定标签只来自 `v*` 标签推送**：`main` push 的 metadata 只产出 `dev` / `sha-<7>`，不会产出 semver / `stable` / `latest`；`v*` 标签推送不产出 `dev`。旧行为中 `main` 推动 `latest` 的做法已取消，`latest` 现在跟随稳定版。
 - `sha-<7>` 是提交的不可变快照，dev 与 stable 流水线都会产出它；`sha-<7>-amd64` / `sha-<7>-arm64` 只是 `merge` 组装 manifest list 用的内部原料标签，不是发布通道。
 - **部署**：`main` 推送后自动重启的只有 MCSM 上的 dev 实例；stable 实例由运维在选定版本后**显式部署指定发布标签**（建议固定到不可变版本号如 `1.0.0`，而不是浮动的 `latest`），`main` 推送不会触碰它。需要持续跟进开发快照的实例改用 `dev` 或 `sha-<7>`。
 - **GitHub Release**：每个稳定标签对应一份仓库内人工说明 `.github/release-notes/<tag>.md`（变更 / 升级注意 / 已知限制）；缺失时 `release` job 直接失败。发布顺序为：`main` 全绿 → 打标签并推送 → 构建/测试/双架构镜像/冒烟 → `merge` 完成 → 创建 GitHub Release。Git tag 本身由维护者创建并推送，workflow 不创建标签。
-- **npm**：`main` 每次成功构建发布一个不重复的 `next` 预发布版本（版本取 `sdk/slotsyncjs/package.json` 的基础版本，当前 1.0.0，后缀带 run number / attempt），不会占用 `latest`；`v*` 标签把标签版本发布到 `latest`。旧的 `alpha` dist-tag 不再更新。
+- **npm**：`main` 每次成功构建发布一个不重复的 `next` 预发布版本（版本取 `sdk/slotsyncjs/package.json` 的基础版本，当前 1.0.0，后缀带 run number / attempt），不会占用 `latest`；`v*` 标签发布标签版本：纯版本 tag 进 `latest`，预发布 tag（`v1.0.0-alpha.1` / `-rc.2`）进同名 dist-tag（`alpha`/`rc`）。旧的 `alpha` dist-tag 不再由 dev 通道更新，仅由人工预发布 tag 驱动。两个通道都由 `release-sdk.yml` 执行，`sdk.yml` 只验证。
 - 首个稳定版本为 `v1.0.0`：须在 `main` 上（本发布准备分支合并后）创建带说明的 annotated tag，例如 `git tag -a v1.0.0 -m "SlotSync v1.0.0"` 后 `git push origin v1.0.0`，并确认 `.github/release-notes/v1.0.0.md` 已随该提交进入 `main`。
 
 ## 真库集成测试
@@ -53,11 +53,13 @@ SLOTSYNC_TEST_MYSQL_PASSWORD= \
 
 ## SDK 发布（npm）
 
-- **手动触发，版本按次输入**：在 Actions 手动运行 `release-sdk`（只能选 `main`），在 `version` 输入框填本次要发布的 semver。workflow 只在该次运行的 checkout 里把 `sdk/slotsyncjs/package.json` 改成这个版本再打包，**不需要为每次发布改仓库里的 package.json**，也不预设 tag/semver 策略。
-- **不可重复发布**：npm 版本不可变；workflow 会先查 registry，若该版本已存在直接失败，不会覆盖。
-- **认证**：仓库 Secrets 配 `NPM_TOKEN`（npm granular access token，限 `@slot-sync/slotsyncjs` 包、仅 publish 权限）。npm 的 Trusted Publishing 要求包已存在，所以首次必须用 token 发一次；包存在后可在 npmjs.com 配 trusted publisher，再删掉 Secret——Secret 为空时 workflow 自动走 OIDC。
+- **单一入口**：npm 发布全部在 `release-sdk.yml`（npmjs.com 的 trusted publisher 只绑这个文件）；`sdk.yml` 只验证不发布。通道版本规则见上表：`main` push → `<基础版本>-next.<run>.<attempt>` 发 `next`；`v*` 标签 → 标签版本，纯版本发 `latest`、预发布发同名 dist-tag（`alpha`/`beta`/`rc`）。
+- **手动补发**：Actions 手动运行 `release-sdk`（只能在 `main` 上），可选填 `version`（留空则用 `package.json` 当前版本）与 `dist_tag`（默认 `latest`）。
+- **认证**：npm Trusted Publishing（OIDC，`id-token: write`），无需任何 token；若仓库设置了 `NPM_TOKEN` secret 则优先用它（仅作应急回退）。
+- **不可重复发布**：npm 版本不可变；workflow 先查 registry，版本已存在直接失败，不会覆盖。版本覆盖只发生在 runner 的 checkout 里，仓库 `package.json` 不为发布而改动。
 - **产物**：只发 `dist/`（ESM + d.ts），附带 provenance 证明；发布前跑与 `sdk.yml` 相同的 lint/tsc/单测/build。
 - 本地不发布：前端与 WebUI 通过 pnpm workspace 直接引用 SDK，不经 npm。
+
 每个测试类随机会建两个 `slotsync_it_*` schema，跑完 drop，不会碰开发库。CI 里由 MySQL 8.4
 service container 提供 root 连接。协议级 D1–D4 用
 `backend/scripts/issue-12-protocol-check.sh`（需要已启动的应用 + 带 cid scope 的 token）。
