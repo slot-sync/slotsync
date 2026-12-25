@@ -96,7 +96,12 @@ jobs:
           base=$(node -p "require('./sdk/slotsyncjs/package.json').version")
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF_NAME#v}"
-            dist_tag="latest"
+            # stable tags (v1.0.0) go to latest; prerelease tags (v1.0.0-alpha.1,
+            # v1.0.0-rc.2) go to a dist-tag named after their first identifier
+            case "$version" in
+              *-*) dist_tag="${version#*-}"; dist_tag="${dist_tag%%.*}" ;;
+              *)   dist_tag="latest" ;;
+            esac
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             version="${INPUT_VERSION:-$base}"
             dist_tag="${INPUT_DIST_TAG:-latest}"
