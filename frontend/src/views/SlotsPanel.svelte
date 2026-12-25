@@ -4,6 +4,7 @@
   import type { SlotSync } from '@slot-sync/slotsyncjs';
   import type { ClientSummary, SlotMeta } from '../lib/control.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
+  import { hasOAuthCallback, shouldAutoConnect } from '../lib/slots-connect.js';
   import VersionHistoryPanel from './VersionHistoryPanel.svelte';
 
   interface Props {
@@ -39,11 +40,6 @@
     slots.filter((slot) => slot.sid.toLowerCase().includes(query.trim().toLowerCase())),
   );
 
-  function hasOAuthCallback(): boolean {
-    const params = new URLSearchParams(window.location.search);
-    return params.has('code') || params.has('error');
-  }
-
   $effect(() => {
     if (clients.length === 0) return;
     if (!clients.some((client) => client.cid === selectedCid)) {
@@ -53,11 +49,8 @@
 
   onMount(() => {
     const pending = sessionStorage.getItem(PENDING_KEY);
-    const hasCallback = hasOAuthCallback();
-    if (!selectedCid) return;
-    if (pending === selectedCid || hasCallback) {
-      void connect(selectedCid, hasCallback);
-    }
+    if (!shouldAutoConnect(selectedCid, pending, window.location.search)) return;
+    void connect(selectedCid, hasOAuthCallback(window.location.search));
   });
 
   function bytesToBase64(bytes: Uint8Array): string {
@@ -122,7 +115,10 @@
     }
   }
 
-  async function connect(targetCid = selectedCid, fromCallback = hasOAuthCallback()): Promise<void> {
+  async function connect(
+    targetCid = selectedCid,
+    fromCallback = hasOAuthCallback(window.location.search),
+  ): Promise<void> {
     const cid = targetCid.trim();
     if (!cid) {
       error = '请先选择空间。';
