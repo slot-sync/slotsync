@@ -5,6 +5,7 @@
   import type { ClientSummary, SlotMeta } from '../lib/control.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
   import { hasOAuthCallback, shouldAutoConnect } from '../lib/slots-connect.js';
+  import VersionHistoryPanel from './VersionHistoryPanel.svelte';
 
   interface Props {
     clients: ClientSummary[];
@@ -18,7 +19,8 @@
 
   let selectedCid = $state(sessionStorage.getItem(SELECTED_KEY) ?? '');
   let connectedCid = $state<string | null>(null);
-  let sdk: SlotSync | null = null;
+  // SDK 实例不参与深层代理（$state.raw），但模板显示版本历史时需要感知连接切换。
+  let sdk: SlotSync | null = $state.raw(null);
   let slots = $state<SlotMeta[]>([]);
   let query = $state('');
   let busy = $state(false);
@@ -31,6 +33,7 @@
   let editSid = $state('');
   let editValue = $state('');
   let encoding = $state<'text' | 'base64'>('text');
+  let historySid = $state<string | null>(null);
 
   const isConnected = $derived(connectedCid !== null && connectedCid === selectedCid);
   const filteredSlots = $derived(
@@ -142,6 +145,7 @@
       }
       sdk = instance;
       connectedCid = cid;
+      historySid = null;
       // 回调页上的 SDK 会为了恢复 returnTo（如 ?tab=slots）整页跳转；此时必须保留
       // pending 标记，让跳转后的页面在 onMount 里自动完成连接。
       if (!fromCallback) sessionStorage.removeItem(PENDING_KEY);
@@ -163,8 +167,21 @@
 
   function handleSpaceChange(): void {
     cancelEdit();
+    historySid = null;
     error = null;
     notice = null;
+  }
+
+  function toggleHistory(slot: SlotMeta): void {
+    error = null;
+    notice = null;
+    historySid = historySid === slot.sid ? null : slot.sid;
+  }
+
+  async function reloadAfterHistoryChange(): Promise<void> {
+    const cid = connectedCid;
+    if (cid) await loadSlotsFor(cid);
+    if (!error) await onChanged();
   }
 
   function startCreate(): void {
@@ -270,6 +287,7 @@
     try {
       await sdk.delete(slot.sid);
       if (editSid === slot.sid) cancelEdit();
+      if (historySid === slot.sid) historySid = null;
       notice = `槽位 ${slot.sid} 已删除。`;
       if (cid) await loadSlotsFor(cid);
       if (!error) await onChanged();
@@ -366,6 +384,15 @@
                   <td>{formatBytes(slot.size)}</td>
                   <td>{formatDateTime(slot.updated_at)}</td>
                   <td class="row-actions">
+                    <button
+                      class="button--small button--ghost"
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={historySid === slot.sid}
+                      onclick={() => toggleHistory(slot)}
+                    >
+                      历史
+                    </button>
                     <button class="button--small button--ghost" type="button" disabled={busy} onclick={() => startEdit(slot)}>
                       编辑
                     </button>
@@ -380,6 +407,18 @@
         </div>
       {/if}
     </section>
+
+    {#if sdk && connectedCid && historySid}
+      {#key `${connectedCid}/${historySid}`}
+        <VersionHistoryPanel
+          cid={connectedCid}
+          sid={historySid}
+          {sdk}
+          onChanged={reloadAfterHistoryChange}
+          onClose={() => (historySid = null)}
+        />
+      {/key}
+    {/if}
 
     {#if editing}
       <section class="panel-card">

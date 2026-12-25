@@ -23,6 +23,9 @@ import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -30,8 +33,11 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.beans.factory.annotation.Qualifier;
 
 import top.bcw2.slotsync.cp.session.SessionService;
 import top.bcw2.slotsync.cp.session.SessionTouchFilter;
@@ -108,7 +114,8 @@ public class SecurityConfig {
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + 2)
     SecurityFilterChain cpSecurityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
-            SessionService sessions, RateLimitFilter rateLimitFilter, IpAttemptLimiter ipAttemptLimiter,
+            SessionService sessions, @Qualifier("cpRateLimitFilter") RateLimitFilter cpRateLimitFilter,
+            IpAttemptLimiter ipAttemptLimiter,
             AuthHardeningProperties hardening, UserRepository userRepository) throws Exception {
         http.securityMatcher("/cp/**")
             .authorizeHttpRequests(a -> a
@@ -135,10 +142,14 @@ public class SecurityConfig {
                     .requestMatchers(PathPatternRequestMatcher.withDefaults()
                             .matcher("/cp/v1/management/**"))
                     .permitAll()
+                    // 实例管理：每次请求实时查库判定管理员，降级/删除立即生效（不信会话里的旧角色）。
+                    .requestMatchers(PathPatternRequestMatcher.withDefaults()
+                            .matcher("/cp/v1/admin/**"))
+                    .access(adminOnly(userRepository))
                     .anyRequest().authenticated())
             .addFilterAfter(new SessionTouchFilter(sessions), SecurityContextHolderFilter.class)
-            // 控制面同样按 user 维度限流（WebUI 轮询与列表对账共享用户预算）。
-            .addFilterAfter(rateLimitFilter, AuthorizationFilter.class)
+            // 控制面独立的 user 维度预算，与数据面桶互不相干（issue #48）。
+            .addFilterAfter(cpRateLimitFilter, AuthorizationFilter.class)
             // 认证尝试上限（IP）与待验证闸门：都在授权之前，拿到的是已认证的 SecurityContext。
             .addFilterBefore(new AuthAttemptFilter(ipAttemptLimiter, hardening, objectMapper),
                     AuthorizationFilter.class)
@@ -147,7 +158,10 @@ public class SecurityConfig {
             .csrf(c -> c.disable())
             .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) ->
                     writeError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
-                            "unauthorized", "session required")));
+                            "unauthorized", "session required"))
+                    .accessDeniedHandler((request, response, ex) ->
+                            writeError(response, objectMapper, HttpServletResponse.SC_FORBIDDEN,
+                                    "forbidden", "admin role required")));
         return http.build();
     }
 
@@ -163,7 +177,8 @@ public class SecurityConfig {
     SecurityFilterChain defaultSecurityFilterChain(HttpSecurity http, SessionService sessions) throws Exception {
         http.authorizeHttpRequests(a -> a.anyRequest().permitAll())
             // CSRF 令牌来源与 SAS 链一致：请求头 X-CSRF-TOKEN 优先，其次表单参数 _csrf。
-            .csrf(csrf -> csrf.csrfTokenRequestHandler(CsrfTokens.requestHandler()))
+            .csrf(csrf -> csrf.csrfTokenRequestHandler(CsrfTokens.requestHandler())
+                    .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))
             .formLogin(form -> form
                     .loginPage("/login")
                     .successHandler(new SessionTrackingSuccessHandler(sessions)));
@@ -174,6 +189,17 @@ public class SecurityConfig {
     @Bean
     PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
+    }
+
+    /// `/cp/v1/admin/**` 的授权：principal 是 user_id，角色以控制面库当前值为准。
+    private static AuthorizationManager<RequestAuthorizationContext> adminOnly(UserRepository users) {
+        return (authentication, context) -> {
+            var auth = authentication.get();
+            boolean admin = auth != null && auth.isAuthenticated()
+                    && !(auth instanceof AnonymousAuthenticationToken)
+                    && users.isAdmin(auth.getName());
+            return new AuthorizationDecision(admin);
+        };
     }
 
     private static void writeError(HttpServletResponse response, ObjectMapper objectMapper,

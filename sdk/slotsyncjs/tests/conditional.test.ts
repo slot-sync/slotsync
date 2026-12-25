@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CachedSlot, SlotCache } from '../src/cache.js';
 import { DataApi } from '../src/data.js';
 import {
@@ -394,5 +394,274 @@ describe('DataApi conditional writes', () => {
       }),
     ).rejects.toBe(boom);
     expect(http.deleteSlot).not.toHaveBeenCalled();
+  });
+});
+
+describe('DataApi retry scheduling', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('backs off exponentially between transient read retries', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data } = makeData(http);
+    vi.mocked(http.getSlot)
+      .mockRejectedValueOnce(new NetworkError())
+      .mockRejectedValueOnce(new NetworkError())
+      .mockResolvedValueOnce(read('v', 1, 1));
+    vi.mocked(http.putSlot).mockResolvedValue({ incarnation: 1, version: 2 });
+
+    const pending = data.putConditional('s', () => 'x', {
+      maxRetries: 3,
+      baseDelayMs: 100,
+      maxDelayMs: 1_000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(199);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(3);
+
+    await pending;
+    expect(http.putSlot).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps the exponential backoff at maxDelayMs', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data } = makeData(http);
+    vi.mocked(http.getSlot)
+      .mockRejectedValueOnce(new NetworkError())
+      .mockRejectedValueOnce(new NetworkError())
+      .mockRejectedValueOnce(new NetworkError())
+      .mockResolvedValueOnce(read('v', 1, 1));
+    vi.mocked(http.putSlot).mockResolvedValue({ incarnation: 1, version: 2 });
+
+    const pending = data.putConditional('s', () => 'x', {
+      maxRetries: 3,
+      baseDelayMs: 100,
+      maxDelayMs: 150,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(http.getSlot).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(4);
+
+    await pending;
+    expect(http.putSlot).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for Retry-After when it exceeds the exponential delay, otherwise uses the exponential delay', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data } = makeData(http);
+    vi.mocked(http.getSlot)
+      .mockRejectedValueOnce(new RateLimitedError(2))
+      .mockRejectedValueOnce(new RateLimitedError(0.01))
+      .mockResolvedValueOnce(read('v', 1, 1));
+    vi.mocked(http.putSlot).mockResolvedValue({ incarnation: 1, version: 2 });
+
+    const pending = data.putConditional('s', () => 'x', {
+      maxRetries: 3,
+      baseDelayMs: 100,
+      maxDelayMs: 5_000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(199);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(3);
+
+    await pending;
+    expect(http.putSlot).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after maxRetries transient failures with the last error', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data } = makeData(http);
+    vi.mocked(http.getSlot).mockRejectedValue(new NetworkError());
+
+    const outcome = data
+      .putConditional('s', () => 'x', { maxRetries: 2, baseDelayMs: 10, maxDelayMs: 100 })
+      .catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(19);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(3);
+
+    expect(await outcome).toBeInstanceOf(NetworkError);
+    expect(http.getSlot).toHaveBeenCalledTimes(3);
+    expect(http.putSlot).not.toHaveBeenCalled();
+  });
+
+  it('does not retry non-transient errors and does not sleep before throwing them', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data } = makeData(http);
+    vi.mocked(http.getSlot).mockResolvedValue(read('v', 1, 1));
+    vi.mocked(http.putSlot).mockRejectedValue(
+      new SlotSyncError('server error', { code: 'server_error', status: 500 }),
+    );
+
+    await expect(
+      data.putConditional('s', () => 'x', { maxRetries: 3, baseDelayMs: 100, maxDelayMs: 1_000 }),
+    ).rejects.toMatchObject({ status: 500 });
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+    expect(http.putSlot).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retries conflicts beyond the transient retry budget without sleeping', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data, dispatched } = makeData(http);
+    vi.mocked(http.getSlot).mockResolvedValue(read('v', 1, 1));
+    for (let i = 0; i < 5; i += 1) {
+      vi.mocked(http.putSlot).mockRejectedValueOnce(preconditionFailed());
+    }
+    vi.mocked(http.putSlot).mockResolvedValue({ incarnation: 1, version: 9 });
+    const seen: number[] = [];
+
+    await data.putConditional(
+      's',
+      (_old, attempts) => {
+        seen.push(attempts);
+        return 'x';
+      },
+      { maxRetries: 0, baseDelayMs: 1_000, maxDelayMs: 5_000 },
+    );
+
+    expect(seen).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(http.putSlot).toHaveBeenCalledTimes(6);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(dispatched).toEqual([['s', 'x']]);
+    expect(http.getSlot).toHaveBeenCalledTimes(6);
+  });
+
+  it('a lost conditional write is retried after the transient backoff with the same conditions', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data, dispatched } = makeData(http);
+    vi.mocked(http.getSlot).mockResolvedValue(read('v', 1, 1));
+    vi.mocked(http.putSlot)
+      .mockRejectedValueOnce(new NetworkError())
+      .mockResolvedValueOnce({ incarnation: 1, version: 2 });
+
+    const pending = data.putConditional('s', () => 'x', {
+      maxRetries: 2,
+      baseDelayMs: 50,
+      maxDelayMs: 100,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(http.putSlot).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(http.putSlot).mock.calls[0][2]).toEqual({ ifMatch: '1:1' });
+
+    await vi.advanceTimersByTimeAsync(49);
+    expect(http.putSlot).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.putSlot).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(http.putSlot).mock.calls[1][2]).toEqual({ ifMatch: '1:1' });
+
+    await pending;
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+    expect(dispatched).toEqual([['s', 'x']]);
+  });
+
+  it('backs off exponentially while a delete predicate keeps returning false', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data } = makeData(http);
+    vi.mocked(http.getSlot).mockResolvedValue(read('a', 1, 1));
+    vi.mocked(http.deleteSlot).mockResolvedValue(undefined);
+    const predicate = vi.fn((_old: Value | null, _attempts: number) => predicate.mock.calls.length >= 4);
+
+    const pending = data.deleteConditional('s', predicate, {
+      baseDelayMs: 100,
+      maxDelayMs: 150,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(predicate).toHaveBeenCalledTimes(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(predicate).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(predicate).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(149);
+    expect(predicate).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(predicate).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(149);
+    expect(predicate).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(predicate).toHaveBeenCalledTimes(4);
+
+    await pending;
+    expect(predicate.mock.calls.map((call) => call[1])).toEqual([0, 0, 0, 0]);
+    expect(http.deleteSlot).toHaveBeenCalledTimes(1);
+    expect(http.deleteSlot).toHaveBeenCalledWith('s', { ifMatch: '1:1' });
+  });
+
+  it('a delete predicate that waits through transients still deletes with the latest version', async () => {
+    vi.useFakeTimers();
+    const http = fakeHttp();
+    const { data } = makeData(http);
+    vi.mocked(http.getSlot)
+      .mockRejectedValueOnce(new RateLimitedError(1))
+      .mockResolvedValueOnce(read('a', 1, 1))
+      .mockResolvedValueOnce(read('b', 1, 2));
+    vi.mocked(http.deleteSlot).mockResolvedValue(undefined);
+    const predicate = vi.fn((old: Value | null, _attempts: number) => decode(old) === 'b');
+
+    const pending = data.deleteConditional('s', predicate, {
+      maxRetries: 1,
+      baseDelayMs: 50,
+      maxDelayMs: 100,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(http.getSlot).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    expect(predicate).toHaveBeenCalledTimes(1);
+
+    // First false predicate sleeps baseDelayMs (50) before re-reading.
+    await vi.advanceTimersByTimeAsync(49);
+    expect(http.getSlot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.getSlot).toHaveBeenCalledTimes(3);
+    expect(predicate).toHaveBeenCalledTimes(2);
+
+    await pending;
+    expect(http.deleteSlot).toHaveBeenCalledWith('s', { ifMatch: '1:2' });
   });
 });

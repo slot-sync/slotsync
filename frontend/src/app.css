@@ -773,3 +773,220 @@ tbody tr:last-child td {
     grid-template-columns: 1fr;
   }
 }
+
+/* 两步验证：客户端生成的 TOTP 二维码与手动密钥 */
+.totp-enroll {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px;
+  margin: 12px 0 16px;
+}
+
+.totp-qr {
+  flex: 0 1 220px;
+  width: 220px;
+  max-width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  /* 始终使用白底黑码，确保深色主题下仍可被扫码。 */
+  background: #ffffff;
+}
+
+.totp-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.totp-instructions {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.totp-instructions p {
+  margin: 0;
+}
+
+.totp-manual summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 14px;
+}
+
+.totp-manual p {
+  margin: 10px 0 8px;
+}
+
+.totp-secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.totp-secret {
+  display: inline-block;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 13px;
+  word-break: break-all;
+  user-select: all;
+}
+
+/* 版本历史时间线 */
+.version-history__sid {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-muted);
+  word-break: break-all;
+}
+
+.version-timeline {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.version-node {
+  position: relative;
+  display: flex;
+  gap: 14px;
+  padding-bottom: 14px;
+}
+
+.version-node:last-child {
+  padding-bottom: 0;
+}
+
+.version-node::before {
+  content: '';
+  position: absolute;
+  top: 22px;
+  bottom: -8px;
+  left: 7px;
+  width: 2px;
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+}
+
+.version-node:last-child::before {
+  display: none;
+}
+
+.version-node__dot {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin-top: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.version-node--reclaimed .version-node__dot {
+  background: var(--fg-muted);
+  opacity: 0.5;
+  box-shadow: none;
+}
+
+.version-card {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.version-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.version-card__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.version-facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.version-facts dt {
+  color: var(--fg-muted);
+}
+
+.version-facts dd {
+  margin: 0;
+}
+
+.version-node--reclaimed .version-card {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--border) 22%, transparent);
+  color: var(--fg-muted);
+}
+
+.badge--checkpoint {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+
+.badge--reclaimed {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--fg-muted) 10%, transparent);
+  color: var(--fg-muted);
+}
+
+.version-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .version-card {
+    padding: 10px;
+  }
+
+  .version-node {
+    gap: 10px;
+  }
+
+  .version-pager {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

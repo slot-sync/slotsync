@@ -7,6 +7,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import top.bcw2.slotsync.cp.ApiException;
+
 /// 最小 CBOR 解码器：只覆盖 WebAuthn 用到的子集。
 ///
 /// 需要它是因为 `attestationObject` 与 COSE 公钥都是 CBOR。支持无符号/负整数、
@@ -26,19 +28,19 @@ public final class Cbor {
 
     public static Object decode(byte[] data) {
         if (data == null || data.length == 0) {
-            throw new IllegalArgumentException("empty CBOR payload");
+            throw ApiException.invalid("empty CBOR payload");
         }
         Cbor parser = new Cbor(data);
         Object value = parser.parse();
         if (parser.offset != data.length) {
-            throw new IllegalArgumentException("trailing bytes after CBOR value");
+            throw ApiException.invalid("trailing bytes after CBOR value");
         }
         return value;
     }
 
     private Object parse() {
         if (this.offset >= this.data.length) {
-            throw new IllegalArgumentException("truncated CBOR payload");
+            throw ApiException.invalid("truncated CBOR payload");
         }
         int initial = this.data[this.offset++] & 0xFF;
         int major = initial >>> 5;
@@ -55,7 +57,7 @@ public final class Cbor {
             case 4 -> array(argument);
             case 5 -> map(argument);
             case 6 -> parse();
-            default -> throw new IllegalArgumentException("unsupported CBOR major type " + major);
+            default -> throw ApiException.invalid("unsupported CBOR major type " + major);
         };
     }
 
@@ -64,7 +66,7 @@ public final class Cbor {
             case 20 -> Boolean.FALSE;
             case 21 -> Boolean.TRUE;
             case 22 -> null;
-            default -> throw new IllegalArgumentException("unsupported CBOR simple value " + info);
+            default -> throw ApiException.invalid("unsupported CBOR simple value " + info);
         };
     }
 
@@ -78,7 +80,7 @@ public final class Cbor {
             case 26 -> read(4);
             case 27 -> read(8);
             case 31 -> -1L;
-            default -> throw new IllegalArgumentException("unsupported CBOR length " + info);
+            default -> throw ApiException.invalid("unsupported CBOR length " + info);
         };
     }
 
@@ -86,7 +88,7 @@ public final class Cbor {
         long value = 0;
         for (int i = 0; i < count; i++) {
             if (this.offset >= this.data.length) {
-                throw new IllegalArgumentException("truncated CBOR length");
+                throw ApiException.invalid("truncated CBOR length");
             }
             value = (value << 8) | (this.data[this.offset++] & 0xFF);
         }
@@ -98,7 +100,7 @@ public final class Cbor {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             while (true) {
                 if (this.offset >= this.data.length) {
-                    throw new IllegalArgumentException("truncated indefinite byte string");
+                    throw ApiException.invalid("truncated indefinite byte string");
                 }
                 if ((this.data[this.offset] & 0xFF) == BREAK) {
                     this.offset++;
@@ -106,13 +108,13 @@ public final class Cbor {
                 }
                 int chunkInitial = this.data[this.offset++] & 0xFF;
                 if ((chunkInitial >>> 5) != 2) {
-                    throw new IllegalArgumentException("expected byte string chunk inside indefinite string");
+                    throw ApiException.invalid("expected byte string chunk inside indefinite string");
                 }
                 out.writeBytes(bytes(argument(chunkInitial & 0x1F)));
             }
         }
         if (length > this.data.length - this.offset) {
-            throw new IllegalArgumentException("truncated CBOR byte string");
+            throw ApiException.invalid("truncated CBOR byte string");
         }
         byte[] slice = new byte[(int) length];
         System.arraycopy(this.data, this.offset, slice, 0, (int) length);
@@ -159,7 +161,7 @@ public final class Cbor {
     /// 读取映射里某个数字键对应的值（COSE 键是整数）。
     public static Object get(Object map, long key) {
         if (!(map instanceof Map<?, ?> entries)) {
-            throw new IllegalArgumentException("expected CBOR map");
+            throw ApiException.invalid("expected CBOR map");
         }
         return entries.get(key);
     }
@@ -168,20 +170,20 @@ public final class Cbor {
         if (value instanceof Long number) {
             return number;
         }
-        throw new IllegalArgumentException("expected CBOR integer");
+        throw ApiException.invalid("expected CBOR integer");
     }
 
     public static byte[] asBytes(Object value) {
         if (value instanceof byte[] bytes) {
             return bytes;
         }
-        throw new IllegalArgumentException("expected CBOR byte string");
+        throw ApiException.invalid("expected CBOR byte string");
     }
 
     public static String asText(Object value) {
         if (value instanceof String text) {
             return text;
         }
-        throw new IllegalArgumentException("expected CBOR text string");
+        throw ApiException.invalid("expected CBOR text string");
     }
 }

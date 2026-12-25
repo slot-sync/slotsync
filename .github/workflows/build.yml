@@ -1,12 +1,21 @@
 name: build
 
+permissions:
+  contents: read
+
 on:
   # 路径过滤（细节见 backend/docs/deployment/ci.md）：
   # - 只有后端/前端/SDK/工作区锁文件变了才跑这条流水线；**纯文档变更不触发**。
   # - `!` 开头是排除项，必须排在它要覆盖的包含项之后（后写的覆盖先写的）。
   # - SDK 源码会进前端 bundle（workspace 依赖），前端 bundle 又进网关 jar，
   #   所以 SDK 变更同样要跑这条流水线（SDK 自己的流水线在 sdk.yml）。
+  # - main 推送走 dev 通道；v* 标签推送走稳定通道（GitHub 对标签推送不执行 paths 过滤）。
+  #   其他分支的 push 不跑整条流水线，PR 仍由 pull_request 触发。
   push:
+    branches:
+      - main
+    tags:
+      - 'v*'
     paths:
       - 'backend/**'
       - 'frontend/**'
@@ -150,34 +159,73 @@ jobs:
       - name: Initiate dev environment
         run: bash scripts/dev-up.sh
 
-      - name: Boot jar with template config and probe health
+      - name: Boot two jars and verify sessions are shared across instances
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/slotsync-smoke"
           cp build/libs/slotsync-0.0.1-SNAPSHOT.jar "$RUNNER_TEMP/slotsync-smoke/"
           cp src/main/resources/application.yml.template "$RUNNER_TEMP/slotsync-smoke/application.yml"
           cd "$RUNNER_TEMP/slotsync-smoke"
-          java -jar slotsync-0.0.1-SNAPSHOT.jar > app.log 2>&1 &
-          echo $! > app.pid
-          for _ in $(seq 1 60); do
-            if ! kill -0 "$(cat app.pid)" 2>/dev/null; then
-              echo '::error::backend exited before the health endpoint became ready'
-              exit 1
-            fi
-            if curl -fsS -o /dev/null http://127.0.0.1:8080/actuator/health; then
-              echo 'health endpoint returned 200'
-              exit 0
-            fi
-            sleep 2
-          done
-          echo '::error::health endpoint did not return 200 within ~2 minutes'
-          exit 1
+          # curl 走明文 HTTP；模板的会话 Cookie 默认 Secure=true，只在本地冒烟里关掉。
+          export SLOTSYNC_SESSION_COOKIE_SECURE=false
+          cleanup() {
+            for pidfile in app-a.pid app-b.pid; do
+              if [ -f "$pidfile" ]; then kill "$(cat "$pidfile")" 2>/dev/null || true; fi
+            done
+          }
+          trap cleanup EXIT
+          start_instance() {
+            local port="$1" log="$2" pidfile="$3"
+            java -jar slotsync-0.0.1-SNAPSHOT.jar --server.port="$port" > "$log" 2>&1 &
+            echo $! > "$pidfile"
+            for _ in $(seq 1 90); do
+              if ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+                echo "::error::backend on port $port exited before the health endpoint became ready"
+                exit 1
+              fi
+              if curl -fsS -o /dev/null "http://127.0.0.1:$port/actuator/health"; then
+                echo "health endpoint on $port returned 200"
+                return 0
+              fi
+              sleep 2
+            done
+            echo "::error::health endpoint on $port did not return 200 within ~3 minutes"
+            exit 1
+          }
+          # 先等 A 启动完成（含 Flyway 迁移）再启动 B，避免两个实例在空库上并发迁移。
+          start_instance 8080 app-a.log app-a.pid
+          start_instance 8081 app-b.log app-b.pid
+          # issue #51：一个实例上登录，另一个实例要能凭同一 Cookie 识别（共享控制面库会话台账）。
+          email="smoke-$(date +%s)@example.com"
+          password='SmokePassw0rd!'
+          code=$(curl -sS -o register.json -w '%{http_code}' -X POST \
+            http://127.0.0.1:8080/cp/v1/account/register -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$email\",\"password\":\"$password\"}")
+          if [ "$code" != 201 ]; then
+            echo "::error::register returned $code"; cat register.json; exit 1
+          fi
+          code=$(curl -sS -c cookies.txt -o login.json -w '%{http_code}' -X POST \
+            http://127.0.0.1:8080/cp/v1/account/login -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$email\",\"password\":\"$password\"}")
+          if [ "$code" != 200 ]; then
+            echo "::error::login returned $code"; cat login.json; exit 1
+          fi
+          code=$(curl -sS -b cookies.txt -o me.json -w '%{http_code}' \
+            http://127.0.0.1:8081/cp/v1/account/me)
+          if [ "$code" != 200 ]; then
+            echo "::error::cross-instance /cp/v1/account/me returned $code"; cat me.json; exit 1
+          fi
+          # 首个注册账号必为管理员（#36），顺带证明身份不是本实例内存里的旧状态。
+          grep -q '"is_admin":true' me.json
+          echo 'session created on 8080 was accepted by 8081'
 
       - name: Dump logs on failure
         if: failure()
         run: |
-          echo '=== application log ==='
-          cat "$RUNNER_TEMP/slotsync-smoke/app.log" || true
+          echo '=== application log (instance A, 8080) ==='
+          cat "$RUNNER_TEMP/slotsync-smoke/app-a.log" || true
+          echo '=== application log (instance B, 8081) ==='
+          cat "$RUNNER_TEMP/slotsync-smoke/app-b.log" || true
           echo '=== mysql log ==='
           docker logs slotsync-dev-mysql || true
           echo '=== redis log ==='
@@ -185,7 +233,9 @@ jobs:
 
   image-amd64:
     needs: backend
-    if: github.repository == 'slot-sync/slotsync'
+    if: >-
+      github.repository == 'slot-sync/slotsync' && github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
@@ -205,9 +255,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
+          # 架构作业只推“构建原料”标签 sha-<7>-<arch>；面向用户的 dev/稳定标签
+          # 统一由 merge 作业创建 manifest list 时打上（见 ci.md 的通道表）。
           tags: |
             type=sha,suffix=-amd64
-            type=ref,event=branch,suffix=-amd64
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -245,7 +296,9 @@ jobs:
 
   image-arm64:
     needs: backend
-    if: github.repository == 'slot-sync/slotsync'
+    if: >-
+      github.repository == 'slot-sync/slotsync' && github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04-arm
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
@@ -267,7 +320,6 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
           tags: |
             type=sha,suffix=-arm64
-            type=ref,event=branch,suffix=-arm64
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -290,7 +342,9 @@ jobs:
 
   merge:
     needs: [image-amd64, image-arm64]
-    if: github.repository == 'slot-sync/slotsync'
+    if: >-
+      github.repository == 'slot-sync/slotsync' && github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     env:
       REGISTRY: registry.cn-hangzhou.aliyuncs.com
@@ -303,9 +357,17 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
+          # latest 只由 v* 标签（稳定通道）推动；dev 通道永远拿不到 latest。
+          flavor: |
+            latest=false
           tags: |
             type=sha
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{major}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -329,3 +391,30 @@ jobs:
 
       - name: Inspect image
         run: docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
+
+  release:
+    needs: [smoke, merge]
+    if: github.repository == 'slot-sync/slotsync' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # 每个发布标签在仓库里带一份人工撰写的发布说明（变更 / 升级注意 / 已知限制）。
+      # 标签、镜像、冒烟都成功后才创建 GitHub Release。
+      - name: Publish GitHub Release with curated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: .github/release-notes/${{ github.ref_name }}.md
+        run: |
+          set -euo pipefail
+          if [ ! -f "$NOTES" ]; then
+            echo "::error::missing release notes file: $NOTES"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES"
+          fi

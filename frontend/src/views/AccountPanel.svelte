@@ -18,6 +18,7 @@
     shortId,
     type PasskeyInfo,
   } from '../lib/control.js';
+  import { encodeQr, qrSvg } from '../lib/qr.js';
   import { passkeysLoadKey } from '../lib/passkeys.js';
   import { passkeysSupported, registerPasskey } from '../lib/webauthn.js';
 
@@ -45,6 +46,16 @@
   let totpEnrollment = $state<TotpEnrollment | null>(null);
   let totpCode = $state('');
   let totpPassword = $state('');
+  let totpSecretCopied = $state(false);
+
+  const totpQr = $derived.by(() => {
+    if (!totpEnrollment) return null;
+    try {
+      return qrSvg(encodeQr(totpEnrollment.otpauth_uri));
+    } catch {
+      return null;
+    }
+  });
 
   let newEmail = $state('');
   let deletePassword = $state('');
@@ -123,6 +134,7 @@
     try {
       totpEnrollment = await enrollTotp();
       totpCode = '';
+      totpSecretCopied = false;
     } catch (cause) {
       error = onError(cause);
     } finally {
@@ -143,12 +155,30 @@
       await activateTotp(code);
       totpEnrollment = null;
       totpCode = '';
+      totpSecretCopied = false;
       notice = '两步验证已开启。';
       await onChanged();
     } catch (cause) {
       error = onError(cause);
     } finally {
       busy = null;
+    }
+  }
+
+  function cancelTotpEnroll(): void {
+    totpEnrollment = null;
+    totpCode = '';
+    totpSecretCopied = false;
+  }
+
+  async function copyTotpSecret(): Promise<void> {
+    if (!totpEnrollment) return;
+    error = null;
+    try {
+      await navigator.clipboard.writeText(totpEnrollment.secret);
+      totpSecretCopied = true;
+    } catch {
+      error = '无法访问剪贴板，请展开手动设置后选择并复制密钥。';
     }
   }
 
@@ -328,13 +358,37 @@
         {busy === 'disable' ? '关闭中…' : '关闭两步验证'}
       </button>
     {:else if totpEnrollment}
-      <p class="hint">请在验证器中手动添加以下密钥（或导入 otpauth 链接），然后输入 6 位动态码完成开启。</p>
-      <dl class="detail-list">
-        <dt>密钥</dt>
-        <dd class="mono">{totpEnrollment.secret}</dd>
-        <dt>otpauth URI</dt>
-        <dd class="mono">{totpEnrollment.otpauth_uri}</dd>
-      </dl>
+      <p class="hint">使用验证器应用扫描下方二维码，然后输入 6 位动态码完成开启。二维码仅在当前浏览器生成。</p>
+      <div class="totp-enroll">
+        {#if totpQr}
+          <div class="totp-qr">
+            <svg
+              viewBox={`0 0 ${totpQr.viewSize} ${totpQr.viewSize}`}
+              role="img"
+              aria-label="用于开启两步验证的 TOTP 二维码"
+              shape-rendering="crispEdges"
+            >
+              <rect width={totpQr.viewSize} height={totpQr.viewSize} fill="#ffffff"></rect>
+              <path d={totpQr.path} fill="#000000"></path>
+            </svg>
+          </div>
+        {:else}
+          <p class="message message--error">二维码生成失败，请使用下方手动密钥添加。</p>
+        {/if}
+        <div class="totp-instructions">
+          <p class="hint">推荐使用支持 TOTP 的验证器 App（如 Bitwarden、1Password、Microsoft Authenticator 或 Google Authenticator）。</p>
+          <details class="totp-manual">
+            <summary>无法扫码？手动输入密钥</summary>
+            <p class="hint">在验证器中选择“输入设置密钥”，粘贴以下密钥并选择时间型（TOTP）。</p>
+            <div class="totp-secret-row">
+              <code class="mono totp-secret">{totpEnrollment.secret}</code>
+              <button class="button--ghost button--small" type="button" onclick={copyTotpSecret}>
+                {totpSecretCopied ? '已复制' : '复制密钥'}
+              </button>
+            </div>
+          </details>
+        </div>
+      </div>
       <div class="field">
         <label for="totp-code">动态码</label>
         <input id="totp-code" type="text" inputmode="numeric" autocomplete="one-time-code" bind:value={totpCode} />
@@ -343,7 +397,7 @@
         <button class="button--primary button--inline" type="button" disabled={busy !== null} onclick={activate}>
           {busy === 'activate' ? '验证中…' : '验证并开启'}
         </button>
-        <button class="button--ghost button--inline" type="button" disabled={busy !== null} onclick={() => (totpEnrollment = null)}>
+        <button class="button--ghost button--inline" type="button" disabled={busy !== null} onclick={cancelTotpEnroll}>
           取消
         </button>
       </div>

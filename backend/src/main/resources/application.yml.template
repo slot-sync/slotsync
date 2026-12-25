@@ -35,6 +35,10 @@ slotsync:
       jdbc-url: jdbc:mysql://127.0.0.1:3306/slotsync_cp
       password: slotsync-dev
       username: slotsync
+    rate-limit:
+      capacity: 240
+      exempt-admin: false
+      refill-period: 1m
     redis:
       host: 127.0.0.1
       port: 6379
@@ -100,6 +104,7 @@ slotsync:
     rp-name: SlotSync
   quota:
     exempt-admin: false
+    max-cid-bytes: 67108864
     max-object-bytes: 1048576
     max-user-bytes: 67108864
   rate-limit:

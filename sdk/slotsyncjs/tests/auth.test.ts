@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthOptions } from '../src/auth.js';
 import { AuthManager } from '../src/auth.js';
 import type { SlotCache } from '../src/cache.js';
+import { NetworkError, SlotSyncError } from '../src/errors.js';
 import { EventBus } from '../src/events.js';
 import { mergePolicy } from '../src/policy-config.js';
 import { clientStorageScope } from '../src/scope.js';
@@ -33,24 +34,34 @@ function installWindow(href = 'https://app.test/app', shared: SharedStorage = {}
   const calls: string[] = [];
   const localStorage = shared.localStorage ?? memoryStorage();
   const sessionStorage = shared.sessionStorage ?? memoryStorage();
+  const location = {
+    origin: 'https://app.test',
+    href,
+    assign: (url: string) => {
+      calls.push(url);
+    },
+    replace: (url: string) => {
+      calls.push(url);
+      location.href = url;
+    },
+  };
+  const history = {
+    state: null,
+    replaceState: vi.fn((_state: unknown, _title: string, url?: string | URL | null) => {
+      if (url !== undefined && url !== null) {
+        location.href = new URL(String(url), location.href).toString();
+      }
+    }),
+  };
 
   vi.stubGlobal('window', {
-    location: {
-      origin: 'https://app.test',
-      href,
-      assign: (url: string) => {
-        calls.push(url);
-      },
-      replace: (url: string) => {
-        calls.push(url);
-      },
-    },
-    history: { state: null, replaceState: vi.fn() },
+    location,
+    history,
     localStorage,
     sessionStorage,
   });
 
-  return { calls, localStorage, sessionStorage };
+  return { calls, localStorage, sessionStorage, location, history };
 }
 
 function makeAuth(overrides: Partial<AuthOptions> = {}): AuthManager {
@@ -109,6 +120,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -471,5 +483,785 @@ describe('AuthManager dynamic client registration', () => {
     expect(body.get('grant_type')).toBe('refresh_token');
     expect(body.get('client_id')).toBe('dyn-refresh');
     expect(auth.status).toBe('authenticated');
+  });
+});
+
+function seedTokens(localStorage: Storage, scope: string, tokens: Record<string, unknown>): void {
+  localStorage.setItem(`slotsync.token.${scope}`, JSON.stringify(tokens));
+}
+
+function seedPkce(
+  sessionStorage: Storage,
+  scope: string,
+  overrides: Record<string, unknown> = {},
+): void {
+  sessionStorage.setItem(
+    `slotsync.pkce.${scope}`,
+    JSON.stringify({
+      verifier: 'verifier-1',
+      state: 'state-1',
+      redirectUri: 'https://app.test/cb',
+      returnTo: 'https://app.test/app',
+      createdAt: Date.now(),
+      ...overrides,
+    }),
+  );
+}
+
+function readJson(storage: Storage, key: string): Record<string, unknown> | null {
+  const raw = storage.getItem(key);
+  return raw === null ? null : (JSON.parse(raw) as Record<string, unknown>);
+}
+
+describe('AuthManager token refresh lifecycle', () => {
+  it('a rejected refresh clears the session and the cache and emits auth-expired once', async () => {
+    const { localStorage } = installWindow();
+    const scope = 'client.cid';
+    seedTokens(localStorage, scope, {
+      accessToken: 'expired-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: 'invalid_grant', error_description: 'refresh token revoked' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = { clear: vi.fn(async () => undefined) } as unknown as SlotCache;
+    const events = new EventBus();
+    const expired: unknown[] = [];
+    events.on('auth-expired', (payload) => expired.push(payload));
+    const auth = makeAuth({ cache, events });
+    expect(auth.status).toBe('expired');
+
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+
+    expect(auth.status).toBe('anonymous');
+    expect(localStorage.getItem(`slotsync.token.${scope}`)).toBeNull();
+    expect(cache.clear).toHaveBeenCalledTimes(1);
+    expect(expired).toHaveLength(1);
+    expect(expired[0]).toBeInstanceOf(SlotSyncError);
+    expect(expired[0]).toMatchObject({
+      code: 'auth_expired',
+      status: 401,
+      message: 'refresh token revoked',
+    });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.test/oauth2/token');
+    expect(init.method).toBe('POST');
+    expect(init.cache).toBe('no-store');
+    const body = init.body as URLSearchParams;
+    expect(body.get('grant_type')).toBe('refresh_token');
+    expect(body.get('refresh_token')).toBe('refresh-1');
+    expect(body.get('client_id')).toBe('client');
+
+    // A cleared session must not hit the token endpoint again or re-emit.
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(expired).toHaveLength(1);
+  });
+
+  it('falls back to the HTTP status text when a failed refresh has no JSON body', async () => {
+    const { localStorage } = installWindow();
+    const scope = 'client.cid';
+    seedTokens(localStorage, scope, {
+      accessToken: 'expired-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('unavailable', { status: 503, statusText: 'Service Unavailable' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const events = new EventBus();
+    const expired: unknown[] = [];
+    events.on('auth-expired', (payload) => expired.push(payload));
+    const auth = makeAuth({ events });
+
+    await expect(auth.getAccessToken()).resolves.toBeNull();
+
+    expect(expired).toHaveLength(1);
+    expect(expired[0]).toMatchObject({
+      code: 'auth_expired',
+      status: 401,
+      message: 'Service Unavailable',
+    });
+    expect(auth.status).toBe('anonymous');
+  });
+
+  it('persists rotated tokens with a fresh expiry and uses the rotated refresh token next time', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const { localStorage } = installWindow();
+    const scope = 'client.cid';
+    const key = `slotsync.token.${scope}`;
+    seedTokens(localStorage, scope, {
+      accessToken: 'old-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(tokenResponse('access-2', 'refresh-2'))
+      .mockResolvedValueOnce(tokenResponse('access-3', 'refresh-3'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.getAccessToken()).resolves.toBe('access-2');
+
+    expect(auth.status).toBe('authenticated');
+    expect(readJson(localStorage, key)).toMatchObject({
+      accessToken: 'access-2',
+      refreshToken: 'refresh-2',
+      expiresAt: Date.now() + 3_600_000,
+      scope: 'client:cid:read client:cid:write',
+    });
+
+    // Entering the 60 s expiry skew window forces another proactive refresh.
+    vi.setSystemTime(Date.now() + 3_540_000);
+    expect(auth.status).toBe('expired');
+    await expect(auth.getAccessToken()).resolves.toBe('access-3');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const secondBody = (fetchMock.mock.calls[1] as [string, RequestInit])[1]
+      .body as URLSearchParams;
+    expect(secondBody.get('refresh_token')).toBe('refresh-2');
+    expect(readJson(localStorage, key)).toMatchObject({
+      accessToken: 'access-3',
+      refreshToken: 'refresh-3',
+      expiresAt: Date.now() + 3_600_000,
+    });
+  });
+
+  it('keeps the previous refresh token when the token response does not rotate it', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const { localStorage } = installWindow();
+    const scope = 'client.cid';
+    seedTokens(localStorage, scope, {
+      accessToken: 'old-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ access_token: 'access-2', expires_in: '3600' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.getAccessToken()).resolves.toBe('access-2');
+
+    const stored = readJson(localStorage, `slotsync.token.${scope}`);
+    expect(stored?.accessToken).toBe('access-2');
+    expect(stored?.refreshToken).toBe('refresh-1');
+    expect(stored?.expiresAt).toBe(Date.now() + 3_600_000);
+    expect(auth.status).toBe('authenticated');
+  });
+
+  it('coalesces concurrent refresh attempts into a single token request', async () => {
+    const { localStorage } = installWindow();
+    const scope = 'client.cid';
+    seedTokens(localStorage, scope, {
+      accessToken: 'old-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchMock = vi.fn().mockReturnValue(pending);
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    const first = auth.getAccessToken();
+    const second = auth.getAccessToken();
+    const direct = auth.refreshAccessToken();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    release(tokenResponse('access-2', 'refresh-2'));
+    await expect(Promise.all([first, second])).resolves.toEqual(['access-2', 'access-2']);
+    await expect(direct).resolves.toBe(true);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readJson(localStorage, `slotsync.token.${scope}`)?.accessToken).toBe('access-2');
+  });
+
+  it('leaves the expired session intact when the refresh request fails at the network level', async () => {
+    const { localStorage } = installWindow();
+    const scope = 'client.cid';
+    seedTokens(localStorage, scope, {
+      accessToken: 'old-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(tokenResponse('access-2', 'refresh-2'));
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = { clear: vi.fn(async () => undefined) } as unknown as SlotCache;
+    const events = new EventBus();
+    const expired: unknown[] = [];
+    events.on('auth-expired', (payload) => expired.push(payload));
+    const auth = makeAuth({ cache, events });
+
+    await expect(auth.getAccessToken()).rejects.toBeInstanceOf(NetworkError);
+
+    expect(auth.status).toBe('expired');
+    expect(expired).toEqual([]);
+    expect(cache.clear).not.toHaveBeenCalled();
+    expect(readJson(localStorage, `slotsync.token.${scope}`)?.accessToken).toBe('old-access');
+
+    // The in-flight promise was released, so a later attempt can still succeed.
+    await expect(auth.getAccessToken()).resolves.toBe('access-2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(auth.status).toBe('authenticated');
+  });
+
+  it('fails the refresh with auth-expired when the stored dynamic registration is missing', async () => {
+    const shared = { localStorage: memoryStorage(), sessionStorage: memoryStorage() };
+    const scope = storageScope(undefined);
+    seedTokens(shared.localStorage, scope, {
+      accessToken: 'expired-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    installWindow('https://app.test/app', shared);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = { clear: vi.fn(async () => undefined) } as unknown as SlotCache;
+    const events = new EventBus();
+    const expired: unknown[] = [];
+    events.on('auth-expired', (payload) => expired.push(payload));
+    const auth = makeAuth({ clientId: undefined, cache, events });
+    expect(auth.status).toBe('expired');
+
+    await expect(auth.refreshAccessToken()).resolves.toBe(false);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(expired).toHaveLength(1);
+    expect(expired[0]).toMatchObject({
+      code: 'auth_expired',
+      status: 401,
+      message: 'OAuth client registration is missing. Sign in again.',
+    });
+    expect(auth.status).toBe('anonymous');
+    expect(shared.localStorage.getItem(`slotsync.token.${scope}`)).toBeNull();
+    expect(cache.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a token expiring within the next minute as expired, and later as valid', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const { localStorage } = installWindow();
+
+    seedTokens(localStorage, 'client.cid', {
+      accessToken: 'access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() + 60_000,
+    });
+    expect(makeAuth().status).toBe('expired');
+
+    seedTokens(localStorage, 'client.cid', {
+      accessToken: 'access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() + 60_001,
+    });
+    expect(makeAuth().status).toBe('authenticated');
+
+    // Without a refresh token an expired access token leaves nothing to renew.
+    seedTokens(localStorage, 'client.cid', {
+      accessToken: 'access',
+      expiresAt: Date.now() - 1_000,
+    });
+    expect(makeAuth().status).toBe('anonymous');
+  });
+
+  it('never refreshes, revokes or logs out injected tokens', async () => {
+    installWindow();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = { clear: vi.fn(async () => undefined) } as unknown as SlotCache;
+    const auth = makeAuth({
+      cache,
+      injected: {
+        accessToken: 'injected-access',
+        refreshToken: 'injected-refresh',
+        expiresAt: Date.now() - 1_000,
+      },
+    });
+
+    expect(auth.status).toBe('expired');
+    await expect(auth.refreshAccessToken()).resolves.toBe(false);
+    // Injected tokens are never refreshed, so the expired token is handed to the caller as-is.
+    await expect(auth.getAccessToken()).resolves.toBe('injected-access');
+    await expect(auth.logout()).rejects.toMatchObject({ code: 'injected_tokens' });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(cache.clear).not.toHaveBeenCalled();
+    expect(auth.status).toBe('expired');
+  });
+
+  it('logout clears PKCE, tokens and cache even when revoke and cache clear fail', async () => {
+    const { localStorage, sessionStorage } = installWindow();
+    const scope = 'client.cid';
+    seedTokens(localStorage, scope, { accessToken: 'access', refreshToken: 'refresh' });
+    seedPkce(sessionStorage, scope);
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = {
+      clear: vi.fn(async () => {
+        throw new Error('cache unavailable');
+      }),
+    } as unknown as SlotCache;
+    const auth = makeAuth({ cache });
+
+    await expect(auth.logout()).resolves.toBeUndefined();
+
+    expect(auth.status).toBe('anonymous');
+    expect(localStorage.getItem(`slotsync.token.${scope}`)).toBeNull();
+    expect(sessionStorage.getItem(`slotsync.pkce.${scope}`)).toBeNull();
+    expect(cache.clear).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const revocations = fetchMock.mock.calls.map(([url, init]) => {
+      const body = (init as RequestInit).body as URLSearchParams;
+      return [url, body.get('token'), body.get('token_type_hint')];
+    });
+    expect(revocations).toEqual([
+      ['https://api.test/oauth2/revoke', 'access', 'access_token'],
+      ['https://api.test/oauth2/revoke', 'refresh', 'refresh_token'],
+    ]);
+
+    // Logging out again without a session does not revoke anything twice.
+    await auth.logout();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('login is a no-op while a stored access token is still valid', async () => {
+    const { localStorage, calls } = installWindow();
+    seedTokens(localStorage, 'client.cid', {
+      accessToken: 'live-access',
+      expiresAt: Date.now() + 3_600_000,
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await auth.login();
+
+    expect(calls).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(auth.status).toBe('authenticated');
+  });
+
+  it('login refreshes an expired stored session instead of redirecting', async () => {
+    const { localStorage, calls } = installWindow();
+    seedTokens(localStorage, 'client.cid', {
+      accessToken: 'old-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(tokenResponse('new-access', 'new-refresh'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+    expect(auth.status).toBe('expired');
+
+    await auth.login();
+
+    expect(calls).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(auth.status).toBe('authenticated');
+    await expect(auth.getAccessToken()).resolves.toBe('new-access');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('login falls back to a fresh authorization when the stored refresh token is rejected', async () => {
+    const { localStorage, calls } = installWindow();
+    const scope = 'client.cid';
+    seedTokens(localStorage, scope, {
+      accessToken: 'expired-access',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() - 1_000,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: 'invalid_grant', error_description: 'refresh token rejected' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const cache = { clear: vi.fn(async () => undefined) } as unknown as SlotCache;
+    const events = new EventBus();
+    const expired: unknown[] = [];
+    events.on('auth-expired', (payload) => expired.push(payload));
+    const auth = makeAuth({ cache, events });
+
+    await auth.login();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
+    const authorizeUrl = new URL(calls[0] as string);
+    expect(authorizeUrl.pathname).toBe('/oauth2/authorize');
+    expect(authorizeUrl.searchParams.get('client_id')).toBe('client');
+    expect(localStorage.getItem(`slotsync.token.${scope}`)).toBeNull();
+    expect(cache.clear).toHaveBeenCalledTimes(1);
+    expect(expired).toHaveLength(1);
+    expect(expired[0]).toMatchObject({ code: 'auth_expired', status: 401 });
+    expect(auth.status).toBe('anonymous');
+  });
+});
+
+describe('AuthManager callback lifecycle', () => {
+  const scope = 'client.cid';
+  const tokenKey = `slotsync.token.${scope}`;
+  const pkceKey = `slotsync.pkce.${scope}`;
+  const callbackUrl = 'https://app.test/cb?code=auth-code&state=state-1';
+
+  it('exchanges the code with the stored verifier, persists tokens, and cleans the callback URL', async () => {
+    const { localStorage, sessionStorage, calls, location, history } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope);
+    const fetchMock = vi.fn().mockResolvedValue(tokenResponse('access-1', 'refresh-1'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await auth.ready;
+
+    expect(auth.status).toBe('authenticated');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.test/oauth2/token');
+    expect(init.method).toBe('POST');
+    const body = init.body as URLSearchParams;
+    expect(body.get('grant_type')).toBe('authorization_code');
+    expect(body.get('code')).toBe('auth-code');
+    expect(body.get('client_id')).toBe('client');
+    expect(body.get('redirect_uri')).toBe('https://app.test/cb');
+    expect(body.get('code_verifier')).toBe('verifier-1');
+
+    expect(readJson(localStorage, tokenKey)).toMatchObject({
+      accessToken: 'access-1',
+      refreshToken: 'refresh-1',
+    });
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+    expect(history.replaceState).toHaveBeenCalledTimes(1);
+    expect(history.replaceState.mock.calls[0][2]).toBe('/cb');
+    expect(calls).toEqual(['https://app.test/app']);
+    expect(location.href).toBe('https://app.test/app');
+
+    // A second login on the cleaned URL with a valid token must not redirect again.
+    await auth.login();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['https://app.test/app']);
+  });
+
+  it('restores the stored returnTo hash without replacing the page', async () => {
+    const { sessionStorage, location, calls, history } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope, { returnTo: 'https://app.test/cb#done' });
+    const fetchMock = vi.fn().mockResolvedValue(tokenResponse('access-1', 'refresh-1'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await auth.ready;
+
+    expect(auth.status).toBe('authenticated');
+    expect(calls).toEqual([]);
+    expect(location.href).toBe('https://app.test/cb#done');
+    // First call removes the callback query, the second re-applies the hash.
+    expect(history.replaceState).toHaveBeenCalledTimes(2);
+    expect(history.replaceState.mock.calls[1][2]).toBe('/cb#done');
+  });
+
+  it('a denial error is rethrown once from login and later login starts a fresh authorization', async () => {
+    const url =
+      'https://app.test/cb?error=access_denied&error_description=User%20denied&state=state-1&scope=x';
+    const { sessionStorage, location, calls } = installWindow(url);
+    seedPkce(sessionStorage, scope);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'access_denied',
+      status: 400,
+      message: 'User denied',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(location.href).toBe('https://app.test/cb');
+    expect(auth.status).toBe('anonymous');
+
+    await expect(auth.login()).rejects.toMatchObject({ code: 'access_denied', status: 400 });
+    expect(calls).toEqual([]);
+
+    // The remembered callback error was consumed by the call above; this time a new
+    // authorize redirect is issued.
+    await auth.login().catch(() => undefined);
+    expect(calls).toHaveLength(1);
+    const authorizeUrl = new URL(calls[0] as string);
+    expect(authorizeUrl.pathname).toBe('/oauth2/authorize');
+    expect(authorizeUrl.searchParams.get('client_id')).toBe('client');
+  });
+
+  it('an OAuth error without a description falls back to the error code as the message', async () => {
+    const { location } = installWindow('https://app.test/cb?error=access_denied&state=state-1');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'access_denied',
+      status: 400,
+      message: 'access_denied',
+    });
+    expect(location.href).toBe('https://app.test/cb');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a callback with no stored PKCE entry, clears the params, and does not exchange', async () => {
+    const { location, sessionStorage } = installWindow(callbackUrl);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'invalid_state',
+      message: 'No PKCE state found for this callback.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(location.href).toBe('https://app.test/cb');
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+    expect(auth.status).toBe('anonymous');
+  });
+
+  it('rejects an expired PKCE authorization, removes it, and clears the params', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const { location, sessionStorage } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope, { createdAt: Date.now() - 15 * 60_000 - 1 });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'expired_state',
+      message: 'The PKCE authorization attempt has expired. Try again.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+    expect(location.href).toBe('https://app.test/cb');
+  });
+
+  it('accepts a PKCE authorization that is exactly at the TTL boundary', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const { sessionStorage } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope, { createdAt: Date.now() - 15 * 60_000 });
+    const fetchMock = vi.fn().mockResolvedValue(tokenResponse('access-1', 'refresh-1'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await auth.ready;
+
+    expect(auth.status).toBe('authenticated');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+  });
+
+  it('rejects a mismatched state, removes the PKCE entry, and never calls the token endpoint', async () => {
+    const { location, sessionStorage } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope, { state: 'expected-state' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'invalid_state',
+      message: 'OAuth state does not match the pending authorization.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+    expect(location.href).toBe('https://app.test/cb');
+    expect(auth.status).toBe('anonymous');
+  });
+
+  it('surfaces a token endpoint OAuth error and removes the unexchangeable PKCE entry', async () => {
+    const { location, sessionStorage } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope);
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: 'invalid_grant', error_description: 'authorization code expired' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'invalid_grant',
+      status: 400,
+      message: 'authorization code expired',
+    });
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+    expect(location.href).toBe('https://app.test/cb');
+    expect(auth.status).toBe('anonymous');
+  });
+
+  it('rejects a token response without access_token and removes the PKCE entry', async () => {
+    const { location, sessionStorage } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope);
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ token_type: 'Bearer', expires_in: 3600 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'invalid_response',
+      message: 'Token endpoint returned no access_token.',
+    });
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+    expect(location.href).toBe('https://app.test/cb');
+    expect(auth.status).toBe('anonymous');
+  });
+
+  it('rethrows a network failure from the token endpoint after clearing the callback params', async () => {
+    const { location, sessionStorage } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope);
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).rejects.toMatchObject({
+      code: 'network_error',
+      message: 'OAuth token request failed.',
+    });
+    expect(location.href).toBe('https://app.test/cb');
+    expect(auth.status).toBe('anonymous');
+    // The pending PKCE entry was not discarded by the transport failure.
+    expect(sessionStorage.getItem(pkceKey)).not.toBeNull();
+  });
+
+  it('still authenticates in memory when token persistence throws', async () => {
+    const { localStorage, sessionStorage, location } = installWindow(callbackUrl);
+    seedPkce(sessionStorage, scope);
+    localStorage.setItem = () => {
+      throw new Error('quota exceeded');
+    };
+    const fetchMock = vi.fn().mockResolvedValue(tokenResponse('access-1', 'refresh-1'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await auth.ready;
+
+    expect(auth.status).toBe('authenticated');
+    await expect(auth.getAccessToken()).resolves.toBe('access-1');
+    expect(location.href).toBe('https://app.test/app');
+    expect(sessionStorage.getItem(pkceKey)).toBeNull();
+  });
+
+  it('ignores a callback that has a code but no state', async () => {
+    const { location } = installWindow('https://app.test/cb?code=only-code');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.ready).resolves.toBeUndefined();
+    await expect(auth.login()).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(auth.status).toBe('anonymous');
+    expect(location.href).toBe('https://app.test/cb?code=only-code');
+  });
+});
+
+describe('AuthManager storage validation', () => {
+  it('ignores a stored registration for a different redirect URI and registers anew', async () => {
+    const shared = { localStorage: memoryStorage(), sessionStorage: memoryStorage() };
+    const scope = storageScope(undefined);
+    shared.localStorage.setItem(
+      `slotsync.registration.${scope}`,
+      JSON.stringify({
+        clientId: 'stale-client',
+        redirectUri: 'https://app.test/other',
+        scope: 'client:cid:read client:cid:write',
+        registeredAt: 1,
+      }),
+    );
+    installWindow('https://app.test/app', shared);
+    const fetchMock = vi.fn().mockResolvedValue(registrationResponse('dyn-fresh'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth({ clientId: undefined });
+
+    await auth.login();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readJson(shared.localStorage, `slotsync.registration.${scope}`)?.clientId).toBe(
+      'dyn-fresh',
+    );
+  });
+
+  it('ignores a stored registration with a corrupt payload and registers anew', async () => {
+    const shared = { localStorage: memoryStorage(), sessionStorage: memoryStorage() };
+    const scope = storageScope(undefined);
+    shared.localStorage.setItem(`slotsync.registration.${scope}`, '{not-json');
+    installWindow('https://app.test/app', shared);
+    const fetchMock = vi.fn().mockResolvedValue(registrationResponse('dyn-fresh'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth({ clientId: undefined });
+
+    await auth.login();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readJson(shared.localStorage, `slotsync.registration.${scope}`)?.clientId).toBe(
+      'dyn-fresh',
+    );
+  });
+
+  it('rejects dynamic registration when localStorage is unavailable', async () => {
+    const { localStorage } = installWindow();
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage blocked');
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(registrationResponse('dyn-1'));
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth({ clientId: undefined });
+
+    await expect(auth.login()).rejects.toMatchObject({
+      code: 'storage_unavailable',
+      message: 'Local storage is unavailable; cannot persist dynamic client registration.',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('rejects starting PKCE login when sessionStorage is unavailable', async () => {
+    const { calls } = installWindow();
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage blocked');
+      },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = makeAuth();
+
+    await expect(auth.login()).rejects.toMatchObject({
+      code: 'storage_unavailable',
+      message: 'Session storage is unavailable; cannot start PKCE login.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
   });
 });
