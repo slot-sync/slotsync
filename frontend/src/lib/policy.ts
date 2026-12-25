@@ -1,5 +1,5 @@
-import { DEFAULT_POLICY } from 'slotsyncjs';
-import type { Policy } from 'slotsyncjs';
+import { DEFAULT_POLICY } from '@slot-sync/slotsyncjs';
+import type { Policy } from '@slot-sync/slotsyncjs';
 
 /// 策略窗口格式（backend `policy/Window`）：正整数 + 单位后缀。
 const WINDOW_PATTERN = /^(\d+)(min|mon|[shdwy])$/;

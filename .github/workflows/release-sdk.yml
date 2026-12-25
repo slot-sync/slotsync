@@ -1,0 +1,88 @@
+name: release-sdk
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (semver, e.g. 0.2.0). Applied to sdk/slotsyncjs/package.json for this run only.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-sdk
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify the workflow runs on main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::run this workflow on main (got $GITHUB_REF)"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply version from the workflow input
+        working-directory: sdk/slotsyncjs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          echo "publishing @slot-sync/slotsyncjs $(node -p "require('./package.json').version")"
+
+      - name: Reject an already published version
+        working-directory: sdk/slotsyncjs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if npm view "@slot-sync/slotsyncjs@$VERSION" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "::error::@slot-sync/slotsyncjs@$VERSION is already published; npm versions are immutable"
+            exit 1
+          fi
+
+      - name: Lint
+        run: pnpm --filter @slot-sync/slotsyncjs lint
+
+      - name: Typecheck
+        run: pnpm --filter @slot-sync/slotsyncjs typecheck
+
+      - name: Unit tests
+        run: pnpm --filter @slot-sync/slotsyncjs test
+
+      - name: Build
+        run: pnpm --filter @slot-sync/slotsyncjs build
+
+      - name: Configure npm authentication
+        working-directory: sdk/slotsyncjs
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > .npmrc
+          else
+            echo "No NPM_TOKEN secret; relying on npm trusted publishing (OIDC)."
+          fi
+
+      - name: Publish to npm
+        working-directory: sdk/slotsyncjs
+        run: npm publish --provenance --access public --registry=https://registry.npmjs.org

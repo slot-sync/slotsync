@@ -6,14 +6,14 @@
   "description": "SlotSync WebUI: 登录/注册页兼作 OAuth 授权页。",
   "scripts": {
     "dev": "vite",
-    "build": "pnpm --filter slotsyncjs build && vite build",
+    "build": "pnpm --filter @slot-sync/slotsyncjs build && vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint .",
-    "test": "pnpm --filter slotsyncjs build && vitest run"
+    "test": "pnpm --filter @slot-sync/slotsyncjs build && vitest run"
   },
   "dependencies": {
-    "slotsyncjs": "workspace:*"
+    "@slot-sync/slotsyncjs": "workspace:*"
   },
   "devDependencies": {
     "@eslint/js": "^9.9.0",
