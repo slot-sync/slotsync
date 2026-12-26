@@ -131,7 +131,7 @@ subscribe(sid, cb): Unsubscribe    // 变更流 + 对订阅 slot 的条件读
 
 ```ts
 policy.get(): Promise<Policy>      // GET /dp/v1/clients/{cid}/policy；返回当前值，应用自行判断
-// 尚未提供（见 #31）：policy.editUrl(): string  // 生成 WebUI 配置预填 URL
+policy.editUrl(): string           // 生成 WebUI 策略编辑页预填 URL（携带当前实例 cid 与合并后的策略）
 
 interface Policy {                 // 策略 spec v1 JSON 直映射
   v: 1
@@ -145,6 +145,11 @@ interface Policy {                 // 策略 spec v1 JSON 直映射
   }
 }
 ```
+
+- `policy.editUrl()` 返回同源 WebUI 的绝对 URL：
+  `{gatewayUrl}/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`。
+  `policy` 是当前 SDK 实例**合并后的策略**（应用配置 `policy` 与内置默认值合并），编码与 OAuth authorize 的 `policy` 扩展参数同一套（base64url(完整策略 JSON)）。
+  已登录 WebUI 打开该链接后，策略编辑页会为对应 `cid` 预填表单；**仅预填**，用户仍需核对、编辑并点击保存，才会经控制面 `PUT /cp/v1/clients/{cid}/policy` 提交。畸形或缺失的策略 payload 会被 WebUI 忽略并提示，不会自动写入。
 
 ## 6. 状态事件与错误
 

@@ -81,7 +81,7 @@ async function codeChallenge(verifier: string): Promise<string> {
   return bytesToBase64Url(new Uint8Array(digest));
 }
 
-function encodePolicy(policy: Policy): string {
+export function encodePolicy(policy: Policy): string {
   return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(policy)));
 }
 
