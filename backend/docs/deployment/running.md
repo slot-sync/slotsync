@@ -20,7 +20,7 @@ java -jar "$JAR" --spring.config.location=file:./application.yml
 
 ## 选项二：容器镜像
 
-镜像：`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:dev`（`main` 通道；通道规则详见 [ci.md](ci.md)）。
+镜像：`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main`（`main` 通道；通道规则详见 [ci.md](ci.md)）。
 
 容器直接通过环境变量接收连接配置，无需挂载 `application.yml`，也无需执行本地开发用的 `dev-up.sh`。准备可访问的 MySQL（已建 `slotsync_cp`、`slotsync_dp` 两个库及有权限的账号）与 Redis，按实际环境填写：
 
@@ -39,7 +39,7 @@ docker run -it --rm --name slotsync -p 8080:8080 \
   -e SLOTSYNC_DP_DB_JDBC_URL -e SLOTSYNC_DP_DB_USERNAME -e SLOTSYNC_DP_DB_PASSWORD \
   -e SLOTSYNC_CP_REDIS_HOST -e SLOTSYNC_DP_REDIS_HOST \
   -e SLOTSYNC_SESSION_COOKIE_SECURE=false \
-  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:dev
+  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
 ```
 
 - 容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。

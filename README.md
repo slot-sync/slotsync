@@ -81,7 +81,7 @@ docker run -it --rm --name slotsync -p 8080:8080 \
   -e SLOTSYNC_DP_DB_JDBC_URL -e SLOTSYNC_DP_DB_USERNAME -e SLOTSYNC_DP_DB_PASSWORD \
   -e SLOTSYNC_CP_REDIS_HOST -e SLOTSYNC_DP_REDIS_HOST \
   -e SLOTSYNC_SESSION_COOKIE_SECURE=false \
-  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:dev
+  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
 ```
 
 容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。本地明文 HTTP 快速开始才关闭 Secure cookie；HTTPS 部署时不要设置 `SLOTSYNC_SESSION_COOKIE_SECURE=false`。Redis 端口非默认 `6379` 时另传 `SLOTSYNC_CP_REDIS_PORT` / `SLOTSYNC_DP_REDIS_PORT`；其他配置项与环境变量见 [running.md](backend/docs/deployment/running.md)。
