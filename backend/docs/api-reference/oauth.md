@@ -85,7 +85,7 @@ OIDC 与现有 OAuth 流的关系：
 - **授权确认的两条提交路径**（同一套判定，逻辑都在 `oauth/ConsentService`）：
   - 有前端产物：前端 `POST /oauth2/consent`（JSON）拿回 `{action, fields}`，用隐藏表单 POST 回 `/oauth2/authorize`（带同一枚 CSRF 令牌）；
   - 无前端产物：服务端直出确认页，`POST /oauth2/consent`（表单）后回一张自动提交页 POST 回 `/oauth2/authorize`。
-- **CSRF**：确认页上下文里带的是请求属性里的**掩码令牌**（生产为 `XorCsrfTokenRequestAttributeHandler`），表单隐藏字段 `_csrf` 与 `X-CSRF-TOKEN` 头都接受掩码值。网关的三条 SecurityFilterChain（WebUI 登录链、SAS 链、cp 链）统一钉同一个 request handler（`CsrfTokens.requestHandler()`），令牌来源与读取顺序一致：请求头 `X-CSRF-TOKEN` 优先，其次表单参数 `_csrf`。
+- **CSRF**：确认页上下文里带的是请求属性里的**掩码令牌**（生产为 `XorCsrfTokenRequestAttributeHandler`），表单隐藏字段 `_csrf` 与 `X-CSRF-TOKEN` 头都接受掩码值。令牌保存在 `CookieCsrfTokenRepository.withHttpOnlyFalse()`（`XSRF-TOKEN` Cookie，支持多实例校验）。**两条启用 CSRF 的 `SecurityFilterChain`**（order 0 SAS 链与 order 3 WebUI 兜底/表单登录链）统一钉同一个 request handler（`CsrfTokens.requestHandler()`），读取顺序为请求头 `X-CSRF-TOKEN` 优先、表单参数 `_csrf` 次之；SAS 链上无需会话 Cookie 授权的 6 个 POST 协议端点显式豁免，而 `/dp/**`（order 1）与 `/cp/**`（order 2）两条链禁用显式 CSRF 校验。四条链的完整矩阵、分类规则与各无令牌立场的前提/失效边界见 [backend-design.md §4.1](../backend-design.md#41-csrf-防护口径与端点分类规则)。
 - **新建 cid 与沿用已登记 cid**：确认上下文里每个权限点带 `existing`（该 cid 是否已在当前用户名下的 client 登记表里）。页面用徽标区分：待新建的 cid 显示"按下面的策略创建"，已登记的 cid 显示"已登记 · 沿用已保存的策略"，策略编辑区只在**有待新建 cid** 时出现。确认提交后，服务端只为待新建的 cid 调注册接口（携带用户确认后的策略 JSON），已登记的 cid 不重复创建、不改动其策略；响应里回 `created_cids` / `existing_cids` 两个列表。
 - **策略预填与改写**：确认上下文里的 `policy` 是 authorize 扩展参数 `policy`（base64url(JSON)）解码后的结果；用户可在页面上改，提交时带回，**注册新 cid 时携带的是用户确认后的策略**；已登记的 cid 不受本次策略影响。
 - **前端缺失时后端仍可用**：`/login` 退化为服务端直出的表单登录页（`POST /login`，带 CSRF 令牌；表单登录成功后按 RequestCache 回原授权请求），`/register` 退化为提示页（注册接口仍可用），授权确认退化为服务端直出页，功能不缺。
