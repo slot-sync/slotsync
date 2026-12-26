@@ -2,7 +2,7 @@
 ## 从源码构建 jar
 
 ```bash
-pnpm clean-install
+pnpm install --frozen-lockfile
 
 cd backend
 ./gradlew bootJar
