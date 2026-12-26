@@ -176,11 +176,22 @@ public class OAuthServerConfiguration {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
 
         // 数据面（SDK）与授权服务器的跨源 fetch
+        // 必须显式暴露增量读（/checkpoint、/patch）、版本元信息与 429 限流头：
+        // 否则浏览器在跨域场景下会隐藏 X-Version / X-Encoding / X-Value-Version 等响应头，
+        // 导致 SDK 把增量读版本解析成 0:0，订阅回调静默失效（issue #89）。
         CorsConfiguration open = new CorsConfiguration();
         open.setAllowedOrigins(List.of("*"));
         open.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         open.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "If-None-Match", "If-Match"));
-        open.setExposedHeaders(List.of("ETag", "Location"));
+        open.setExposedHeaders(List.of(
+                "ETag",
+                "Location",
+                "Retry-After",
+                "X-Version",
+                "X-Incarnation",
+                "X-Encoding",
+                "X-Base-Version",
+                "X-Value-Version"));
         open.setAllowCredentials(false);
         open.setMaxAge(3600L);
         source.registerCorsConfiguration("/dp/**", open);

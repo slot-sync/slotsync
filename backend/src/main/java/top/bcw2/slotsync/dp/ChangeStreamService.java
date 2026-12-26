@@ -2,6 +2,7 @@ package top.bcw2.slotsync.dp;
 
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -79,9 +80,10 @@ public class ChangeStreamService implements MessageListener {
     }
 
     /// 测试用注册入口：用给定 sink 建立一条订阅（不发 SSE 头）。
-    void subscribeWithSink(String userId, String cid, FrameSink sink) {
-        addStream(userId, cid, sink);
+    Stream subscribeWithSink(String userId, String cid, FrameSink sink) {
+        Stream stream = addStream(userId, cid, sink);
         sink.event("ready", "{}");
+        return stream;
     }
 
     @Override
@@ -103,15 +105,20 @@ public class ChangeStreamService implements MessageListener {
     void heartbeat() {
         for (Set<Stream> set : this.streams.values()) {
             for (Stream stream : set) {
-                stream.sink.ping();
-                if (stream.sink.failed()) {
-                    remove(stream);
-                    continue;
-                }
-                if (!this.cidChecker.exists(stream.userId, stream.cid)) {
-                    stream.sink.event("fatal", "{\"reason\":\"cid_deleted\"}");
-                    stream.sink.complete();
-                    remove(stream);
+                try {
+                    stream.sink.ping();
+                    if (stream.sink.failed()) {
+                        remove(stream);
+                        continue;
+                    }
+                    if (!this.cidChecker.exists(stream.userId, stream.cid)) {
+                        stream.sink.event("fatal", "{\"reason\":\"cid_deleted\"}");
+                        stream.sink.complete();
+                        remove(stream);
+                    }
+                } catch (RuntimeException ex) {
+                    log.warn("change stream: heartbeat failed for {}/{}: {}",
+                            stream.userId, stream.cid, ex.toString());
                 }
             }
         }
@@ -119,18 +126,19 @@ public class ChangeStreamService implements MessageListener {
 
     private Stream addStream(String userId, String cid, FrameSink sink) {
         Stream stream = new Stream(userId, cid, sink);
-        this.streams.computeIfAbsent(key(userId, cid), k -> ConcurrentHashMap.newKeySet()).add(stream);
+        this.streams.compute(key(userId, cid), (k, existing) -> {
+            Set<Stream> set = existing != null ? existing : ConcurrentHashMap.newKeySet();
+            set.add(stream);
+            return set;
+        });
         return stream;
     }
 
-    private void remove(Stream stream) {
-        Set<Stream> set = this.streams.get(key(stream.userId, stream.cid));
-        if (set != null) {
+    void remove(Stream stream) {
+        this.streams.computeIfPresent(key(stream.userId, stream.cid), (k, set) -> {
             set.remove(stream);
-            if (set.isEmpty()) {
-                this.streams.remove(key(stream.userId, stream.cid));
-            }
-        }
+            return set.isEmpty() ? null : set;
+        });
     }
 
     private static String key(String userId, String cid) {
@@ -167,7 +175,11 @@ public class ChangeStreamService implements MessageListener {
 
         @Override
         public void complete() {
-            this.emitter.complete();
+            try {
+                this.emitter.complete();
+            } catch (IllegalStateException ex) {
+                this.failed = true;
+            }
         }
 
         @Override
@@ -177,7 +189,7 @@ public class ChangeStreamService implements MessageListener {
     }
 
     /// 一条订阅：持有 sink 与按 sid 的待发缓冲。
-    private final class Stream {
+    final class Stream {
 
         private final String userId;
         private final String cid;
@@ -205,15 +217,22 @@ public class ChangeStreamService implements MessageListener {
             this.pending.clear();
             for (ChangeEvent event : copy.values()) {
                 this.sink.event("change", data(event));
+                if (this.sink.failed()) {
+                    remove(this);
+                    return;
+                }
             }
         }
 
         private String data(ChangeEvent event) {
-            if (event.version() == null) {
-                return "{\"op\":\"" + event.op() + "\",\"sid\":\"" + event.sid() + "\"}";
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("op", event.op());
+            payload.put("sid", event.sid());
+            if (event.version() != null) {
+                payload.put("version", event.version());
+                payload.put("incarnation", event.incarnation());
             }
-            return "{\"op\":\"" + event.op() + "\",\"sid\":\"" + event.sid() + "\",\"version\":"
-                    + event.version() + ",\"incarnation\":" + event.incarnation() + "}";
+            return mapper.writeValueAsString(payload);
         }
     }
 }
