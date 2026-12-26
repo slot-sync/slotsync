@@ -49,12 +49,84 @@ flowchart TB
 - **SDK 吸收复杂度**：缓存、变更流订阅与重连、透明 zstd 增量解压、429 退避、token 续期，应用只看到 `get / put / subscribe`。
 - **版本元数据不被 GC 裁剪**：GC 只回收内容字节，存续 slot 的历史列表完整；用户删除 slot/cid 则彻底清除；保留策略按 cid（client namespace）配置（注册时原子携带，后续仅用户经 WebUI 修改），执行在服务端。
 - **安全模型**：网关兼 OAuth server，设备级 token 可单独吊销；Redis/MySQL 仅内网，公网只暴露网关；控制面库与数据库不耦合。
-- **v1 范围边界**：本架构逐项的纳入 / 不纳入清单见 [backend/docs/v1-scope.md](backend/docs/v1-scope.md)。
+
+三层 API ：
+
+| 层 | 前缀 | 认证 | 消费者 | 职责 |
+| --- | --- | --- | --- | --- |
+| OAuth | `/oauth2` | RFC 形态 | SDK | 授权码 + PKCE、动态注册、换/刷/吊销 token |
+| 数据面 | `/dp/v1` | bearer + cid scope | SDK | slot 读写删、条件读、SSE 变更流、策略只读 |
+| 控制面 | `/cp/v1` | 会话 cookie | WebUI | 账号、凭证与 cid 生命周期、策略写入、历史、用量、管理 |
+
+协议与设计细节见 [api-reference](backend/docs/api-reference/README.md) 与 [后端设计](backend/docs/backend-design.md)；v1 范围边界见 [v1 范围边界](backend/docs/v1-scope.md)。
+
+## 快速开始
+
+### 准备环境
+
+前置：MySQL（两个 schema）与 Redis，以及一份 `application.yml`（可参考模板[application.yml](backend/src/main/resources/application.yml.template)修改）。可用 [`backend/scripts/dev-up.sh`](backend/scripts/dev-up.sh`)通过 Docker 一键起库并初始化：
+
+```bash
+cd backend
+./scripts/dev-up.sh                            # Docker 起 MySQL + Redis 并初始化两库
+cp src/main/resources/application.yml.template src/main/resources/application.yml
+```
+
+然后直接用 Docker 运行：
+
+```bash
+docker run -it -p 8080:8080 \
+  -v "$PWD/src/main/resources/application.yml:/application/application.yml:ro" \
+  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
+```
+
+或本地构建源码（需有 node 和 java 环境，详见[环境要求](backend/docs/deployment/requirements.md)）：
+
+```
+SLOTSYNC_SESSION_COOKIE_SECURE=false ./gradlew bootRun
+```
+
+然后再浏览器打开 `http://127.0.0.1:8080/`，首个注册的账号自动成为管理员。
+
+### 应用接入（TS SDK）
+
+```ts
+import { createSlotSync } from '@slot-sync/slotsyncjs';
+
+const sync = createSlotSync({
+  cid: 'my-notes-app',                        // 应用稳定 id（实例单 cid）
+  redirectUri: `${window.location.origin}/`,  // 回调页，应用自选
+});                                           // 不传 clientId：首次登录自动动态注册
+
+await sync.auth.login();                      // OAuth 授权码 + PKCE，SDK 托管跳转/回调/续期
+await sync.put('greeting', 'hello');          // 写入即产生新版本
+const value = await sync.get('greeting');     // Uint8Array | null
+sync.subscribe('greeting', (v) => render(v)); // SSE 唤醒 + 条件读，变更秒级到达
+```
+
+完整接入步骤见 [integration.md](sdk/slotsyncjs/docs/integration.md)，API 总览见 [sdk-api.md](sdk/slotsyncjs/docs/sdk-api.md)。SDK 可视化能力展示见 [slot-sync/playground](https://github.com/slot-sync/playground)。
+
+## 运行环境
+
+| 组件 | 版本 | 用途 |
+| --- | --- | --- |
+| Java（JRE） | 25 | 网关进程运行时 |
+| MySQL 兼容数据库 | 在 MySQL 8.4 上测试，官方网关在 MariaDB 11 上部署 | 持久化数据 |
+| Redis 兼容服务 | 在 Redis 7 上测试，官方网关在 Valkey 9 上部署 | 缓存 + 跨实例共享状态 |
+
+详见：
+
+| 文档 | 内容 |
+| --- | --- |
+| [requirements.md](backend/docs/deployment/requirements.md) | 运行时与开发环境依赖详情 |
+| [build.md](backend/docs/deployment/build.md) | 源码构建 jar / 测试 / Docker 镜像打包 |
+| [running.md](backend/docs/deployment/running.md) | 运行与开发形态 |
+| [reverse-proxy.md](backend/docs/deployment/reverse-proxy.md) | 对外部署（TLS 反代 / 多实例） |
 
 ## 发布通道
 
 - **Docker 镜像**（`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync`）：`dev` 与提交快照 `sha-<7>` 由 `main` 推送构建；稳定版标签（`1.0.0`、`1.0`、`1`、`stable`、`latest`）只由 `v*` 标签发布，`latest` 跟随稳定版。
-- **npm `slotsyncjs`**：`next` 是 `main` 的预发布版本；`latest` 只来自版本标签。
+- **npm `@slot-sync/slotsyncjs`**：`next` 是 `main` 的预发布版本；`latest` 只来自版本标签。
 - **部署**：`main` 推送只会自动重启 dev 实例；stable 实例由运维显式部署选定的版本标签，不随 `main` 自动重启。
 - **GitHub Release**：每个稳定标签对应一份 `v*.*.*` Release 与仓库内发布说明；发布步骤与完整通道规则见 [CI/CD 文档](backend/docs/deployment/ci.md)。
 
@@ -65,3 +137,7 @@ flowchart TB
 | `backend/` | 网关 + 存储 + 控制面（含协议/设计/plan 文档） | Java 25、Spring Boot 4、Spring Security、Authorization Server、MySQL ×2、Redis |
 | `sdk/slotsyncjs/` | 浏览器 SDK（npm 包发布） | TypeScript |
 | `frontend/` | WebUI（管理 + 可视化 + OAuth 登录/授权页） | Svelte（默认打包进网关 jar，同源） |
+
+## 文档
+
+见 [backend/docs/README.md](backend/docs/README.md)
