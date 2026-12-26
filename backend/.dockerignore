@@ -2,4 +2,6 @@
 **
 !build
 !build/libs
-!build/libs/slotsync-0.0.1-SNAPSHOT.jar
+# 不写死版本：bootJar 产物名随 Gradle project.version 变化；普通 jar 不进镜像上下文。
+!build/libs/slotsync-*.jar
+build/libs/*-plain.jar

@@ -128,14 +128,35 @@ jobs:
           SLOTSYNC_TEST_MYSQL_PASSWORD: root
         run: ./gradlew test
 
-      # jar 名固定：slotsync-0.0.1-SNAPSHOT.jar（rootProject=slotsync，version=0.0.1-SNAPSHOT）。
+      # 产物名由 Gradle 的 project.version 决定；main/PR 用 build.gradle.kts 的默认版本，
+      # 发布标签（v1.0.0 等）则用去掉前导 v 后的版本覆盖，避免稳定包仍带 SNAPSHOT。
       - name: bootJar
-        run: ./gradlew bootJar
+        run: |
+          set -euo pipefail
+          gradle_args=()
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            release_version="${GITHUB_REF_NAME#v}"
+            if [ -z "$release_version" ]; then
+              echo "::error::release tag must contain a version after the leading v"
+              exit 1
+            fi
+            gradle_args+=("-Pversion=${release_version}")
+          fi
+          # 清掉可能残留的旧版本 bootJar，保证上传和后续冒烟/Docker 通配只命中本次产物。
+          rm -f build/libs/slotsync-*.jar
+          ./gradlew bootJar "${gradle_args[@]}"
+          if [ -n "${release_version:-}" ]; then
+            test -f "build/libs/slotsync-${release_version}.jar"
+          fi
+          ls -1 build/libs
 
       - uses: actions/upload-artifact@v4
         with:
           name: slotsync-backend-jar
-          path: backend/build/libs/slotsync-0.0.1-SNAPSHOT.jar
+          path: |
+            backend/build/libs/slotsync-*.jar
+            !backend/build/libs/*-plain.jar
+          if-no-files-found: error
 
   smoke:
     needs: backend
@@ -162,8 +183,15 @@ jobs:
       - name: Boot two jars and verify sessions are shared across instances
         run: |
           set -euo pipefail
+          # 版本由 Gradle 决定，这里按实际下载到的 bootJar 文件名启动，不再写死快照版本。
+          jar_path="$(find build/libs -maxdepth 1 -type f -name 'slotsync-*.jar' ! -name '*-plain.jar')"
+          if [ -z "$jar_path" ] || [ "$(printf '%s\n' "$jar_path" | wc -l)" -ne 1 ]; then
+            echo "::error::expected exactly one executable bootJar in build/libs, found: ${jar_path:-none}"
+            exit 1
+          fi
+          jar_name="$(basename "$jar_path")"
           mkdir -p "$RUNNER_TEMP/slotsync-smoke"
-          cp build/libs/slotsync-0.0.1-SNAPSHOT.jar "$RUNNER_TEMP/slotsync-smoke/"
+          cp "$jar_path" "$RUNNER_TEMP/slotsync-smoke/$jar_name"
           cp src/main/resources/application.yml.template "$RUNNER_TEMP/slotsync-smoke/application.yml"
           cd "$RUNNER_TEMP/slotsync-smoke"
           # curl 走明文 HTTP；模板的会话 Cookie 默认 Secure=true，只在本地冒烟里关掉。
@@ -176,7 +204,7 @@ jobs:
           trap cleanup EXIT
           start_instance() {
             local port="$1" log="$2" pidfile="$3"
-            java -jar slotsync-0.0.1-SNAPSHOT.jar --server.port="$port" > "$log" 2>&1 &
+            java -jar "$jar_name" --server.port="$port" > "$log" 2>&1 &
             echo $! > "$pidfile"
             for _ in $(seq 1 90); do
               if ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then

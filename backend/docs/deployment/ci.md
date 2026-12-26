@@ -7,7 +7,7 @@
 | `sdk.yml` | `sdk` | push `main` / `v*` 标签，或 PR 改动 SDK/工作区锁文件 | lint → tsc → 单测 → build（ESM 产物）→ 上传 `slotsyncjs-dist` |
 | `release-sdk.yml` | `decide` + `publish` | push `main`（仅当 SDK 构建输入有变更）/ `v*` 标签 / 手动 dispatch（`main`） | 计算通道版本与 dist-tag → registry 查重 → lint → tsc → 单测 → build → `npm publish --provenance --access public --tag <dist-tag>`（OIDC trusted publishing，免 token） |
 | `build.yml` | `frontend` | push `main` / `v*` 标签，或 PR 改动 backend / frontend / SDK / 工作区锁文件 / 本 workflow | pnpm install → lint → vitest → build（Svelte 静态产物，workspace 引用 SDK）→ 上传 `slotsync-webui-dist` |
-| `build.yml` | `backend` | 同 `frontend`（`needs: frontend`） | 下载前端产物到 `frontend/dist` → Gradle 校验配置模板（`./gradlew checkConfigTemplate`）→ Gradle test（MySQL 8.4 service container；真库集成测试用 `SLOTSYNC_TEST_MYSQL_URL` 打开，未设自动跳过）→ bootJar（前端产物拷进 jar 的 `static/`）→ 上传 jar |
+| `build.yml` | `backend` | 同 `frontend`（`needs: frontend`） | 下载前端产物到 `frontend/dist` → Gradle 校验配置模板（`./gradlew checkConfigTemplate`）→ Gradle test（MySQL 8.4 service container；真库集成测试用 `SLOTSYNC_TEST_MYSQL_URL` 打开，未设自动跳过）→ bootJar（前端产物拷进 jar 的 `static/`；`v*` 标签以去掉 `v` 的标签版本传 `-Pversion`，`main`/PR 用 Gradle 默认版本）→ 按实际产物上传 jar |
 | `build.yml` | `smoke` | 同 `backend`（`needs: backend`） | 下载 jar → `scripts/dev-up.sh` 起 MySQL/Redis → 复制 `application.yml.template` → 启动两个实例（8080 / 8081）→ 8080 注册并登录 → 带同一 cookie 请求 8081 的 `/cp/v1/account/me`，断言 200 且首个注册账号 `"is_admin":true`；失败 dump 两个实例与容器日志 |
 | `build.yml` | `image-amd64` / `image-arm64` | `backend` 成功后，且 `slot-sync/slotsync` 的 `main` 或 `v*` 标签 push | 各架构构建镜像并推内部原料标签 `sha-<7>-amd64` / `sha-<7>-arm64`（`ACR_USERNAME` / `ACR_PASSWORD`） |
 | `build.yml` | `merge` | `image-amd64` 与 `image-arm64` 都成功 | 用两个架构原料标签创建 manifest list，并按 ref 打下方通道标签 → inspect |
@@ -18,6 +18,7 @@
 - **SDK 与网关是独立 workflow**：backend 变更不跑 SDK，SDK 变更不跑网关；workflow 自身变更只触发对应流水线。
 - **前端与网关串在同一条 `build.yml`**：前端 job 产出静态产物，网关 job 下载后打进 jar；网关 job 不装 Node 工具链。SDK 源码经 pnpm workspace 直接引用，不经 npm；npm 发布仅对外。
 - 本地 `./gradlew build` 时，PATH 上有 pnpm 且工作区 `node_modules` 已安装就会先跑 `buildFrontend` 再 `copyFrontendDist`；都没有时后端仍可独立构建，WebUI 退化为服务端兜底页。
+- **后端产物版本**：`backend/build.gradle.kts` 的 `project.version` 默认是开发快照，可用 `-Pversion=<version>` 覆盖。`v*` 标签推送时 `backend` job 把去掉前导 `v` 的标签名传给 `bootJar`，因此 `v1.0.0` 产出 `slotsync-1.0.0.jar`；上传 artifact、冒烟启动和 Docker 构建都按 Gradle 实际生成的 jar 名匹配，不再重复写死版本。`main` 与 PR 不传覆盖，继续使用默认开发版本。
 
 ## dev / stable 发布通道
 

@@ -54,8 +54,13 @@ pnpm --filter slotsync-webui build # 产物在 frontend/dist
 
 ```bash
 pnpm --filter slotsync-webui build   # → frontend/dist
-cd backend && ./gradlew bootJar      # → backend/build/libs/slotsync-0.0.1-SNAPSHOT.jar
+cd backend && ./gradlew clean bootJar # → backend/build/libs/slotsync-<version>.jar
 ```
+
+`<version>` 取自 Gradle 的 `project.version`：本地和 `main` 构建使用默认开发版本，
+`v*` 标签的 CI 构建会传入去掉前导 `v` 的标签版本（例如 `v1.0.0` → `slotsync-1.0.0.jar`）。
+也可以用 `./gradlew clean bootJar -Pversion=1.0.0` 在本地指定版本。切换版本时先 `clean`
+可以避免 `build/libs` 同时残留旧版本 jar，让 Docker 的通配符只命中本次产物。
 
 `backend/build.gradle.kts` 的 `copyFrontendDist` 任务把 `frontend/dist` 拷进 jar 的 `static/`，运行时由 `webui/WebUiShell` 作为 SPA 外壳下发到 `/`、`/login`、`/register`、`/dashboard`、账号自助页与 `/oauth2/consent`。
 后端 job 在 CI 里不装 Node 工具链，前端由独立 job 构建后把产物放回 `frontend/dist`（见 `backend/docs/deployment/ci.md`）。
