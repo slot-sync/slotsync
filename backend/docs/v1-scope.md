@@ -1,13 +1,13 @@
 # SlotSync v1 范围边界
 
-> 基准：`main` `214de89`（2026-12-26）。v1.0.0 标签尚未创建。本文只写**范围边界**，发布步骤与通道规则见 [deployment/ci.md](deployment/ci.md)。
+> 基准：`main` `3e47e3f`（2026-12-26）。v1.0.0 标签尚未创建。本文只写**范围边界**，发布步骤与通道规则见 [deployment/ci.md](deployment/ci.md)。
 
 ## 判定口径
 
 - v1 = 首版（p1，2026-12-22 交付，见 [plan/p1-plan.md](plan/p1-plan.md)）已有能力 + 补齐首版体验必需的最小增量 + 发版通道。
 - 最小增量以 #83 收窄后的结论为准：#51 持久化会话与多实例、#39 版本历史时间线、#82 TOTP 登记不再手工抄密钥；#43 SDK 单测、#71 文档去 p1 口径作为发布门禁。在此之上确认纳入 #31（策略预填 URL）；#22（`createSlotSync()` 策略校验）经确认移出 v1。
 - 未列入下表的能力不进 v1；出界项由各自 issue 跟踪（见 §2）。文档口径沿用 #71：已交付行为、限制、未来工作分开写，遗留项挂对应 issue，"p1" 只作为历史阶段名（见 [plan/p1-plan.md](plan/p1-plan.md)）。
-- 实际合入 `main` 的范围比收窄稿多：#84 同时带上了 #36 管理员面板、#48 控制面独立限流；此后 #85/#7/#79 又合入 #45、#6、#65。下表按 **main 现状 + 已确认纳入的在途项**记录，差异见 §3。
+- 实际合入 `main` 的范围比收窄稿多：#84 同时带上了 #36 管理员面板、#48 控制面独立限流；此后 #85/#7/#79 又合入 #45、#6、#65；#90 让发布标签覆盖后端版本。下表按 **main 现状 + 已确认纳入的在途项**记录，差异见 §3。
 
 ## 1. README 架构逐项边界
 
@@ -22,7 +22,7 @@
 | 架构图 · **Redis（缓存 / 变更广播）** | 数据面缓存与 SSE 扇出 | 可重建缓存（回填 / 失效）；`slotsync:change-events` pub/sub 扇出；cp 独立 Redis 可选（非正确性依赖） | 跨实例限流计数（每实例内存）；会话存储（设计上在控制面库，不依赖 Redis） | [backend-design.md](backend-design.md) §2 |
 | 架构图 · **MySQL 数据库（持久层）** | 数据面存储 | `slot_version` 元数据不被 GC 裁剪（只回收内容）；per-incarnation 版本；版本内容 zstd delta 压缩（#17/#18）；删除元数据归档与压缩（outbox / 热日志 / 7z 冷归档 / 保留与容量清理）；热力图聚合表；自动迁移；同步双写 + Redis 缓存 | write-behind（同策略层） | [backend-design.md](backend-design.md) §2 |
 | 架构图 · **MySQL 控制面库（账号/OAuth/策略/会话/管理）** | 控制面存储 | 账号 / 凭证；OAuth token 与授权中间态；注册 client；cid 与策略；配额覆盖；`web_session`；实例设置；校准记录；管理员角色 | — | [backend-design.md](backend-design.md) §2.1、[control-plane-v1.md](api-reference/control-plane-v1.md) |
-| **发布通道**（README 独立一节） | 发布与部署通道 | 镜像 `dev` / `sha-<7>` 与 `semver` / `stable` / `latest` 分离；npm `next` 与 `latest` 分离，发布统一走 `release-sdk.yml`（OIDC trusted publishing；预发布 tag 进同名 dist-tag）；`main` 推送只重启 dev 实例；稳定标签出 GitHub Release（#83、#6、#87） | —（`v1.0.0` 标签待维护者创建，属发布动作，不是范围边界） | [deployment/ci.md](deployment/ci.md) |
+| **发布通道**（README 独立一节） | 发布与部署通道 | 镜像 `dev` / `sha-<7>` 与 `semver` / `stable` / `latest` 分离；npm `next` 与 `latest` 分离，发布统一走 `release-sdk.yml`（OIDC trusted publishing；预发布 tag 按预发布首段进 dist-tag，如 `v1.0.0-rc.2` → `rc`）；`main` 推送只重启 dev 实例；稳定标签出 GitHub Release（#83、#6、#87） | —（`v1.0.0` 标签待维护者创建，属发布动作，不是范围边界） | [deployment/ci.md](deployment/ci.md) |
 | **仓库结构（monorepo）** | 三个包与架构图对应 | `backend/`、`sdk/slotsyncjs/`、`frontend/` | — | [README.md](../../README.md) |
 
 ## 2. 边界外 issue 总表
@@ -42,7 +42,7 @@
 
 ## 3. 记账差异
 
-- 已在 `main` 实现但 issue 仍为 open（待维护者关单）：#39、#82、#43、#71。
+- 已在 `main` 实现但 issue 仍为 open（待维护者关单）：#39、#82、#43、#71、#90。
 - 已合入并关闭、但超出 #83 收窄稿最小集合的：#36 管理员面板、#48 控制面独立限流（随 #84）、#45 缓存契约（#85）、#6 npm 发布（#7）、#65 WebUI 回归覆盖（#79）、npm 发布收敛到 `release-sdk.yml` / OIDC（#87）。
 - 已确认纳入 v1、尚未合入 `main`（在途）：#31（策略预填 URL）；issue 仍 open。
 - 2026-12-26 owner 裁定：#22 移出 v1（回到边界外），#31 纳入 v1。

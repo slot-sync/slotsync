@@ -62,27 +62,40 @@ flowchart TB
 
 ## 快速开始
 
-### 准备环境
+### 选项一：Docker 镜像
 
-前置：MySQL（两个 schema）与 Redis，以及一份 `application.yml`（可参考模板[application.yml](backend/src/main/resources/application.yml.template)修改）。可用 [`backend/scripts/dev-up.sh`](backend/scripts/dev-up.sh`)通过 Docker 一键起库并初始化：
+准备可访问的 MySQL（已建 `slotsync_cp`、`slotsync_dp` 两个库及有权限的账号）与 Redis。容器直接通过环境变量接收连接配置，无需挂载 `application.yml`，也无需执行本地开发用的 `dev-up.sh`。按实际环境填写：
 
 ```bash
+export SLOTSYNC_CP_DB_JDBC_URL='jdbc:mysql://db.example.com:3306/slotsync_cp'
+export SLOTSYNC_CP_DB_USERNAME='slotsync'
+export SLOTSYNC_CP_DB_PASSWORD='change-me'
+export SLOTSYNC_DP_DB_JDBC_URL='jdbc:mysql://db.example.com:3306/slotsync_dp'
+export SLOTSYNC_DP_DB_USERNAME='slotsync'
+export SLOTSYNC_DP_DB_PASSWORD='change-me'
+export SLOTSYNC_CP_REDIS_HOST='redis.example.com'
+export SLOTSYNC_DP_REDIS_HOST='redis.example.com'
+
+docker run -it --rm --name slotsync -p 8080:8080 \
+  -e SLOTSYNC_CP_DB_JDBC_URL -e SLOTSYNC_CP_DB_USERNAME -e SLOTSYNC_CP_DB_PASSWORD \
+  -e SLOTSYNC_DP_DB_JDBC_URL -e SLOTSYNC_DP_DB_USERNAME -e SLOTSYNC_DP_DB_PASSWORD \
+  -e SLOTSYNC_CP_REDIS_HOST -e SLOTSYNC_DP_REDIS_HOST \
+  -e SLOTSYNC_SESSION_COOKIE_SECURE=false \
+  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:dev
+```
+
+容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。本地明文 HTTP 快速开始才关闭 Secure cookie；HTTPS 部署时不要设置 `SLOTSYNC_SESSION_COOKIE_SECURE=false`。Redis 端口非默认 `6379` 时另传 `SLOTSYNC_CP_REDIS_PORT` / `SLOTSYNC_DP_REDIS_PORT`；其他配置项与环境变量见 [running.md](backend/docs/deployment/running.md)。
+
+### 选项二：本地开发运行
+
+需有 Node.js、pnpm、Java 及 Docker（见[环境要求](backend/docs/deployment/requirements.md)）。先在仓库根目录安装依赖，再用 `dev-up.sh` 起本地库；`bootRun` 会构建并打包 WebUI：
+
+```bash
+pnpm install --frozen-lockfile    # 仓库根目录；安装依赖后 bootRun 才能构建并打包 WebUI
+
 cd backend
-./scripts/dev-up.sh                            # Docker 起 MySQL + Redis 并初始化两库
+./scripts/dev-up.sh               # Docker 起 MySQL + Redis 并初始化两库
 cp src/main/resources/application.yml.template src/main/resources/application.yml
-```
-
-然后直接用 Docker 运行：
-
-```bash
-docker run -it -p 8080:8080 \
-  -v "$PWD/src/main/resources/application.yml:/application/application.yml:ro" \
-  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
-```
-
-或本地构建源码（需有 node 和 java 环境，详见[环境要求](backend/docs/deployment/requirements.md)）：
-
-```
 SLOTSYNC_SESSION_COOKIE_SECURE=false ./gradlew bootRun
 ```
 
