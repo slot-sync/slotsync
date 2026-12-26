@@ -17,6 +17,12 @@ export function readContinueTarget(search: string): string | null {
   return isLocalTarget(value) ? value : null;
 }
 
+/// 登录页地址：把当前站内路径与查询参数作为 continue，登录后回到原处。
+export function loginTarget(pathname: string, search: string): string {
+  const current = `${pathname}${search}`;
+  return isLocalTarget(current) ? `/login?continue=${encodeURIComponent(current)}` : '/login';
+}
+
 /// base64url 解码（授权请求里的 `policy` 参数）。
 export function decodeBase64Url(value: string): string | null {
   try {

@@ -23,6 +23,7 @@
     type Usage,
   } from '../lib/control.js';
   import { readPolicyPrefill, type PolicyPrefill } from '../lib/policy.js';
+  import { loginTarget } from '../lib/target.js';
   import AccountPanel from './AccountPanel.svelte';
   import AdminPanel from './AdminPanel.svelte';
   import EmailVerificationModal from './EmailVerificationModal.svelte';
@@ -86,7 +87,7 @@
   function handleFatal(cause: unknown): boolean {
     if (!(cause instanceof ApiError)) return false;
     if (cause.status === 401) {
-      window.location.assign('/login');
+      window.location.assign(loginTarget(window.location.pathname, window.location.search));
       return true;
     }
     if (cause.code === 'email_verification_required') {
