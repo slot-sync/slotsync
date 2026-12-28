@@ -145,8 +145,16 @@ jobs:
           # 清掉可能残留的旧版本 bootJar，保证上传和后续冒烟/Docker 通配只命中本次产物。
           rm -f build/libs/slotsync-*.jar
           ./gradlew bootJar "${gradle_args[@]}"
+          # 任何构建都只应产出一个可执行 bootJar（排除 *-plain.jar）。
+          mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name 'slotsync-*.jar' ! -name '*-plain.jar')
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one executable bootJar in build/libs, found: ${jars[*]:-none}"
+            exit 1
+          fi
+          # 标签构建的 jar 名必须等于去掉前导 v 的标签版本（如 v1.0.0 → slotsync-1.0.0.jar）；
+          # main/PR 继续使用 build.gradle.kts 的默认开发版本。
           if [ -n "${release_version:-}" ]; then
-            test -f "build/libs/slotsync-${release_version}.jar"
+            test "build/libs/slotsync-${release_version}.jar" = "${jars[0]}"
           fi
           ls -1 build/libs
 
