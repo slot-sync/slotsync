@@ -283,10 +283,12 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
-          # 架构作业只推“构建原料”标签 sha-<7>-<arch>；面向用户的 dev/稳定标签
-          # 统一由 merge 作业创建 manifest list 时打上（见 ci.md 的通道表）。
+          # 架构作业推 sha-<7>-<arch> 原料标签与 main-<arch> 分支标签（供跟随 main 的
+          # 部署消费）；面向用户的 dev/稳定标签统一由 merge 作业创建 manifest list 时
+          # 打上（见 ci.md 的通道表）。
           tags: |
             type=sha,suffix=-amd64
+            type=ref,event=branch,suffix=-amd64
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -348,6 +350,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
           tags: |
             type=sha,suffix=-arm64
+            type=ref,event=branch,suffix=-arm64
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -441,8 +444,12 @@ jobs:
             echo "::error::missing release notes file: $NOTES"
             exit 1
           fi
+          prerelease_args=()
+          case "$GITHUB_REF_NAME" in
+            *-*) prerelease_args+=(--prerelease) ;;
+          esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES"
+            gh release edit "$GITHUB_REF_NAME" --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES" "${prerelease_args[@]}"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES"
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES" "${prerelease_args[@]}"
           fi
