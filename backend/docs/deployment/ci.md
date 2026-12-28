@@ -29,7 +29,7 @@
 | main | push 到 `main` | `sha-<7>`（提交快照，多架构 manifest） | `<package.json 版本>-next.<run_number>.<run_attempt>` → `next` |
 | stable | push 形如 `v<semver>` 的标签 | `1.0.0`、`1.0`、`1`、`stable`、`latest`（以 `v1.0.0` 为例）、`sha-<7>` | 标签去掉 `v` 后的版本；纯版本（`v1.0.0`）→ `latest`，预发布标签（`v1.0.0-alpha.1`）→ 首个标识同名 dist-tag（`alpha`/`beta`/`rc`） |
 
-- **稳定标签只来自 `v*` 标签推送**：`main` push 只产出提交快照 `sha-<7>` 与各架构 `main-amd64` / `main-arm64`，不会产出 semver / `stable` / `latest`；`v*` 标签推送不产出这些 main 标签。镜像不再发布 `dev` 标签。旧行为中 `main` 推动 `latest` 的做法已取消，`latest` 现在跟随稳定版。
+- **稳定标签只来自 `v*` 标签推送**：`main` push 只产出提交快照 `sha-<7>` 与各架构 `main-amd64` / `main-arm64`，不会产出 semver / `stable` / `latest`；`v*` 标签推送不产出这些 main 标签。旧行为中 `main` 推动 `latest` 的做法已取消，`latest` 现在跟随稳定版。
 - `sha-<7>` 是提交的不可变快照，main 与 stable 流水线都会产出它；`sha-<7>-amd64` / `sha-<7>-arm64` 只是 `merge` 组装 manifest list 用的内部原料标签，不是发布通道。`main` 分支推送还会产出各架构的 `main-amd64` / `main-arm64`。
 - **GitHub Release**：`main` 快照（`main` 推送）不创建 GitHub Release；只有标签才会创建 Release。稳定/预发布标签对应一份仓库内人工说明 `.github/release-notes/<tag>.md`（变更 / 升级注意 / 已知限制）；缺失时 `release` job 直接失败。发布顺序为：`main` 全绿 → 维护者打标签并推送 → 构建/测试/双架构镜像/冒烟 → `merge` 完成 → 创建 GitHub Release；预发布标签（如 `v1.0.0-alpha.1` / `v1.0.0-rc.1`）的 Release 标记为 prerelease。Git tag 本身由维护者创建并推送，workflow 不创建标签。标签发布后构建失败可以接受：不回滚/重打标签，修复后打新标签。
 - **npm**：`main` 每次成功构建发布一个不重复的 `next` 预发布版本（版本取 `sdk/slotsyncjs/package.json` 的基础版本，当前 1.0.0，后缀带 run number / attempt），不会占用 `latest`；`v*` 标签发布标签版本：纯版本 tag 进 `latest`，预发布 tag（`v1.0.0-alpha.1` / `-rc.2`）进同名 dist-tag（`alpha`/`rc`）。旧的 `alpha` dist-tag 不再由 `main` 的 `next` 通道更新，仅由人工预发布 tag 驱动。两个通道都由 `release-sdk.yml` 执行，`sdk.yml` 只验证。`next-*` 不做兼容承诺；在 `v1.0.0` 标签创建前，stable 通道（`latest`）保持在 0.x。
