@@ -397,10 +397,12 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
           # latest 只由 v* 标签（稳定通道）推动；main 快照永远拿不到 latest。
+          # main 推送额外产出一个多架构 main 标签，跟随最近一次 main。
           flavor: |
             latest=false
           tags: |
             type=sha
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=semver,pattern={{major}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -414,7 +416,7 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
-      # 合并源 = 两个架构作业推的 sha-<7>-amd64 / sha-<7>-arm64 标签。
+      # 合并源 = 两个架构作业推的 sha-<7>-amd64 / sha-<7>-arm64 标签；main 推送时这些标签的多架构 manifest 同时打上 sha-<7> 与 main。
       # 只能用 tag 列表里的 sha- 项拼源引用，不能用 steps.meta.outputs.version：
       # 默认分支上该输出会解析成 raw 标签 latest，去拉 latest-amd64 / latest-arm64 必然 not found
       # （PR 分支上 version 恰好是 sha-<7>，所以此前只有 CD 挂）。
