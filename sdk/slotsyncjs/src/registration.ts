@@ -11,6 +11,7 @@ export interface ClientRegistrationOptions {
   baseUrl: string;
   redirectUri: string;
   cid: string;
+  userAgent?: string;
 }
 
 interface RegistrationResponse {
@@ -38,6 +39,7 @@ export async function registerClient(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...(options.userAgent ? { 'User-Agent': options.userAgent } : {}),
       },
       body: JSON.stringify({
         redirect_uris: [options.redirectUri],

@@ -82,21 +82,30 @@ export class SyncEngine {
   constructor(options: SyncEngineOptions) {
     this.options = options;
 
-    window.addEventListener('online', () => {
-      this.options.events.emit('online', undefined);
-      if (!this.stopped) this.scheduleReconnect(0);
-    });
+    // Browser-only throttling/online shaping is capability-gated (#33):
+    // non-browser hosts keep the same subscription semantics without it.
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      window.addEventListener('online', () => {
+        this.options.events.emit('online', undefined);
+        if (!this.stopped) this.scheduleReconnect(0);
+      });
 
-    window.addEventListener('offline', () => {
-      this.options.events.emit('offline', undefined);
-    });
+      window.addEventListener('offline', () => {
+        this.options.events.emit('offline', undefined);
+      });
 
-    document.addEventListener('visibilitychange', () => {
-      if (this.stopped) return;
-      if (document.visibilityState === 'visible' && this.stream === null) {
-        this.scheduleReconnect(0);
-      }
-    });
+      document.addEventListener('visibilitychange', () => {
+        if (this.stopped) return;
+        if (document.visibilityState === 'visible' && this.stream === null) {
+          this.scheduleReconnect(0);
+        }
+      });
+    }
+  }
+
+  /** Stop the stream and any pending reconnect; used on process exit (#33). */
+  close(): void {
+    this.stop();
   }
 
   subscribe(sid: string, listener: SlotSubscriber): () => void {

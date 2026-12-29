@@ -154,8 +154,19 @@ function deleteDatabase(name: string): Promise<void> {
   });
 }
 
+/** Cache contract shared by browser IndexedDB and non-browser stores (#33). */
+export interface ValueCache {
+  get(sid: string): Promise<CachedSlot | null>;
+  put(entry: CachedSlot): Promise<void>;
+  delete(sid: string): Promise<void>;
+  clear(): Promise<void>;
+  all(): Promise<CachedSlot[]>;
+  /** Erase every partition belonging to this app scope. */
+  clearScope(): Promise<void>;
+}
+
 /** Minimal bounded IndexedDB value cache; no runtime dependency. */
-export class SlotCache {
+export class SlotCache implements ValueCache {
   private readonly dbName: string;
   private readonly scope: string | undefined;
   private readonly limits: CacheLimits;

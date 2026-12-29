@@ -1,4 +1,4 @@
-import type { SlotCache, CachedSlot } from './cache.js';
+import type { ValueCache, CachedSlot } from './cache.js';
 import { ConvergedError, NetworkError, RateLimitedError, SlotSyncError } from './errors.js';
 import type { HttpClient, WriteConditions } from './http.js';
 import { compareVersions, versionToken, type VersionRef } from './version.js';
@@ -82,7 +82,7 @@ function toBytes(value: SlotValue): Uint8Array {
 
 export class DataApi {
   private readonly http: HttpClient;
-  private readonly cache: SlotCache;
+  private readonly cache: ValueCache;
   private readonly dispatch: SlotDispatch;
   private readonly inflight = new Map<
     string,
@@ -99,7 +99,7 @@ export class DataApi {
   /** Serializes cache writes/deletes in state-change order. */
   private cacheQueue: Promise<void> = Promise.resolve();
 
-  constructor(http: HttpClient, cache: SlotCache, dispatch: SlotDispatch) {
+  constructor(http: HttpClient, cache: ValueCache, dispatch: SlotDispatch) {
     this.http = http;
     this.cache = cache;
     this.dispatch = dispatch;
