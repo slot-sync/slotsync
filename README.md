@@ -62,7 +62,7 @@ flowchart TB
 
 ### 准备环境
 
-前置：MySQL（两个 schema）与 Redis，以及一份 `application.yml`（可参考模板[application.yml](backend/src/main/resources/application.yml.template)修改）。可用 [`backend/scripts/dev-up.sh`](backend/scripts/dev-up.sh`)通过 Docker 一键起库并初始化：
+前置：MySQL（两个 schema）与 Redis，以及一份 `application.yml`（可参考模板 [application.yml.template](backend/src/main/resources/application.yml.template) 修改）。可用 [backend/scripts/dev-up.sh](backend/scripts/dev-up.sh) 通过 Docker 一键起库并初始化：
 
 ```bash
 cd backend
@@ -70,17 +70,18 @@ cd backend
 cp src/main/resources/application.yml.template src/main/resources/application.yml
 ```
 
-然后直接用 Docker 运行：
+然后直接用 Docker 运行（镜像标签示例为稳定版 `1.0.0`；`main` 推送的提交快照 `sha-<7>` 见 [CI/CD 文档](backend/docs/deployment/ci.md)）：
 
 ```bash
 docker run -it -p 8080:8080 \
   -v "$PWD/src/main/resources/application.yml:/application/application.yml:ro" \
-  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
+  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:1.0.0
 ```
 
 或本地构建源码（需有 node 和 java 环境，详见[环境要求](backend/docs/deployment/requirements.md)）：
 
-```
+```bash
+cd backend
 SLOTSYNC_SESSION_COOKIE_SECURE=false ./gradlew bootRun
 ```
 

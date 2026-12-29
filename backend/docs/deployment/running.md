@@ -18,13 +18,13 @@ java -jar slotsync-0.0.1-SNAPSHOT.jar --spring.config.location=file:./applicatio
 
 ## 选项二：容器镜像
 
-镜像：`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main`（通道规则详见 [ci.md](ci.md)）。
+镜像标签用稳定版标签（示例 `1.0.0`）或 `main` 推送的提交快照 `sha-<7>`（通道规则详见 [ci.md](ci.md)）。
 
 ```bash
 docker run -it --name slotsync \
   -p 8080:8080 \
   -v "$PWD/application.yml:/application/application.yml:ro" \
-  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
+  registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:1.0.0
 ```
 
 ## 开发运行
