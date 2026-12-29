@@ -3,6 +3,7 @@
   import ConsentView from './views/ConsentView.svelte';
   import DashboardView from './views/DashboardView.svelte';
   import ForgotPasswordView from './views/ForgotPasswordView.svelte';
+  import PolicyView from './views/PolicyView.svelte';
   import ResetPasswordView from './views/ResetPasswordView.svelte';
   import VerifyEmailChangeView from './views/VerifyEmailChangeView.svelte';
   import VerifyEmailView from './views/VerifyEmailView.svelte';
@@ -23,6 +24,8 @@
   <ConsentView />
 {:else if path === '/dashboard'}
   <DashboardView />
+{:else if path === '/policy'}
+  <PolicyView />
 {:else if path === '/forgot-password'}
   <ForgotPasswordView />
 {:else if path === '/reset-password'}

@@ -23,7 +23,8 @@
   - **账号设置**：开启/关闭 TOTP 两步验证（前端根据 `otpauth_uri` 本地生成二维码供扫码，密钥放在可折叠的「手动输入」备用入口中，不再要求用户复制 `otpauth://` 链接）、passkey 列表与删除、改邮箱（提交新地址 → 提示去新邮箱点确认）、改密、注销账号。
 - **token/设备管理**：已签发 OAuth token 的生命周期管理——活跃凭证列表（设备标识/granted scopes/创建与最后使用时间）、单设备吊销（D1「设备级凭证可吊销」的 UI 落点）；**WebUI 会话管理**为平行列表（`/cp/v1/sessions`，踢出指定 WebUI 登录），两套凭证不混管
 - **账号管理**：改密（`PUT /cp/v1/account/password`，成功后吊销全部凭证含当前会话）、注销账号（`DELETE /cp/v1/account`，级联删数据；最后一名管理员不能注销，返回 409）
-- **cid 管理**：cid 列表 + 各自 slot 数/字节数；cid 删除（级联）；**cid 策略编辑**（完整策略 JSON，全部字段必传，控制面 policy API；策略修改仅限用户经 WebUI；支持预填链接：`/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`，由 SDK `policy.editUrl()` 生成，打开后自动填入对应 cid 的编辑表单，仅预填不自动保存，畸形 payload 忽略并提示）
+- **cid 管理**：cid 列表 + 各自 slot 数/字节数；cid 删除（级联）；cid 行内提供「编辑策略」入口，跳转到独立策略编辑页
+- **策略编辑页（独立路由 `/policy`，#108）**：策略编辑是与 cid 管理不同的任务，有独立页面与入口，不再内联在空间管理选项卡中。页面提供空间选择（读取当前策略）+ 完整策略 JSON 编辑 + 保存（控制面 policy API，全部字段必传，服务端最终校验）；策略修改仅限用户经 WebUI。**预填链接** `/policy?cid=<cid>&policy=<base64url(JSON)>` 由 SDK `policy.editUrl()` 生成，直接落在本页并为对应 cid 预填表单：仅预填不自动保存，用户核对/编辑后自行保存；畸形 payload 忽略并提示；预填参数应用后从 URL 移除，避免刷新覆盖后续编辑。旧链接 `/dashboard?tab=spaces&cid=..&policy=..` 由控制台转发到本页，编码与语义不变。
 - **slot 浏览/编辑/删除**：按 cid 分组列表（控制面元数据）+ 值读写（经 SDK 实例）
 - **用量仪表盘**：配额已用/上限（控制面 usage）
 - **活动热力图**：仿 GitHub 绿色棋盘格（contribution 式），密度以版本**创建时间**为准；数据源为写入时同步更新的聚合表（不扫版本元数据全表）——存续 slot 的元数据不被 GC 裁剪，热力图不受内容 GC 影响（用户删除的 slot/cid 历史随之消失，聚合表级联清理）
