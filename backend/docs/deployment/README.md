@@ -8,5 +8,6 @@
 | `build.md` | 构建：源码构建 jar（前端产物进 jar）、测试、Docker 镜像打包 |
 | `running.md` | 运行：镜像 / 源码 / 前端开发服务器 |
 | `reverse-proxy.md` | 同源反代（nginx）：默认 WebUI 打包进网关 jar，nginx 只 TLS 终止+全量透传；多实例部署 |
+| `release-channels.md` | 发布通道决策：latest=稳定版、既有 latest 使用者迁移与 breaking 公告（#98） |
 | `ci.md` | CI/CD（GitHub Actions）：单条构建流水线（前端产物同 run 进 jar）、发布标签、main/stable 通道与 SDK 发布 |
 | `cross-origin.md` | 跨域部署（未计划） |
