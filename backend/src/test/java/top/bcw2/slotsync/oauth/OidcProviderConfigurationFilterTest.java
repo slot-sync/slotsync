@@ -40,9 +40,11 @@ class OidcProviderConfigurationFilterTest {
         assertThat(JsonPath.<String>read(body, "$.userinfo_endpoint")).isEqualTo(ISSUER + "/userinfo");
         assertThat(JsonPath.<String>read(body, "$.end_session_endpoint")).isEqualTo(ISSUER + "/connect/logout");
 
-        // 只承接公开客户端：授权码 + 刷新令牌，token/revoke 端点不要求 client secret。
+        // 只承接公开客户端：授权码 + 刷新令牌 + 设备授权，token/revoke 端点不要求 client secret。
         assertThat(JsonPath.<List<String>>read(body, "$.grant_types_supported"))
-                .containsExactly("authorization_code", "refresh_token");
+                .containsExactly("authorization_code", "refresh_token", DeviceGrant.GRANT_TYPE_VALUE);
+        assertThat(JsonPath.<String>read(body, "$.device_authorization_endpoint"))
+                .isEqualTo(ISSUER + DeviceGrant.DEVICE_AUTHORIZATION_ENDPOINT);
         assertThat(JsonPath.<List<String>>read(body, "$.token_endpoint_auth_methods_supported"))
                 .containsExactly("none");
         assertThat(JsonPath.<List<String>>read(body, "$.revocation_endpoint_auth_methods_supported"))
@@ -86,7 +88,8 @@ class OidcProviderConfigurationFilterTest {
 
         OidcProviderConfigurationEndpointFilter filter = new OidcProviderConfigurationEndpointFilter();
         filter.setProviderConfigurationCustomizer(OidcProviderMetadata.INSTANCE
-                .andThen(RegistrationMetadata.openid(registrationEnabled)));
+                .andThen(RegistrationMetadata.openid(registrationEnabled))
+                .andThen(DeviceMetadata.openid()));
 
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/.well-known/openid-configuration");
         MockHttpServletResponse response = new MockHttpServletResponse();

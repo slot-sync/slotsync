@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { SlotSync } from 'slotsyncjs';
+  import type { SlotSync } from '@slot-sync/slotsyncjs';
   import { ApiError } from '../lib/api.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
   import {

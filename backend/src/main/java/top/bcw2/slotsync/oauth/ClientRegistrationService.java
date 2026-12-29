@@ -37,7 +37,7 @@ public class ClientRegistrationService {
 
     private static final Set<String> ALLOWED_GRANT_TYPES = Set.of(
             AuthorizationGrantType.AUTHORIZATION_CODE.getValue(),
-            AuthorizationGrantType.REFRESH_TOKEN.getValue());
+            AuthorizationGrantType.REFRESH_TOKEN.getValue(), DeviceGrant.GRANT_TYPE_VALUE);
 
     private static final String AUTHORIZATION_CODE = AuthorizationGrantType.AUTHORIZATION_CODE.getValue();
 
@@ -134,7 +134,8 @@ public class ClientRegistrationService {
     /// `RegisteredClient` 的 grant 集合是 Set，顺序不稳定；响应里按本项目固定的顺序输出
     /// （authorization_code 在前），客户端拿到的文档才是确定的。
     private static List<String> grantTypeValues(RegisteredClient client) {
-        return List.of(AuthorizationGrantType.AUTHORIZATION_CODE, AuthorizationGrantType.REFRESH_TOKEN).stream()
+        return List.of(AuthorizationGrantType.AUTHORIZATION_CODE, AuthorizationGrantType.REFRESH_TOKEN,
+                DeviceGrant.GRANT_TYPE).stream()
                 .filter(client.getAuthorizationGrantTypes()::contains)
                 .map(AuthorizationGrantType::getValue)
                 .toList();
@@ -200,7 +201,7 @@ public class ClientRegistrationService {
     private static Set<AuthorizationGrantType> grantTypes(List<String> requested) {
         if (requested == null || requested.isEmpty()) {
             return new LinkedHashSet<>(List.of(AuthorizationGrantType.AUTHORIZATION_CODE,
-                    AuthorizationGrantType.REFRESH_TOKEN));
+                    AuthorizationGrantType.REFRESH_TOKEN, DeviceGrant.GRANT_TYPE));
         }
         Set<AuthorizationGrantType> grants = new LinkedHashSet<>();
         for (String value : requested) {

@@ -214,7 +214,9 @@ public class OAuthServerConfiguration {
             AuthorizationServerSettings authorizationServerSettings,
             ClientRegistrationProperties registration,
             CorsConfigurationSource corsConfigurationSource,
-            SessionService sessions) throws Exception {
+            SessionService sessions,
+            DeviceAuthorizationService deviceAuthorizations,
+            DeviceAuthorizationRepository deviceAuthorizationRepository) throws Exception {
         OAuth2AuthorizationServerConfigurer configurer = new OAuth2AuthorizationServerConfigurer();
         RequestMatcher endpoints = configurer.getEndpointsMatcher();
         RequestMatcher consentPage = PathPatternRequestMatcher.withDefaults().matcher("/oauth2/consent");
@@ -222,7 +224,10 @@ public class OAuthServerConfiguration {
         // endpointsMatcher 里，单独并入本链的匹配范围。
         RequestMatcher registrationEndpoint = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.POST, ClientRegistrationController.ENDPOINT);
-        http.securityMatcher(new OrRequestMatcher(endpoints, consentPage, registrationEndpoint))
+        RequestMatcher deviceAuthorizationEndpoint = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, DeviceGrant.DEVICE_AUTHORIZATION_ENDPOINT);
+        http.securityMatcher(new OrRequestMatcher(endpoints, consentPage, registrationEndpoint,
+                deviceAuthorizationEndpoint))
                 .with(configurer, server -> server
                         .registeredClientRepository(registeredClientRepository)
                         .authorizationService(authorizationService)
@@ -232,6 +237,11 @@ public class OAuthServerConfiguration {
                         .authorizationEndpoint(endpoint -> endpoint
                                 .consentPage("/oauth2/consent")
                                 .authorizationCodeRequestAuthenticationValidator(CidScopeValidator.INSTANCE))
+                        .tokenEndpoint(token -> token
+                                .accessTokenRequestConverter(new DeviceGrantAuthenticationConverter())
+                                .authenticationProvider(new DeviceGrantAuthenticationProvider(
+                                        deviceAuthorizations, deviceAuthorizationRepository,
+                                        authorizationService, tokenGenerator)))
                         .tokenRevocationEndpoint(revocation -> revocation
                                 .revocationRequestConverter(new RevocationHintConverter())
                                 .revocationRequestConverter(new PublicClientRevocationAuthenticationConverter())
@@ -246,11 +256,13 @@ public class OAuthServerConfiguration {
                         // registration_endpoint（见 RegistrationMetadata）。
                         .oidc(oidc -> oidc.providerConfigurationEndpoint(endpoint -> endpoint
                                 .providerConfigurationCustomizer(OidcProviderMetadata.INSTANCE
-                                        .andThen(RegistrationMetadata.openid(registration.isEnabled())))))
+                                        .andThen(RegistrationMetadata.openid(registration.isEnabled()))
+                                        .andThen(DeviceMetadata.openid()))))
                         // 授权服务器的 /.well-known/oauth-authorization-server 同样披露注册端点。
                         .authorizationServerMetadataEndpoint(metadata -> metadata
                                 .authorizationServerMetadataCustomizer(
-                                        RegistrationMetadata.authorizationServer(registration.isEnabled()))))
+                                        RegistrationMetadata.authorizationServer(registration.isEnabled())
+                                                .andThen(DeviceMetadata.authorizationServer()))))
                 .authorizeHttpRequests(authorization -> authorization
                         // RFC 7009：public client 只凭 token 吊销，请求不带客户端认证。
                         .requestMatchers(PathPatternRequestMatcher.withDefaults()
@@ -258,6 +270,9 @@ public class OAuthServerConfiguration {
                         .permitAll()
                         // RFC 7591 open registration：注册请求本身不带任何凭据。
                         .requestMatchers(registrationEndpoint)
+                        .permitAll()
+                        // RFC 8628：设备只凭 client_id 发起；批准在控制面要求用户会话。
+                        .requestMatchers(deviceAuthorizationEndpoint)
                         .permitAll()
                         .anyRequest().authenticated())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
@@ -293,7 +308,9 @@ public class OAuthServerConfiguration {
                 PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/userinfo"),
                 PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/connect/logout"),
                 PathPatternRequestMatcher.withDefaults()
-                        .matcher(HttpMethod.POST, ClientRegistrationController.ENDPOINT));
+                        .matcher(HttpMethod.POST, ClientRegistrationController.ENDPOINT),
+                PathPatternRequestMatcher.withDefaults()
+                        .matcher(HttpMethod.POST, DeviceGrant.DEVICE_AUTHORIZATION_ENDPOINT));
     }
 
     private static RSAKey generateRsaKey() {
@@ -325,6 +342,7 @@ public class OAuthServerConfiguration {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.NONE)
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
+                .authorizationGrantType(DeviceGrant.GRANT_TYPE)
                 .clientSettings(clientSettings(client))
                 .tokenSettings(OAuthClientDefaults.tokenSettings(properties));
         client.getRedirectUris().forEach(builder::redirectUri);
