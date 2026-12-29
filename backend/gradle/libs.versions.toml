@@ -18,6 +18,7 @@ zstd = "1.5.7-4"
 [libraries]
 bucket4j-core = { module = "com.bucket4j:bucket4j-core", version.ref = "bucket4j" }
 flyway-mysql = { module = "org.flywaydb:flyway-mysql", version.ref = "flyway" }
+micrometer-registry-prometheus = { module = "io.micrometer:micrometer-registry-prometheus" }
 mysql-connector-j = { module = "com.mysql:mysql-connector-j" }
 spring-boot-starter-actuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }
 spring-boot-starter-data-redis = { module = "org.springframework.boot:spring-boot-starter-data-redis" }

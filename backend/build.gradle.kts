@@ -25,6 +25,7 @@ repositories {
 dependencies {
     implementation(libs.spring.boot.starter.webmvc)
     implementation(libs.spring.boot.starter.actuator)
+    implementation(libs.micrometer.registry.prometheus)
     implementation(libs.spring.boot.starter.data.redis)
     implementation(libs.spring.boot.starter.security.oauth2.authorization.server)
     implementation(libs.spring.boot.starter.flyway)
