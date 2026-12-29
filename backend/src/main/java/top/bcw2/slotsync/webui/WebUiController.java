@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.HtmlUtils;
 
-/// WebUI 入口：把 `/`、`/login` 与 `/register` 交给前端单页应用。
+/// WebUI 入口：把 `/`、`/login`、`/register`、控制台与策略编辑页等交给前端单页应用。
 ///
 /// 登录/注册页与 OAuth 授权页是同一个前端应用（`frontend/`）：授权确认页由
 /// {@link top.bcw2.slotsync.oauth.ConsentController} 在同路径下发同一份外壳。
@@ -30,8 +30,9 @@ public class WebUiController {
 
     /// 邮件里的链接也落在同一份外壳上（邮箱验证、改邮箱、重置密码）。
     /// 这些页面由前端读 `location.search` 里的 `token` 参数自己完成请求。
+    /// `/policy` 是独立策略编辑页（#108），也必须显式映射到 SPA 外壳。
     @GetMapping(path = { "/", "/login", "/register", "/forgot-password", "/reset-password", "/verify-email",
-            "/verify-email-change", "/dashboard" }, produces = MediaType.TEXT_HTML_VALUE)
+            "/verify-email-change", "/dashboard", "/policy" }, produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<String> index(HttpServletRequest request) {
         String html = this.shell.html();
         if (html != null) {
