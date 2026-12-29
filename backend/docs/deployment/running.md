@@ -10,10 +10,10 @@ nano $PWD/application.yml
 
 ## 选项一：预构建 Jar
 
-jar 来自 CI 产物或本地构建（见 [build.md](build.md)），运行只需 JRE 25：
+jar 来自 CI 产物或本地构建（见 [build.md](build.md)），运行只需 JRE 25。版本由 git 标签派生：`v*` 标签上取标签版本（如 `slotsync-1.0.0.jar`），其余提交取最近标签的下一 patch 加 `-SNAPSHOT`（`1.0.1-SNAPSHOT`，无标签时 `0.0.1-SNAPSHOT`）；实际文件名以 `backend/build/libs/` 为准：
 
 ```bash
-java -jar slotsync-0.0.1-SNAPSHOT.jar --spring.config.location=file:./application.yml
+java -jar backend/build/libs/slotsync-<version>.jar --spring.config.location=file:./application.yml
 ```
 
 ## 选项二：容器镜像
@@ -21,11 +21,12 @@ java -jar slotsync-0.0.1-SNAPSHOT.jar --spring.config.location=file:./applicatio
 镜像标签用稳定版标签（示例 `1.0.0`）或 `main` 推送的提交快照 `sha-<7>`（通道规则详见 [ci.md](ci.md)）。
 
 ```bash
-docker run -it --name slotsync \
-  -p 8080:8080 \
+docker run -it --name slotsync --network host \
   -v "$PWD/application.yml:/application/application.yml:ro" \
   registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:1.0.0
 ```
+
+- `--network host` 让容器内的 `127.0.0.1` 指向宿主机，模板默认的 MySQL/Redis 地址（`127.0.0.1:3306` / `127.0.0.1:6379`）可直接连宿主机上的服务；若使用默认桥接网络，需把配置里的地址改为容器可达的宿主机地址。
 
 ## 开发运行
 

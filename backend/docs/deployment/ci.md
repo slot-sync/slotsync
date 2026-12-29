@@ -18,7 +18,7 @@
 - **SDK 与网关是独立 workflow**：backend 变更不跑 SDK，SDK 变更不跑网关；workflow 自身变更只触发对应流水线。
 - **前端与网关串在同一条 `build.yml`**：前端 job 产出静态产物，网关 job 下载后打进 jar；网关 job 不装 Node 工具链。SDK 源码经 pnpm workspace 直接引用，不经 npm；npm 发布仅对外。
 - 本地 `./gradlew build` 时，PATH 上有 pnpm 且工作区 `node_modules` 已安装就会先跑 `buildFrontend` 再 `copyFrontendDist`；都没有时后端仍可独立构建，WebUI 退化为服务端兜底页。
-- **后端产物版本**：`backend/build.gradle.kts` 的 `project.version` 默认是开发快照，可用 `-Pversion=<version>` 覆盖。`v*` 标签推送时 `backend` job 把去掉前导 `v` 的标签名传给 `bootJar`，因此 `v1.0.0` 产出 `slotsync-1.0.0.jar`；上传 artifact、冒烟启动和 Docker 构建都按 Gradle 实际生成的 jar 名匹配，不再重复写死版本。`main` 与 PR 不传覆盖，继续使用默认开发版本。
+- **后端产物版本**：由 `me.qoomon.git-versioning` 从 git 标签派生——`v*` 标签上取标签版本（`v1.0.0` 产出 `slotsync-1.0.0.jar`，去掉前导 `v`），其余分支/提交取最近标签的下一 patch 加 `-SNAPSHOT`（`1.0.1-SNAPSHOT`）；无标签时按 `0.0.0` 起算 → `0.0.1-SNAPSHOT`。`backend` job 用全历史检出（`fetch-depth: 0`）让派生可见标签；上传 artifact、冒烟启动和 Docker 构建都按 Gradle 实际生成的 jar 名匹配，不再重复写死版本；标签构建仍校验 jar 名等于 `slotsync-<标签版本>.jar`。显式 `-Pversion=<version>` 跳过派生直接用传入值。
 
 ## main / stable 发布通道
 

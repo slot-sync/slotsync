@@ -57,9 +57,9 @@ pnpm --filter slotsync-webui build   # → frontend/dist
 cd backend && ./gradlew clean bootJar # → backend/build/libs/slotsync-<version>.jar
 ```
 
-`<version>` 取自 Gradle 的 `project.version`：本地和 `main` 构建使用默认开发版本，
-`v*` 标签的 CI 构建会传入去掉前导 `v` 的标签版本（例如 `v1.0.0` → `slotsync-1.0.0.jar`）。
-也可以用 `./gradlew clean bootJar -Pversion=1.0.0` 在本地指定版本。切换版本时先 `clean`
+`<version>` 取自 Gradle 的 `project.version`，由 `me.qoomon.git-versioning` 从 git 标签派生：
+`v*` 标签上取标签版本（`v1.0.0` → `slotsync-1.0.0.jar`）；其余提交取最近标签的下一 patch
+加 `-SNAPSHOT`（`1.0.1-SNAPSHOT`）；无标签或非 git 目录时按 `0.0.0` 起算 → `0.0.1-SNAPSHOT`。可以用 `./gradlew clean bootJar -Pversion=1.0.0` 显式指定版本（跳过派生）。切换版本时先 `clean`
 可以避免 `build/libs` 同时残留旧版本 jar，让 Docker 的通配符只命中本次产物。
 
 `backend/build.gradle.kts` 的 `copyFrontendDist` 任务把 `frontend/dist` 拷进 jar 的 `static/`，运行时由 `webui/WebUiShell` 作为 SPA 外壳下发到 `/`、`/login`、`/register`、`/dashboard`、账号自助页与 `/oauth2/consent`。

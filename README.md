@@ -54,7 +54,7 @@ flowchart TB
 
 | 层 | 前缀 | 认证 | 消费者 | 职责 |
 | --- | --- | --- | --- | --- |
-| OAuth | `/oauth2` | RFC 形态 | SDK | 授权码 + PKCE、动态注册、换/刷/吊销 token |
+| OAuth | `/oauth2` | RFC 形态 | SDK、WebUI（授权页） | 授权码 + PKCE、动态注册、换/刷/吊销 token |
 | 数据面 | `/dp/v1` | bearer + cid scope | SDK | slot 读写删、条件读、SSE 变更流、策略只读 |
 | 控制面 | `/cp/v1` | 会话 cookie | WebUI | 账号、凭证与 cid 生命周期、策略写入、历史、用量、管理 |
 
@@ -72,10 +72,10 @@ cd backend
 cp src/main/resources/application.yml.template src/main/resources/application.yml
 ```
 
-然后直接用 Docker 运行（镜像标签示例为稳定版 `1.0.0`；`main` 推送的提交快照 `sha-<7>` 见 [CI/CD 文档](backend/docs/deployment/ci.md)）：
+然后直接用 Docker 运行（仍在 `backend/` 目录下；镜像标签示例为稳定版 `1.0.0`，`main` 推送的提交快照 `sha-<7>` 见 [CI/CD 文档](backend/docs/deployment/ci.md)）：
 
 ```bash
-docker run -it -p 8080:8080 \
+docker run -it --network host \
   -v "$PWD/src/main/resources/application.yml:/application/application.yml:ro" \
   registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:1.0.0
 ```
@@ -140,4 +140,6 @@ sync.subscribe('greeting', (v) => render(v)); // SSE 唤醒 + 条件读，变更
 
 ## 文档
 
-见 [backend/docs/README.md](backend/docs/README.md)
+- [backend/docs/README.md](backend/docs/README.md) — 后端文档索引（协议、设计、部署、范围与计划）
+- [frontend/docs/README.md](frontend/docs/README.md) — WebUI 文档
+- [sdk/slotsyncjs/docs/README.md](sdk/slotsyncjs/docs/README.md) — SDK 文档
