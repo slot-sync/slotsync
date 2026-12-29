@@ -10,6 +10,7 @@ import { HttpClient } from './http.js';
 import { mergePolicy } from './policy-config.js';
 import { policyEditUrl } from './policy-url.js';
 import { clientStorageScope } from './scope.js';
+import { assertSid } from './sid.js';
 import { Subscriptions, SyncEngine } from './sync.js';
 import type {
   Policy,
@@ -38,6 +39,7 @@ export type { SlotSyncEventMap, SlotSyncEventName, SlotSyncListener } from './ev
 export type { VersionRef } from './version.js';
 export { compareVersions, parseVersionToken, versionEquals, versionToken } from './version.js';
 export { DEFAULT_POLICY } from './policy-config.js';
+export { SID_MAX_LENGTH, SID_PATTERN, isSid } from './sid.js';
 export { policyEditUrl } from './policy-url.js';
 export type { PolicyEditUrlOptions } from './policy-url.js';
 
@@ -206,7 +208,10 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     putConditional: (sid, merge, options) => data.putConditional(sid, merge, options),
     deleteConditional: (sid, predicate, options) => data.deleteConditional(sid, predicate, options),
     list: (range) => data.list(range),
-    subscribe: (sid, listener) => sync.subscribe(sid, listener),
+    subscribe: (sid, listener) => {
+      assertSid(sid);
+      return sync.subscribe(sid, listener);
+    },
     policy: {
       get: () => http.getPolicy(),
       editUrl: () => policyEditUrl({ gatewayUrl: baseUrl, cid: options.cid, policy }),
