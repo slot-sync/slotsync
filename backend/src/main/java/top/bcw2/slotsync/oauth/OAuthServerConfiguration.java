@@ -49,7 +49,6 @@ import org.springframework.security.oauth2.server.authorization.token.OAuth2Toke
 import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
-import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
@@ -267,7 +266,7 @@ public class OAuthServerConfiguration {
                 .csrf(csrf -> csrf.ignoringRequestMatchers(csrfExemptEndpoints())
                         .csrfTokenRequestHandler(CsrfTokens.requestHandler())
                         // 多实例：令牌放 Cookie 而不是实例本地 HttpSession，确认页在任一实例都能通过校验。
-                        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))
+                        .csrfTokenRepository(CsrfTokens.cookieTokenRepository()))
                 .addFilterAfter(new SessionTouchFilter(sessions), SecurityContextHolderFilter.class)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .exceptionHandling(exceptions -> exceptions

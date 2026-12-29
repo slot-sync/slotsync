@@ -35,7 +35,6 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
-import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.beans.factory.annotation.Qualifier;
 
@@ -178,7 +177,7 @@ public class SecurityConfig {
         http.authorizeHttpRequests(a -> a.anyRequest().permitAll())
             // CSRF 令牌来源与 SAS 链一致：请求头 X-CSRF-TOKEN 优先，其次表单参数 _csrf。
             .csrf(csrf -> csrf.csrfTokenRequestHandler(CsrfTokens.requestHandler())
-                    .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))
+                    .csrfTokenRepository(CsrfTokens.cookieTokenRepository()))
             .formLogin(form -> form
                     .loginPage("/login")
                     .successHandler(new SessionTrackingSuccessHandler(sessions)));
