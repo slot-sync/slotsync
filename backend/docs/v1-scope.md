@@ -1,6 +1,6 @@
 # SlotSync v1 范围边界
 
-> 基准：`main` `0109634`（2026-12-29）。v1.0.0 标签尚未创建。本文只写**范围边界**，发布步骤与通道规则见 [deployment/ci.md](deployment/ci.md)。
+> 基准：`main` `365a4dd`（2026-12-29）。v1.0.0 标签尚未创建。本文只写**范围边界**，发布步骤与通道规则见 [deployment/ci.md](deployment/ci.md)。
 
 ## 判定口径
 
