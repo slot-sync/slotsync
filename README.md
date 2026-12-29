@@ -1,5 +1,7 @@
 # SlotSync
 
+> ### 🎉Happy New Year🎆
+
 **跨端小文件状态同步服务** —— 小对象、低延迟、带版本的共享状态存储。
 
 ## 这是什么
@@ -124,7 +126,7 @@ sync.subscribe('greeting', (v) => render(v)); // SSE 唤醒 + 条件读，变更
 
 ## 发布通道
 
-- **Docker 镜像**（`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync`）：提交快照 `sha-<7>`（多架构 manifest）与各架构 `main-amd64` / `main-arm64` 由 `main` 推送构建；稳定版标签（`1.0.0`、`1.0`、`1`、`stable`、`latest`）只由 `v*` 标签发布，`latest` 跟随稳定版。
+- **Docker 镜像**（`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync`）：提交快照 `sha-<7>`（多架构 manifest）、`main`（多架构 manifest，跟随最近一次 `main` 推送）与各架构 `main-amd64` / `main-arm64` 由 `main` 推送构建；稳定版标签（`1.0.0`、`1.0`、`1`、`stable`、`latest`）只由 `v*` 标签发布，`latest` 跟随稳定版。
 - **npm `@slot-sync/slotsyncjs`**：`next` 是 `main` 的预发布版本；`latest` 只来自版本标签。
 - **GitHub Release**：每个稳定标签对应一份 `v*.*.*` Release 与仓库内发布说明；发布步骤与完整通道规则见 [CI/CD 文档](backend/docs/deployment/ci.md)。
 
