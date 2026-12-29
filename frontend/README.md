@@ -10,7 +10,8 @@
 | `src/App.svelte` | 按 `location.pathname` 分派：`/oauth2/consent` → 授权视图，`/dashboard` → 管理控制台，`/forgot-password` 等 → 账号自助页，其余 → 登录/注册视图 |
 | `src/views/AuthView.svelte` | 登录/注册表单；有 `continue` 时先展示"某应用正在申请什么权限" |
 | `src/views/ConsentView.svelte` | 按 cid 勾选授权点、预览/改写策略、批准或拒绝；已登记的 cid 显示"沿用已保存的策略"徽标且不提供策略编辑 |
-| `src/views/DashboardView.svelte` | 管理控制台入口，按选项卡加载概览、空间、槽位、设备令牌、登录会话与账号面板；支持空间策略预填链接（`/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`）；邮箱未验证时弹提示模态 |
+| `src/views/DashboardView.svelte` | 管理控制台入口，按选项卡加载概览、空间、槽位、设备令牌、登录会话与账号面板；旧的空间策略预填链接（`/dashboard?...&policy=...`）会转发到独立策略编辑页；邮箱未验证时弹提示模态 |
+| `src/views/PolicyView.svelte` | 独立策略编辑页（`/policy`）：选择空间读取/编辑完整策略 JSON 并保存；预填链接 `/policy?cid=<cid>&policy=<base64url(JSON)>` 直接落在本页，仅预填不自动保存，畸形 payload 忽略并提示 |
 | `src/views/*Panel.svelte` | 各面板：用量/热力图、空间与策略、槽位（经 slotsyncjs SDK 读写数据面）、设备令牌吊销、会话踢出、账号安全与 passkey |
 | `src/views/ForgotPasswordView.svelte` 等 | 密码重置、邮箱验证/改邮箱确认等邮件链接页面 |
 | `src/lib/api.ts` | `requestJson` / `ApiError`：统一错误体 `{error, message}`、同源 cookie |

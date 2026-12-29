@@ -258,8 +258,8 @@ describe('createSlotSync facade wiring', () => {
     const editUrl = new URL(client.policy.editUrl());
 
     expect(editUrl.origin).toBe('https://api.test');
-    expect(editUrl.pathname).toBe('/dashboard');
-    expect(editUrl.searchParams.get('tab')).toBe('spaces');
+    expect(editUrl.pathname).toBe('/policy');
+    expect(editUrl.searchParams.get('tab')).toBeNull();
     expect(editUrl.searchParams.get('cid')).toBe('cid');
     const encoded = editUrl.searchParams.get('policy') ?? '';
     expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);

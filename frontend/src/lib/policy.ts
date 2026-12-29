@@ -87,7 +87,8 @@ export type PolicyPrefill =
   | { status: 'invalid'; message: string }
   | { status: 'ready'; cid: string; policyJson: string };
 
-/// 解析 `/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`。
+/// 解析独立策略编辑页链接 `/policy?cid=<cid>&policy=<base64url(JSON)>`。
+/// 旧的 `/dashboard?tab=spaces&cid=..&policy=..` 链接由 DashboardView 转发到 `/policy`。
 /// 畸形 payload 不抛错：返回 invalid，由界面忽略并提示。
 export function readPolicyPrefill(search: string): PolicyPrefill {
   const params = new URLSearchParams(search);

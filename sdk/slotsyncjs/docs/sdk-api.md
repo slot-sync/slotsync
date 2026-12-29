@@ -150,7 +150,7 @@ interface Policy {                 // 策略 spec v1 JSON 直映射
 ```
 
 - `policy.editUrl()` 返回同源 WebUI 的绝对 URL：
-  `{gatewayUrl}/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`。
+  `{gatewayUrl}/policy?cid=<cid>&policy=<base64url(JSON)>`（#108 起策略编辑是独立页面，不再落在空间管理选项卡）。
   `policy` 是当前 SDK 实例**合并后的策略**（应用配置 `policy` 与内置默认值合并），编码与 OAuth authorize 的 `policy` 扩展参数同一套（base64url(完整策略 JSON)）。
   已登录 WebUI 打开该链接后，策略编辑页会为对应 `cid` 预填表单；**仅预填**，用户仍需核对、编辑并点击保存，才会经控制面 `PUT /cp/v1/clients/{cid}/policy` 提交。畸形或缺失的策略 payload 会被 WebUI 忽略并提示，不会自动写入。
 - **无状态构建器 `policyEditUrl({ gatewayUrl, cid, policy })`**（从包入口导出）生成与 `policy.editUrl()` 完全相同的 URL，但不创建 `SlotSync` 实例，也不依赖任何运行时状态（不读写存储、不发请求、不注册监听器；可在没有 `window`/`document` 的环境调用）。
