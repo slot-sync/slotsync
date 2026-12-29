@@ -16,13 +16,20 @@ export const DEFAULT_POLICY: Policy = {
 /**
  * Merge application policy overrides into the SDK defaults. Each section is
  * shallow-merged; arrays (when a section gains one) replace wholesale.
+ *
+ * `v` is carried through from the caller when supplied, so an application can
+ * target a policy spec version newer than the SDK's default; a caller that
+ * mentions no `v` gets `DEFAULT_POLICY.v`. The result may still be invalid (a
+ * passed `retention` field can have the wrong type or value) — `validatePolicy()`
+ * is what rejects it, at construction.
  */
 export function mergePolicy(config?: Policy | PolicyConfig): Policy {
+  const overrides = (config ?? {}) as Partial<Policy> & PolicyConfig;
   return {
-    v: 1,
+    v: overrides.v ?? DEFAULT_POLICY.v,
     retention: {
       ...DEFAULT_POLICY.retention,
-      ...(config?.retention ?? {}),
+      ...(overrides.retention ?? {}),
     },
-  };
+  } as Policy;
 }

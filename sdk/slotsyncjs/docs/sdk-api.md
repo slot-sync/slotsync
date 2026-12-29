@@ -20,6 +20,7 @@ createSlotSync({
 })
 ```
 
+- **构造时策略校验**：合并后的完整策略在 `createSlotSync()` 内同步校验一次（#22）。非法策略立刻抛**原生 `TypeError`**（不属于 `SlotSyncError` 层次），消息含失败字段路径（如 `policy.retention.top`），而不是等浏览器跳到 WebUI 确认页后变成一个不透明的 `400`。校验口径与 `policy-spec-v1.md` §3 对齐：`v` 必须为正整数；已知 `v=1` 逐字段校验（`window` 为合法 duration、`min_age`/`top` 为整数、`rank` 为 `age|recency`、两个开关为布尔）；**未知 `v` 只校验外层形态**（`v` 正整数 + `retention` 为对象），不臆测未来字段。不做规范未定义的范围检查（`top`/`min_age` 符号、非零 `window`），不拒绝额外字段，因此 SDK 不会拒掉服务端能接受的策略。校验的是**合并产物**：缺省字段由 SDK 默认值补齐后再校验，所以只传部分 `retention` 是合法的。**token 注入模式跳过校验**（该模式不下发 `policy` 参数）；`policy.get()` 的响应原样透传，不校验。
 - `clientId` 缺省时使用 RFC 7591 动态注册：首次 `auth.login()` 前向 `POST {gatewayUrl}/oauth2/register` 提交 `redirect_uris: [redirectUri]`、scope 模板 `client:{cid}:read client:{cid}:write`、`token_endpoint_auth_method: "none"`、`grant_types: ["authorization_code", "refresh_token"]`、`response_types: ["code"]`；返回的 `client_id` 持久化到 localStorage 并在后续 authorize、换 token、refresh 中复用。注册结果按「网关 origin + cid + redirectUri」隔离，不同应用（不同 cid）各自注册；同一应用的所有终端用户使用同一个应用指定的 cid。并发 `login()` 共享同一次注册请求。
 - 接入步骤与完整可运行示例见 [integration.md](./integration.md)。
 

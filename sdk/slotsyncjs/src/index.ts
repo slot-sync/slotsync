@@ -8,6 +8,7 @@ import { SlotSyncError } from './errors.js';
 import type { CidDeletedError } from './errors.js';
 import { HttpClient } from './http.js';
 import { mergePolicy } from './policy-config.js';
+import { validatePolicy } from './policy-validate.js';
 import { policyEditUrl } from './policy-url.js';
 import { clientStorageScope } from './scope.js';
 import { Subscriptions, SyncEngine } from './sync.js';
@@ -150,6 +151,11 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
           expiresAt: options.expiresAt,
         }
       : undefined;
+
+  // Injected-token instances never send a `policy` parameter, so there is
+  // nothing to check for them. Otherwise the merged policy is validated once,
+  // here, so a bad value throws before any browser redirect (#22).
+  if (injected === undefined) validatePolicy(policy);
 
   const auth = new AuthManager({
     baseUrl,
