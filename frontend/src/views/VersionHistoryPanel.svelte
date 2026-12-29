@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { SlotSync } from 'slotsyncjs';
+  import type { SlotSync } from '@slot-sync/slotsyncjs';
   import { ApiError } from '../lib/api.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
   import {
@@ -282,6 +282,18 @@
                 <dt>incarnation</dt>
                 <dd class="mono">{entry.incarnation}</dd>
               </div>
+              {#if entry.actor_id}
+                <div>
+                  <dt>写入者</dt>
+                  <dd class="mono">{entry.actor_id}</dd>
+                </div>
+              {/if}
+              {#if entry.sha256}
+                <div>
+                  <dt>SHA-256</dt>
+                  <dd class="mono" title={entry.sha256}>{entry.sha256.slice(0, 16)}…</dd>
+                </div>
+              {/if}
             </dl>
             {#if !entry.content_available}
               <p class="hint">该版本的内容已被策略回收，仅保留元数据，无法恢复。</p>

@@ -10,6 +10,7 @@ createSlotSync({
   clientId?,           // 可选：预注册 client_id；传入时原样使用，不触发动态注册
   redirectUri,         // 应用自选的回调页 URL；https（loopback 可用 http），SDK 不约定路径
   cid,                 // client namespace，应用唯一 id（实例单 cid）
+  owner?,              // 共享 cid 的 owner 用户 id；仅在多个 owner 共享同名 cid 时用于消歧
   policy?,             // 应用策略配置，与 SDK 内置默认值合并（section 浅合并，数组整体替换）；
                        // 合并产物经 authorize policy 扩展参数发给 WebUI 确认页，用户确认后生效
   pollInterval?,       // 重连退避基准（毫秒），默认 30000；不再用于整轮列表对账
@@ -48,6 +49,11 @@ delete(sid): Promise<void>
 list(range?: { start: number, end: number }): Promise<{ slots: SlotMeta[], total: number }>
                        // start:end 分页，左闭右开 [start, end)，按 sid 字典序升序；
                        // 缺省 range 只返回 total（slots 为空）
+verify(sid, expectedSha256?): Promise<IntegrityResult>
+                       // 网络读取当前值，校验服务端摘要，并与可选的已知正确摘要比对
+verifyAll(): Promise<IntegrityResult[]>  // 对当前 cid 的全部 slot 逐条验证
+integrity(sid, version?): Promise<IntegrityMetadata>
+                       // 当前或指定历史版本的 SHA-256、大小、版本与实际写入者
 
 putConditional(
   sid,
@@ -193,3 +199,35 @@ on('offline' | 'online' | 'scope-denied' | 'cid-deleted' | 'auth-expired', cb)
   - 后续新增错误种类 = 新增子类，不破坏已有 `instanceof` 分流。
 - `ConvergedError`（`slotsyncjs` 导出）：**不是 SDK 错误**，而是回调里的控制流信号，继承 `Error`；从 `merge` / `predicate` 抛出表示「已收敛，不写不删」，`putConditional` / `deleteConditional` 正常 resolve。
 - 条件写/删的 `412 precondition_failed` 由 SDK 内部循环吸收，不会以错误形式暴露；若应用直接使用 HTTP 客户端调用数据面，则需要自行处理 `412`。
+
+## 9. 跨用户共享与完整性
+
+接收者使用 owner 授予的 cid 正常创建 SDK 实例，沿用既有 `get` / `list` / `putConditional` / `deleteConditional` / `subscribe` API：
+
+```ts
+const shared = createSlotSync({ redirectUri, cid: 'team-docs' });
+await shared.auth.login();
+await shared.get('public/readme');
+
+// 多个 owner 共享了同名 cid 时按 GET /dp/v1/shared 的 ownerId 消歧：
+const specific = createSlotSync({ redirectUri, cid: 'team-docs', owner: 'owner-user-id' });
+```
+
+owner 通过同一实例管理授权；WebUI「我的空间 → 共享」提供等价操作：
+
+```ts
+await specific.sharing.grant({ email: 'reader@example.com', read: true });
+await specific.sharing.grant({ email: 'editor@example.com', sidPrefix: 'public/', write: true });
+await specific.sharing.list();
+await specific.sharing.audit();
+await specific.sharing.revoke(shareId);
+await specific.sharing.sharedWithMe();
+```
+
+- `write` / `delete` 隐含 `read`；`read` 包含直读、列表、条件读、历史和变更流；`delete` 只包含 slot 删除。策略修改、共享设置、版本删除与整个 cid 删除始终 owner-only。
+- 撤销在服务端按请求重新查授权，下一次请求立即拒绝；已打开的变更流在下一次 heartbeat 收到 `fatal: access_revoked` 并关闭。
+- 前缀授权同时约束直读、写入、删除、列表和变更流，不能只靠前端隐藏其它 sid。
+- owner 选项会进入缓存与 token 的存储作用域，防止同名 cid 串用本地数据。
+- 存储字节配额记 owner；速率限制仍记实际操作者。跨用户写入和删除记录 actor、owner、cid、sid 与版本。
+
+完整性使用普通 **SHA-256** 摘要，目标是发现损坏、截断和服务端返回元数据不一致。`verify` 总是发网络请求，不用缓存伪造验证结果；`verifyAll` 对当前版本逐个下载验证；`integrity` 可读取指定历史版本的元数据。摘要不带服务端签名，**不能抵御已经控制服务端并可同时修改内容与摘要的攻击者**。旧数据无需回填：读取时按需计算。

@@ -10,7 +10,7 @@ import java.util.Optional;
 /// - 读：Redis 命中直接返回，未命中回源 MySQL 并回填；
 /// - 删：MySQL 删除后逐出缓存；
 /// - 列表/历史不缓存（p1 不引入列表缓存一致性面）；GC 操作直通 MySQL。
-public class CachingSlotStorage implements SlotStorage {
+public class CachingSlotStorage implements AttributedSlotStorage {
 
     private final SlotStorage delegate;
     private final SlotCache cache;
@@ -22,10 +22,23 @@ public class CachingSlotStorage implements SlotStorage {
 
     @Override
     public VersionRef put(String userId, String cid, String sid, byte[] content, WritePrecondition precondition) {
+        return putInternal(userId, cid, sid, content, precondition, userId);
+    }
+
+    @Override
+    public VersionRef put(String userId, String cid, String sid, byte[] content, WritePrecondition precondition,
+            String actorId) {
+        return putInternal(userId, cid, sid, content, precondition, actorId);
+    }
+
+    private VersionRef putInternal(String userId, String cid, String sid, byte[] content,
+            WritePrecondition precondition, String actorId) {
         try {
-            VersionRef version = delegate.put(userId, cid, sid, content, precondition);
+            VersionRef version = delegate instanceof AttributedSlotStorage attributed
+                    ? attributed.put(userId, cid, sid, content, precondition, actorId)
+                    : delegate.put(userId, cid, sid, content, precondition);
             cache.evict(userId, cid, sid);
-            cache.put(userId, cid, sid, new SlotValue(version, content));
+            cache.put(userId, cid, sid, new SlotValue(version, content, actorId));
             return version;
         } catch (PreconditionFailedException ex) {
             // 前提失败说明库里的当前版本和缓存可能不一致；逐出后让重试读到最新值。
@@ -62,6 +75,11 @@ public class CachingSlotStorage implements SlotStorage {
     @Override
     public SlotPage list(String userId, String cid, int offset, int limit) {
         return delegate.list(userId, cid, offset, limit);
+    }
+
+    @Override
+    public SlotPage list(String userId, String cid, int offset, int limit, java.util.Set<String> sidPrefixes) {
+        return delegate.list(userId, cid, offset, limit, sidPrefixes);
     }
 
     @Override

@@ -9,6 +9,8 @@ export interface SlotVersion {
   size: number;
   is_checkpoint: boolean;
   content_available: boolean;
+  actor_id?: string | null;
+  sha256?: string | null;
 }
 
 export interface VersionPage {

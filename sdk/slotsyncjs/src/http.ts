@@ -5,12 +5,20 @@ import {
   ScopeDeniedError,
   SlotSyncError,
 } from './errors.js';
-import type { Policy, SlotListResponse } from './types.js';
+import type {
+  IntegrityMetadata,
+  Policy,
+  ShareAudit,
+  ShareInput,
+  SharedCid,
+  SlotListResponse,
+} from './types.js';
 import { parseVersionToken, type VersionRef, versionToken } from './version.js';
 
 export interface HttpClientOptions {
   baseUrl: string;
   cid: string;
+  owner?: string;
   getAccessToken: () => Promise<string | null>;
   refreshAccessToken: () => Promise<boolean>;
   /** Injected-token mode: never refresh; report 401 to the host app. */
@@ -43,7 +51,7 @@ function writeConditionHeaders(conditions?: WriteConditions): Record<string, str
 /** Outcome of a single-slot read: value, not-modified, or absent. */
 export type SlotRead =
   | { notModified: true }
-  | { notModified: false; value: Uint8Array; version: VersionRef }
+  | { notModified: false; value: Uint8Array; version: VersionRef; sha256?: string; actor?: string }
   | null;
 
 /** Delta read outcome (issue #18): `304`, a `zstd-patch`, or a `full` body. */
@@ -126,6 +134,8 @@ export class HttpClient {
       notModified: false,
       value: new Uint8Array(await response.arrayBuffer()),
       version: parseVersionToken(response.headers.get('ETag')),
+      sha256: response.headers.get('X-Slot-SHA256') ?? undefined,
+      actor: response.headers.get('X-Actor') ?? undefined,
     };
   }
 
@@ -231,6 +241,63 @@ export class HttpClient {
     };
   }
 
+  async getIntegrity(sid: string, version?: number): Promise<IntegrityMetadata> {
+    const suffix = version === undefined ? '' : `?version=${encodeURIComponent(String(version))}`;
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/slots/${encodeSegment(sid)}/integrity${suffix}`,
+      { method: 'GET' },
+    );
+    if (!response) throw new SlotSyncError('Unexpected empty integrity response.', { code: 'invalid_response' });
+    return (await response.json()) as IntegrityMetadata;
+  }
+
+  async sharedWithMe(): Promise<SharedCid[]> {
+    const response = await this.request('/dp/v1/shared', { method: 'GET' });
+    if (!response) throw new SlotSyncError('Unexpected empty sharing response.', { code: 'invalid_response' });
+    return (await response.json()) as SharedCid[];
+  }
+
+  async listShares(): Promise<SharedCid[]> {
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/shares`, { method: 'GET' });
+    if (!response) throw new SlotSyncError('Unexpected empty sharing response.', { code: 'invalid_response' });
+    return (await response.json()) as SharedCid[];
+  }
+
+  async grantShare(input: ShareInput): Promise<SharedCid> {
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/shares`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: input.email,
+          client_id: input.clientId ?? '',
+          sid_prefix: input.sidPrefix ?? '',
+          read: input.read ?? false,
+          write: input.write ?? false,
+          delete: input.delete ?? false,
+        }),
+      },
+    );
+    if (!response) throw new SlotSyncError('Unexpected empty grant response.', { code: 'invalid_response' });
+    return (await response.json()) as SharedCid;
+  }
+
+  async revokeShare(shareId: string): Promise<void> {
+    await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/shares/${encodeSegment(shareId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async shareAudit(): Promise<ShareAudit[]> {
+    const response = await this.request(
+      `/dp/v1/clients/${encodeSegment(this.options.cid)}/shares/audit`, { method: 'GET' });
+    if (!response) throw new SlotSyncError('Unexpected empty audit response.', { code: 'invalid_response' });
+    return (await response.json()) as ShareAudit[];
+  }
+
   private async request(
     path: string,
     init: RequestInit,
@@ -255,6 +322,7 @@ export class HttpClient {
 
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${token}`);
+    if (this.options.owner) headers.set('X-SlotSync-Owner', this.options.owner);
 
     let response: Response;
     try {
