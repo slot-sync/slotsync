@@ -31,7 +31,7 @@
 
 ## 4. API
 
-见 `sdk-api.md`
+见 `sdk-api.md`；测试与行为回归约定见 [testing.md](./testing.md)
 
 ## 5. 包形态
 
