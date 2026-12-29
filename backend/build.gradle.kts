@@ -5,7 +5,8 @@ plugins {
 }
 
 group = "top.bcw2"
-version = "0.0.1-SNAPSHOT"
+// 本地/开发构建的默认版本；发布流水线通过 -Pversion=<去掉 v 的标签版本> 覆盖。
+version = providers.gradleProperty("version").getOrElse("0.0.1-SNAPSHOT")
 
 java {
     toolchain {

@@ -250,6 +250,29 @@ describe('createSlotSync facade wiring', () => {
     expect(init.method).toBe('GET');
   });
 
+  it('builds a WebUI policy edit URL carrying the merged policy', () => {
+    installBrowser();
+    const client = makeClient({ policy: { retention: { top: 9 } } });
+
+    const editUrl = new URL(client.policy.editUrl());
+
+    expect(editUrl.origin).toBe('https://api.test');
+    expect(editUrl.pathname).toBe('/dashboard');
+    expect(editUrl.searchParams.get('tab')).toBe('spaces');
+    expect(editUrl.searchParams.get('cid')).toBe('cid');
+    const encoded = editUrl.searchParams.get('policy') ?? '';
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
+    const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(padded), (char) => char.charCodeAt(0)),
+    );
+    expect(JSON.parse(decoded)).toEqual({
+      ...DEFAULT_POLICY,
+      retention: { ...DEFAULT_POLICY.retention, top: 9 },
+    });
+  });
+
   it('trims a trailing slash from an explicit gatewayUrl and supports relative gateway URLs', async () => {
     installBrowser();
     const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>

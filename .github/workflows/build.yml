@@ -9,7 +9,7 @@ on:
   # - `!` 开头是排除项，必须排在它要覆盖的包含项之后（后写的覆盖先写的）。
   # - SDK 源码会进前端 bundle（workspace 依赖），前端 bundle 又进网关 jar，
   #   所以 SDK 变更同样要跑这条流水线（SDK 自己的流水线在 sdk.yml）。
-  # - main 推送走 dev 通道；v* 标签推送走稳定通道（GitHub 对标签推送不执行 paths 过滤）。
+  # - main 推送走 main 快照通道；v* 标签推送走稳定通道（GitHub 对标签推送不执行 paths 过滤）。
   #   其他分支的 push 不跑整条流水线，PR 仍由 pull_request 触发。
   push:
     branches:
@@ -128,14 +128,35 @@ jobs:
           SLOTSYNC_TEST_MYSQL_PASSWORD: root
         run: ./gradlew test
 
-      # jar 名固定：slotsync-0.0.1-SNAPSHOT.jar（rootProject=slotsync，version=0.0.1-SNAPSHOT）。
+      # 产物名由 Gradle 的 project.version 决定；main/PR 用 build.gradle.kts 的默认版本，
+      # 发布标签（v1.0.0 等）则用去掉前导 v 后的版本覆盖，避免稳定包仍带 SNAPSHOT。
       - name: bootJar
-        run: ./gradlew bootJar
+        run: |
+          set -euo pipefail
+          gradle_args=()
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            release_version="${GITHUB_REF_NAME#v}"
+            if [ -z "$release_version" ]; then
+              echo "::error::release tag must contain a version after the leading v"
+              exit 1
+            fi
+            gradle_args+=("-Pversion=${release_version}")
+          fi
+          # 清掉可能残留的旧版本 bootJar，保证上传和后续冒烟/Docker 通配只命中本次产物。
+          rm -f build/libs/slotsync-*.jar
+          ./gradlew bootJar "${gradle_args[@]}"
+          if [ -n "${release_version:-}" ]; then
+            test -f "build/libs/slotsync-${release_version}.jar"
+          fi
+          ls -1 build/libs
 
       - uses: actions/upload-artifact@v4
         with:
           name: slotsync-backend-jar
-          path: backend/build/libs/slotsync-0.0.1-SNAPSHOT.jar
+          path: |
+            backend/build/libs/slotsync-*.jar
+            !backend/build/libs/*-plain.jar
+          if-no-files-found: error
 
   smoke:
     needs: backend
@@ -162,8 +183,15 @@ jobs:
       - name: Boot two jars and verify sessions are shared across instances
         run: |
           set -euo pipefail
+          # 版本由 Gradle 决定，这里按实际下载到的 bootJar 文件名启动，不再写死快照版本。
+          jar_path="$(find build/libs -maxdepth 1 -type f -name 'slotsync-*.jar' ! -name '*-plain.jar')"
+          if [ -z "$jar_path" ] || [ "$(printf '%s\n' "$jar_path" | wc -l)" -ne 1 ]; then
+            echo "::error::expected exactly one executable bootJar in build/libs, found: ${jar_path:-none}"
+            exit 1
+          fi
+          jar_name="$(basename "$jar_path")"
           mkdir -p "$RUNNER_TEMP/slotsync-smoke"
-          cp build/libs/slotsync-0.0.1-SNAPSHOT.jar "$RUNNER_TEMP/slotsync-smoke/"
+          cp "$jar_path" "$RUNNER_TEMP/slotsync-smoke/$jar_name"
           cp src/main/resources/application.yml.template "$RUNNER_TEMP/slotsync-smoke/application.yml"
           cd "$RUNNER_TEMP/slotsync-smoke"
           # curl 走明文 HTTP；模板的会话 Cookie 默认 Secure=true，只在本地冒烟里关掉。
@@ -176,7 +204,7 @@ jobs:
           trap cleanup EXIT
           start_instance() {
             local port="$1" log="$2" pidfile="$3"
-            java -jar slotsync-0.0.1-SNAPSHOT.jar --server.port="$port" > "$log" 2>&1 &
+            java -jar "$jar_name" --server.port="$port" > "$log" 2>&1 &
             echo $! > "$pidfile"
             for _ in $(seq 1 90); do
               if ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
@@ -255,10 +283,12 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
-          # 架构作业只推“构建原料”标签 sha-<7>-<arch>；面向用户的 dev/稳定标签
-          # 统一由 merge 作业创建 manifest list 时打上（见 ci.md 的通道表）。
+          # 架构作业推 sha-<7>-<arch> 原料标签与 main-<arch> 分支标签（供跟随 main 的
+          # 部署消费）；面向用户的多架构标签统一由 merge 作业创建 manifest list 时
+          # 打上（见 ci.md 的通道表）。
           tags: |
             type=sha,suffix=-amd64
+            type=ref,event=branch,suffix=-amd64
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -320,6 +350,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
           tags: |
             type=sha,suffix=-arm64
+            type=ref,event=branch,suffix=-arm64
 
       - name: Login to ACR
         uses: docker/login-action@v4
@@ -357,12 +388,11 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
-          # latest 只由 v* 标签（稳定通道）推动；dev 通道永远拿不到 latest。
+          # latest 只由 v* 标签（稳定通道）推动；main 快照永远拿不到 latest。
           flavor: |
             latest=false
           tags: |
             type=sha
-            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=semver,pattern={{major}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -413,8 +443,12 @@ jobs:
             echo "::error::missing release notes file: $NOTES"
             exit 1
           fi
+          prerelease_args=()
+          case "$GITHUB_REF_NAME" in
+            *-*) prerelease_args+=(--prerelease) ;;
+          esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES"
+            gh release edit "$GITHUB_REF_NAME" --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES" "${prerelease_args[@]}"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES"
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "SlotSync $GITHUB_REF_NAME" --notes-file "$NOTES" "${prerelease_args[@]}"
           fi
