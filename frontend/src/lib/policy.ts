@@ -1,5 +1,6 @@
 import { DEFAULT_POLICY } from '@slot-sync/slotsyncjs';
 import type { Policy } from '@slot-sync/slotsyncjs';
+import { decodeBase64Url } from './target.js';
 
 /// 策略窗口格式（backend `policy/Window`）：正整数 + 单位后缀。
 const WINDOW_PATTERN = /^(\d+)(min|mon|[shdwy])$/;
@@ -78,4 +79,32 @@ export function prettyPolicy(json: string): string {
   } catch {
     return json;
   }
+}
+
+/// 策略编辑页预填链接的解析结果（URL 由 SDK `policy.editUrl()` 生成）。
+export type PolicyPrefill =
+  | { status: 'none' }
+  | { status: 'invalid'; message: string }
+  | { status: 'ready'; cid: string; policyJson: string };
+
+/// 解析 `/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`。
+/// 畸形 payload 不抛错：返回 invalid，由界面忽略并提示。
+export function readPolicyPrefill(search: string): PolicyPrefill {
+  const params = new URLSearchParams(search);
+  const encoded = params.get('policy');
+  if (encoded === null) return { status: 'none' };
+
+  const cid = params.get('cid')?.trim() ?? '';
+  if (!cid) {
+    return { status: 'invalid', message: '策略预填链接缺少 cid 参数，已忽略。' };
+  }
+  const decoded = decodeBase64Url(encoded);
+  if (decoded === null) {
+    return { status: 'invalid', message: '策略预填参数无法解码，已忽略。' };
+  }
+  const check = validatePolicy(decoded);
+  if (!check.ok) {
+    return { status: 'invalid', message: `策略预填参数无效，已忽略：${check.errors.join(' ')}` };
+  }
+  return { status: 'ready', cid, policyJson: prettyPolicy(decoded) };
 }

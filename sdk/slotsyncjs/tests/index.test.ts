@@ -6,10 +6,11 @@ import {
   compareVersions,
   createSlotSync,
   parseVersionToken,
+  policyEditUrl,
   versionEquals,
   versionToken,
 } from '../src/index.js';
-import type { SlotSync } from '../src/index.js';
+import type { Policy, SlotSync } from '../src/index.js';
 import type { SlotSyncOptions } from '../src/types.js';
 
 function memoryStorage(): Storage {
@@ -248,6 +249,54 @@ describe('createSlotSync facade wiring', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://api.test/dp/v1/clients/cid/policy');
     expect(init.method).toBe('GET');
+  });
+
+  it('builds a WebUI policy edit URL carrying the merged policy', () => {
+    installBrowser();
+    const client = makeClient({ policy: { retention: { top: 9 } } });
+
+    const editUrl = new URL(client.policy.editUrl());
+
+    expect(editUrl.origin).toBe('https://api.test');
+    expect(editUrl.pathname).toBe('/dashboard');
+    expect(editUrl.searchParams.get('tab')).toBe('spaces');
+    expect(editUrl.searchParams.get('cid')).toBe('cid');
+    const encoded = editUrl.searchParams.get('policy') ?? '';
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
+    const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(padded), (char) => char.charCodeAt(0)),
+    );
+    expect(JSON.parse(decoded)).toEqual({
+      ...DEFAULT_POLICY,
+      retention: { ...DEFAULT_POLICY.retention, top: 9 },
+    });
+  });
+
+  it('matches the stateless policyEditUrl builder for a PolicyConfig override', () => {
+    installBrowser();
+    const options = {
+      gatewayUrl: 'https://api.test/gateway/',
+      cid: 'cid',
+      policy: { retention: { top: 9 } },
+    };
+
+    expect(policyEditUrl(options)).toBe(makeClient(options).policy.editUrl());
+  });
+
+  it('matches the stateless policyEditUrl builder for a complete Policy', () => {
+    installBrowser();
+    const gatewayUrl = 'https://api.test/gateway/';
+    const cid = 'cid';
+    const policy: Policy = {
+      ...DEFAULT_POLICY,
+      retention: { ...DEFAULT_POLICY.retention, window: '2d', top: 7, rank: 'recency' },
+    };
+
+    expect(policyEditUrl({ gatewayUrl, cid, policy })).toBe(
+      makeClient({ gatewayUrl, cid, policy }).policy.editUrl(),
+    );
   });
 
   it('trims a trailing slash from an explicit gatewayUrl and supports relative gateway URLs', async () => {

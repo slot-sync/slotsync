@@ -17,7 +17,7 @@ export const DEFAULT_POLICY: Policy = {
  * Merge application policy overrides into the SDK defaults. Each section is
  * shallow-merged; arrays (when a section gains one) replace wholesale.
  */
-export function mergePolicy(config?: PolicyConfig): Policy {
+export function mergePolicy(config?: Policy | PolicyConfig): Policy {
   return {
     v: 1,
     retention: {

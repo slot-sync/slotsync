@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeBase64Url,
   isLocalTarget,
+  loginTarget,
   readAuthorizationRequest,
   readContinueTarget,
 } from '../src/lib/target.js';
@@ -28,6 +29,19 @@ describe('readContinueTarget', () => {
   it('忽略站外目标', () => {
     expect(readContinueTarget('?continue=https%3A%2F%2Fevil.example')).toBeNull();
     expect(readContinueTarget('')).toBeNull();
+  });
+});
+
+describe('loginTarget', () => {
+  it('登录链接保留当前路径和策略预填参数', () => {
+    const current = '/dashboard?tab=spaces&cid=c1&policy=abc';
+    const login = loginTarget('/dashboard', '?tab=spaces&cid=c1&policy=abc');
+    expect(login).toBe('/login?continue=%2Fdashboard%3Ftab%3Dspaces%26cid%3Dc1%26policy%3Dabc');
+    expect(readContinueTarget(login.slice(login.indexOf('?')))).toBe(current);
+  });
+
+  it('拒绝站外路径', () => {
+    expect(loginTarget('//evil.example/x', '?a=1')).toBe('/login');
   });
 });
 

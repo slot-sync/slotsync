@@ -39,6 +39,8 @@ public class ChangeStreamController {
         if (!CidScopes.isCid(cid) || !this.cidChecker.exists(user, cid)) {
             return ResponseEntity.status(404).build();
         }
-        return ResponseEntity.ok(this.streams.subscribe(user, cid));
+        return ResponseEntity.ok()
+                .header("X-Accel-Buffering", "no")
+                .body(this.streams.subscribe(user, cid));
     }
 }

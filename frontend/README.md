@@ -10,7 +10,7 @@
 | `src/App.svelte` | 按 `location.pathname` 分派：`/oauth2/consent` → 授权视图，`/dashboard` → 管理控制台，`/forgot-password` 等 → 账号自助页，其余 → 登录/注册视图 |
 | `src/views/AuthView.svelte` | 登录/注册表单；有 `continue` 时先展示"某应用正在申请什么权限" |
 | `src/views/ConsentView.svelte` | 按 cid 勾选授权点、预览/改写策略、批准或拒绝；已登记的 cid 显示"沿用已保存的策略"徽标且不提供策略编辑 |
-| `src/views/DashboardView.svelte` | 管理控制台入口，按选项卡加载概览、空间、槽位、设备令牌、登录会话与账号面板；邮箱未验证时弹提示模态 |
+| `src/views/DashboardView.svelte` | 管理控制台入口，按选项卡加载概览、空间、槽位、设备令牌、登录会话与账号面板；支持空间策略预填链接（`/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`）；邮箱未验证时弹提示模态 |
 | `src/views/*Panel.svelte` | 各面板：用量/热力图、空间与策略、槽位（经 slotsyncjs SDK 读写数据面）、设备令牌吊销、会话踢出、账号安全与 passkey |
 | `src/views/ForgotPasswordView.svelte` 等 | 密码重置、邮箱验证/改邮箱确认等邮件链接页面 |
 | `src/lib/api.ts` | `requestJson` / `ApiError`：统一错误体 `{error, message}`、同源 cookie |
@@ -20,7 +20,7 @@
 | `src/lib/consent.ts` | `/oauth2/consent` 的上下文、决定提交与回跳表单 |
 | `src/lib/scopes.ts` | `client:{cid}:read|write` 的解析与拼装 |
 | `src/lib/target.ts` | `continue` 目标的安全校验（只允许站内绝对路径）、authorize 参数解码 |
-| `src/lib/policy.ts` | 策略 JSON 校验（规则对齐后端 `policy/PolicySpecV1`）、默认策略 |
+| `src/lib/policy.ts` | 策略 JSON 校验（规则对齐后端 `policy/PolicySpecV1`）、默认策略、策略预填 URL 解析 |
 | `tests/` | vitest 单测（跳转目标、scope 解析、策略校验、控制面/账号接口、passkey 编解码） |
 
 ## 2. 命令
