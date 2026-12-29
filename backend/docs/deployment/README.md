@@ -6,5 +6,6 @@
 |---|---|
 | `reverse-proxy.md` | 同源反代（nginx）：默认 WebUI 打包进网关 jar，nginx 只 TLS 终止+全量透传 |
 | `monitoring.md` | Prometheus 指标暴露（p95/p99、QPS、错误率、资源）+ Grafana 总览面板与接线（#27） |
+| `telemetry.md` | 变更流/存储遥测数据点（since 游标与 write-behind 的决策依据，#19） |
 | `ci.md` | CI/CD（GitHub Actions）：单条构建流水线（前端产物同 run 进 jar）、发布标签、main/stable 通道与 SDK 发布 |
 | `cross-origin.md` | 跨域部署（尚未排期） |

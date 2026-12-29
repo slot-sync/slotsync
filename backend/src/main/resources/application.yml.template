@@ -135,3 +135,7 @@ slotsync:
     verification-resend-window: 1h
     verification-token-ttl: 1d
     webui-base-url: http://127.0.0.1:5173
+  telemetry:
+    storage-scan-enabled: true
+    storage-scan-initial-delay-ms: 60000
+    storage-scan-interval-ms: 300000
