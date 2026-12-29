@@ -2,6 +2,7 @@
 ## 从源码构建 jar
 
 ```bash
+# 仓库根目录
 pnpm install --frozen-lockfile
 
 cd backend

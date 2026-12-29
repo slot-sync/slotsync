@@ -22,6 +22,7 @@
     type TokenInfo,
     type Usage,
   } from '../lib/control.js';
+  import { loginTarget } from '../lib/target.js';
   import AccountPanel from './AccountPanel.svelte';
   import AdminPanel from './AdminPanel.svelte';
   import EmailVerificationModal from './EmailVerificationModal.svelte';
@@ -46,6 +47,17 @@
 
   function isTab(value: string | null): value is Tab {
     return value !== null && TABS.some((item) => item.id === value);
+  }
+
+  // #108：策略编辑有独立页面。旧的 `/dashboard?tab=spaces&cid=..&policy=..`
+  // 预填链接仍可用，但直接转发到 `/policy`，不再落在空间管理选项卡里。
+  const legacyPolicyLink = new URL(window.location.href);
+  if (legacyPolicyLink.searchParams.has('policy')) {
+    const target = new URL('/policy', window.location.origin);
+    const cid = legacyPolicyLink.searchParams.get('cid');
+    if (cid) target.searchParams.set('cid', cid);
+    target.searchParams.set('policy', legacyPolicyLink.searchParams.get('policy') ?? '');
+    window.location.replace(target.toString());
   }
 
   function initialTab(): Tab {
@@ -81,7 +93,7 @@
   function handleFatal(cause: unknown): boolean {
     if (!(cause instanceof ApiError)) return false;
     if (cause.status === 401) {
-      window.location.assign('/login');
+      window.location.assign(loginTarget(window.location.pathname, window.location.search));
       return true;
     }
     if (cause.code === 'email_verification_required') {

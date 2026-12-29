@@ -10,7 +10,7 @@ SlotSync 是一个跨端小文件状态同步服务，交付了完整的三件�
 - **TypeScript 浏览器 SDK**（`@slot-sync/slotsyncjs`，npm 发布）：托管 OAuth 登录/续期、SSE 变更流订阅与重连、按订阅条件读、IndexedDB 缓存（`get` 直读，`getSWR` 显式 SWR）、zstd 增量解包、429 退避、条件写/删乐观循环；应用只面对完整值。
 - **Svelte WebUI**（构建产物打包进网关 jar，同源部署）：登录/注册兼 OAuth 授权确认页、账号安全设置、token/会话管理、cid 与策略编辑、slot 浏览编辑、用量仪表盘、活动热力图、版本历史时间线、实例管理员面板。
 
-配套交付：MySQL 双 schema 存储与自动迁移、Redis 缓存与跨实例变更广播、元数据删除归档（热日志 + 7z 冷归档）、GitHub Actions 流水线（lint/单测/真库集成测试/双实例冒烟/双架构镜像）、dev/stable 双发布通道（Docker + npm OIDC trusted publishing）。
+配套交付：MySQL 双 schema 存储与自动迁移、Redis 缓存与跨实例变更广播、元数据删除归档（热日志 + 7z 冷归档）、GitHub Actions 流水线（lint/单测/真库集成测试/双实例冒烟/双架构镜像）、main/stable 双发布通道（Docker + npm OIDC trusted publishing）。
 
 ## 2. 关键设计决策
 
@@ -33,7 +33,7 @@ SlotSync 是一个跨端小文件状态同步服务，交付了完整的三件�
 
 - **功能收口**：v1 能力清单（含逐项纳入/不纳入边界）见 [v1-scope.md](v1-scope.md)；首个稳定版发布说明见 [release notes](../../.github/release-notes/v1.0.0.md)。
 - **可验证性**：协议级验证（curl 模拟客户端）与 SDK 真实接入验证分层；CI 覆盖单测、真库集成测试（随机 schema，跑完即删）、双实例会话共享冒烟；SDK 与 WebUI 均有 vitest 回归。
-- **可部署性**：一个 jar + 一份配置 + 内网 MySQL/Redis 即可运行；多实例部署共享控制面库与数据面 Redis 即可横向扩容，无需会话粘滞；发布通道 dev/stable 分离，`main` 推送不触碰稳定实例。
+- **可部署性**：一个 jar + 一份配置 + 内网 MySQL/Redis 即可运行；多实例部署共享控制面库与数据面 Redis 即可横向扩容，无需会话粘滞；发布通道 main/stable 分离，`main` 推送不触碰稳定实例。
 - **可演进性**：协议只承载最小语义，历史演进（列表对账 → 条件读、盲写 → 条件写、full → zstd delta）均为非破坏性增量，旧客户端不受影响。
 
 ## 4. 已知边界
@@ -45,4 +45,4 @@ SlotSync 是一个跨端小文件状态同步服务，交付了完整的三件�
 - **配额用量是上界**：已删除但 GC 未回收的数据仍占额，回收完成后才精确。
 - **已回收的历史内容不可恢复**：内容稀疏化与 checkpoint 星形删除后，对应版本读值 410。
 - **既有列表页无懒加载**（tokens/sessions/clients/slots，#53）、**opaque bytes 值编辑器未做**（#49）、**非浏览器运行时未支持**（#33）、**监控指标与遥测未做**（#27、#19）；完整边界外清单见 [v1-scope.md](v1-scope.md) §2。
-- **冷备份未做**：MySQL 是唯一数据源，备份与恢复演练是后续工作（设计取舍，见 [backend-design.md](backend-design.md) §3）。
+- **冷备份未做**：MySQL 是唯一数据源，备份与恢复演练是后续工作（设计取舍，见 [backend-design.md](backend-design.md) §6）。

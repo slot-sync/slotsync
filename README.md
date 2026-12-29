@@ -1,6 +1,6 @@
 # SlotSync
 
-> 🎄Merry Christmas!🎄
+> ### 🎉Happy New Year🎆
 
 **跨端小文件状态同步服务** —— 小对象、低延迟、带版本的共享状态存储。
 
@@ -54,7 +54,7 @@ flowchart TB
 
 | 层 | 前缀 | 认证 | 消费者 | 职责 |
 | --- | --- | --- | --- | --- |
-| OAuth | `/oauth2` | RFC 形态 | SDK | 授权码 + PKCE、动态注册、换/刷/吊销 token |
+| OAuth | `/oauth2` | RFC 形态 | SDK、WebUI（授权页） | 授权码 + PKCE、动态注册、换/刷/吊销 token |
 | 数据面 | `/dp/v1` | bearer + cid scope | SDK | slot 读写删、条件读、SSE 变更流、策略只读 |
 | 控制面 | `/cp/v1` | 会话 cookie | WebUI | 账号、凭证与 cid 生命周期、策略写入、历史、用量、管理 |
 
@@ -65,6 +65,8 @@ flowchart TB
 ### 选项一：Docker 镜像
 
 准备可访问的 MySQL（已建 `slotsync_cp`、`slotsync_dp` 两个库及有权限的账号）与 Redis。容器直接通过环境变量接收连接配置，无需挂载 `application.yml`，也无需执行本地开发用的 `dev-up.sh`。按实际环境填写：
+
+镜像标签示例为 `main`（多架构 manifest，跟随最近一次 `main` 推送）；稳定版标签（示例 `1.0.0`）与提交快照 `sha-<7>` 的通道规则见 [CI/CD 文档](backend/docs/deployment/ci.md)。
 
 ```bash
 export SLOTSYNC_CP_DB_JDBC_URL='jdbc:mysql://db.example.com:3306/slotsync_cp'
@@ -84,7 +86,9 @@ docker run -it --rm --name slotsync -p 8080:8080 \
   registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
 ```
 
-容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。本地明文 HTTP 快速开始才关闭 Secure cookie；HTTPS 部署时不要设置 `SLOTSYNC_SESSION_COOKIE_SECURE=false`。Redis 端口非默认 `6379` 时另传 `SLOTSYNC_CP_REDIS_PORT` / `SLOTSYNC_DP_REDIS_PORT`；其他配置项与环境变量见 [running.md](backend/docs/deployment/running.md)。
+- 容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。若使用 `--network host`，容器内 `127.0.0.1` 指向宿主机，模板默认的 MySQL/Redis 地址可直接使用。
+- 本地明文 HTTP 快速开始才关闭 Secure cookie；HTTPS 部署时不要设置 `SLOTSYNC_SESSION_COOKIE_SECURE=false`。
+- Redis 端口非默认 `6379` 时另传 `SLOTSYNC_CP_REDIS_PORT` / `SLOTSYNC_DP_REDIS_PORT`；其他配置项与环境变量见 [running.md](backend/docs/deployment/running.md)。
 
 ### 选项二：本地开发运行
 
@@ -138,9 +142,8 @@ sync.subscribe('greeting', (v) => render(v)); // SSE 唤醒 + 条件读，变更
 
 ## 发布通道
 
-- **Docker 镜像**（`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync`）：`dev` 与提交快照 `sha-<7>` 由 `main` 推送构建；稳定版标签（`1.0.0`、`1.0`、`1`、`stable`、`latest`）只由 `v*` 标签发布，`latest` 跟随稳定版。
+- **Docker 镜像**（`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync`）：提交快照 `sha-<7>`（多架构 manifest）、`main`（多架构 manifest，跟随最近一次 `main` 推送）与各架构 `main-amd64` / `main-arm64` 由 `main` 推送构建；稳定版标签（`1.0.0`、`1.0`、`1`、`stable`、`latest`）只由 `v*` 标签发布，`latest` 跟随稳定版。
 - **npm `@slot-sync/slotsyncjs`**：`next` 是 `main` 的预发布版本；`latest` 只来自版本标签。
-- **部署**：`main` 推送只会自动重启 dev 实例；stable 实例由运维显式部署选定的版本标签，不随 `main` 自动重启。
 - **GitHub Release**：每个稳定标签对应一份 `v*.*.*` Release 与仓库内发布说明；发布步骤与完整通道规则见 [CI/CD 文档](backend/docs/deployment/ci.md)。
 
 ## 仓库结构（monorepo）
@@ -153,4 +156,6 @@ sync.subscribe('greeting', (v) => render(v)); // SSE 唤醒 + 条件读，变更
 
 ## 文档
 
-见 [backend/docs/README.md](backend/docs/README.md)
+- [backend/docs/README.md](backend/docs/README.md) — 后端文档索引（协议、设计、部署、范围与计划）
+- [frontend/docs/README.md](frontend/docs/README.md) — WebUI 文档
+- [sdk/slotsyncjs/docs/README.md](sdk/slotsyncjs/docs/README.md) — SDK 文档

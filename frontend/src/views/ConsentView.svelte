@@ -11,6 +11,7 @@
   } from '../lib/consent.js';
   import { defaultPolicyJson, prettyPolicy, validatePolicy } from '../lib/policy.js';
   import { readScope, writeScope } from '../lib/scopes.js';
+  import { loginTarget } from '../lib/target.js';
 
   type RowState = 'requested' | 'granted' | 'implied';
 
@@ -87,8 +88,7 @@
       policyJson = data.policy ? prettyPolicy(data.policy) : defaultPolicyJson();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 401) {
-        const target = `${window.location.pathname}${window.location.search}`;
-        window.location.assign(`/login?continue=${encodeURIComponent(target)}`);
+        window.location.assign(loginTarget(window.location.pathname, window.location.search));
         return;
       }
       error = cause instanceof Error ? cause.message : '读取授权上下文失败。';

@@ -2,6 +2,7 @@ import { NetworkError, SlotSyncError } from './errors.js';
 import type { SlotCache } from './cache.js';
 import type { EventBus } from './events.js';
 import type { Policy } from './types.js';
+import { encodePolicy } from './policy-url.js';
 import {
   clientScopeTemplate,
   registerClient,
@@ -79,10 +80,6 @@ function randomToken(byteLength = 32): string {
 async function codeChallenge(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   return bytesToBase64Url(new Uint8Array(digest));
-}
-
-function encodePolicy(policy: Policy): string {
-  return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(policy)));
 }
 
 export class AuthManager {

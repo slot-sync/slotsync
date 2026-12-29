@@ -22,6 +22,21 @@ export interface VersionRange {
   end: number;
 }
 
+/// `GET .../versions/{v}/star` 返回的星形依赖关系。
+export interface VersionStar {
+  base: number;
+  patches: number[];
+}
+
+/// 当前已加载版本的摘要统计。
+export interface VersionSummary {
+  checkpoints: number;
+  deltas: number;
+  reclaimed: number;
+  available: number;
+  maxSize: number;
+}
+
 export const VERSION_PAGE_SIZE = 20;
 
 function versionsPath(cid: string, sid: string): string {
@@ -48,6 +63,15 @@ export function deleteSlotVersion(cid: string, sid: string, version: number): Pr
   return requestJson<void>(`${versionsPath(cid, sid)}/${version}?recursion=false`, {
     method: 'DELETE',
   });
+}
+
+/// 查询某个版本的星形依赖（所属 checkpoint 与依赖它的 delta 版本列表）。
+export function getSlotVersionStar(
+  cid: string,
+  sid: string,
+  version: number,
+): Promise<VersionStar> {
+  return requestJson<VersionStar>(`${versionsPath(cid, sid)}/${version}/star`);
 }
 
 function normalizedPageSize(pageSize: number): number {
@@ -101,6 +125,38 @@ export function mergeVersionPages(
   for (const version of current) byVersion.set(version.version, version);
   for (const version of incoming) byVersion.set(version.version, version);
   return [...byVersion.values()].sort((left, right) => right.version - left.version);
+}
+
+/// 统计当前已加载窗口中的检查点、增量、可用与已回收数量以及最大体积。
+export function summarizeVersions(versions: readonly SlotVersion[]): VersionSummary {
+  let checkpoints = 0;
+  let deltas = 0;
+  let reclaimed = 0;
+  let available = 0;
+  let maxSize = 0;
+  for (const entry of versions) {
+    if (entry.is_checkpoint) checkpoints += 1;
+    else deltas += 1;
+    if (entry.content_available) available += 1;
+    else reclaimed += 1;
+    if (Number.isFinite(entry.size) && entry.size > maxSize) maxSize = entry.size;
+  }
+  return { checkpoints, deltas, reclaimed, available, maxSize };
+}
+
+/// 计算相对时间标签（如「刚刚」「5 分钟前」「3 天前」），用于时间轴左侧速览。
+export function formatRelativeTime(value: string | null | undefined, nowMs = Date.now()): string {
+  if (!value) return '—';
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return '—';
+  const diffSec = Math.floor((nowMs - parsed) / 1000);
+  if (diffSec < 0) return '刚刚';
+  if (diffSec < 45) return '刚刚';
+  if (diffSec < 3600) return `${Math.max(1, Math.floor(diffSec / 60))} 分钟前`;
+  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 86_400 * 30) return `${Math.floor(diffSec / 86_400)} 天前`;
+  if (diffSec < 86_400 * 365) return `${Math.floor(diffSec / (86_400 * 30))} 个月前`;
+  return `${Math.floor(diffSec / (86_400 * 365))} 年前`;
 }
 
 /// 版本相关错误的中文文案；410（已回收）是预期状态而非异常。

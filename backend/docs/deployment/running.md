@@ -11,16 +11,15 @@ cp backend/src/main/resources/application.yml.template $PWD/application.yml
 nano $PWD/application.yml
 ```
 
-jar 来自 CI 产物或本地构建（见 [build.md](build.md)），运行只需 JRE 25。`<version>` 是 Gradle 的 `project.version`：`main`/PR/本地构建默认 `0.0.1-SNAPSHOT`，发布标签构建用去掉前导 `v` 的版本（如 `v1.0.0` → `slotsync-1.0.0.jar`）：
+jar 来自 CI 产物或本地构建（见 [build.md](build.md)），运行只需 JRE 25。版本由 git 标签派生：`v*` 标签上取标签版本（如 `slotsync-1.0.0.jar`），其余提交取最近标签的下一 patch 加 `-SNAPSHOT`（`1.0.1-SNAPSHOT`，无标签时 `0.0.1-SNAPSHOT`）；实际文件名以 `backend/build/libs/` 为准：
 
 ```bash
-JAR="slotsync-<version>.jar"   # 例：slotsync-1.0.0.jar
-java -jar "$JAR" --spring.config.location=file:./application.yml
+java -jar backend/build/libs/slotsync-<version>.jar --spring.config.location=file:./application.yml
 ```
 
 ## 选项二：容器镜像
 
-镜像：`registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main`（`main` 通道；通道规则详见 [ci.md](ci.md)）。
+镜像标签示例为 `main`（多架构 manifest，跟随最近一次 `main` 推送）；也可使用稳定版标签（示例 `1.0.0`）或 `main` 推送的提交快照 `sha-<7>`（通道规则详见 [ci.md](ci.md)）。
 
 容器直接通过环境变量接收连接配置，无需挂载 `application.yml`，也无需执行本地开发用的 `dev-up.sh`。准备可访问的 MySQL（已建 `slotsync_cp`、`slotsync_dp` 两个库及有权限的账号）与 Redis，按实际环境填写：
 
@@ -42,7 +41,7 @@ docker run -it --rm --name slotsync -p 8080:8080 \
   registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
 ```
 
-- 容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。
+- 容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。若使用 `--network host`，容器内 `127.0.0.1` 指向宿主机，模板默认的 MySQL/Redis 地址可直接使用。
 - 本地明文 HTTP 调试才关闭 Secure cookie；HTTPS 部署时不要设置 `SLOTSYNC_SESSION_COOKIE_SECURE=false`。
 - Redis 端口非默认 `6379` 时另传 `SLOTSYNC_CP_REDIS_PORT` / `SLOTSYNC_DP_REDIS_PORT`；其他配置项见[模板](../../src/main/resources/application.yml.template)。
 

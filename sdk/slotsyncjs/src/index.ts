@@ -8,6 +8,7 @@ import { SlotSyncError } from './errors.js';
 import type { CidDeletedError } from './errors.js';
 import { HttpClient } from './http.js';
 import { mergePolicy } from './policy-config.js';
+import { policyEditUrl } from './policy-url.js';
 import { clientStorageScope } from './scope.js';
 import { Subscriptions, SyncEngine } from './sync.js';
 import type {
@@ -37,6 +38,8 @@ export type { SlotSyncEventMap, SlotSyncEventName, SlotSyncListener } from './ev
 export type { VersionRef } from './version.js';
 export { compareVersions, parseVersionToken, versionEquals, versionToken } from './version.js';
 export { DEFAULT_POLICY } from './policy-config.js';
+export { policyEditUrl } from './policy-url.js';
+export type { PolicyEditUrlOptions } from './policy-url.js';
 
 export interface SlotSync {
   auth: {
@@ -63,6 +66,8 @@ export interface SlotSync {
   subscribe(sid: string, listener: (value: Uint8Array | null) => void): () => void;
   policy: {
     get(): Promise<Policy>;
+    /** WebUI policy-editor URL prefilled with this instance's merged policy. */
+    editUrl(): string;
   };
   on<K extends SlotSyncEventName>(event: K, listener: SlotSyncListener<K>): () => void;
 }
@@ -204,6 +209,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     subscribe: (sid, listener) => sync.subscribe(sid, listener),
     policy: {
       get: () => http.getPolicy(),
+      editUrl: () => policyEditUrl({ gatewayUrl: baseUrl, cid: options.cid, policy }),
     },
     on: (event, listener) => events.on(event, listener),
   };
