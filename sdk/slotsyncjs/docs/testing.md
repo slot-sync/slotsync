@@ -12,22 +12,22 @@ pnpm --filter @slot-sync/slotsyncjs test:coverage   # v8 覆盖率报告（无�
 
 ## 行为回归套件
 
-`tests/regression-p1.test.ts` 固化此前没有断言的 p1 决策，全部走公开/半公开行为而不是实现细节：
+`tests/regression-p1.test.ts` 只补充 `main` 在 merge-base `0109634` 上还没有断言的 p1 行为。
+断线恢复、瞬时条件读失败、凭据 401 终态、delete 帧路由与 scope 分区发现已由
+`tests/sync-engine.test.ts` 和 `tests/cache.test.ts` 覆盖，不在本套件重复：
 
-| 行为 | 回归断言 |
+| 行为 | 新增回归断言 |
 |---|---|
-| 断线恢复 | 浏览器 `online` 事件发出 `online` 通知并立即重连变更流，而不是等剩余退避 |
-| 条件读失败降级 | 单个 slot 的瞬时 500 不阻塞变更流建立 |
-| 凭据失效清理 | 条件读 401 判定为终态：不开流、不留后台重连 |
-| 变更帧路由 | `op=delete` 只清理已订阅 sid 的本地缓存，未订阅 sid 直接忽略 |
-| 缓存分区清理 | `clearScope` 通过 `indexedDB.databases()` 擦掉本 scope 全部 tab 分区，不碰别的 scope |
-| 清理降级 | 浏览器没有 `databases()` 时仍擦掉已知分区；删除被 blocked 也正常完成（logout 不挂起） |
+| 删除被 blocked | `clearScope` 在 `indexedDB.deleteDatabase` 只触发 `onblocked` 时也完成，不让 logout 挂起 |
+| 无 `databases()` 环境 | `clearScope` 退化为擦掉本 scope 已知分区（own 与历史分区） |
 | 无随机 UUID 环境 | `crypto.randomUUID` 缺失时仍生成稳定 tab id |
 
-套件用可控的 SSE body、假 `indexedDB` 与假定时器驱动，因此不需要网关，也不会依赖真实时序。
+套件用最小化的假 `indexedDB` 与 `sessionStorage` 驱动，不启动网关也不涉及 SSE；
+删除挂起保护用假定时器做有界等待，超时会以断言失败报告，而不是让用例一直挂住。
 
 ## 加测试的约定
 
 - 新 p1 行为先写「行为退化会失败」的断言，再谈覆盖率；
+- 已有行为不重复堆断言，缺什么补什么；
 - 不 mock 掉被测决策本身（例如退避、分区命名、事件路由）；
-- 时序用 fake timers，SSE 用手动 enqueue，禁止真实等待。
+- 异步等待必须有可失败的界限，禁止无界挂起或真实等待。
