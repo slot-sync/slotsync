@@ -197,7 +197,7 @@ jobs:
           cp src/main/resources/application.yml.template "$RUNNER_TEMP/slotsync-smoke/application.yml"
           cd "$RUNNER_TEMP/slotsync-smoke"
           # curl 走明文 HTTP；模板的会话 Cookie 默认 Secure=true，只在本地冒烟里关掉。
-          export SLOTSYNC_SESSION_COOKIE_SECURE=false
+          export SERVER_SERVLET_SESSION_COOKIE_SECURE=false
           cleanup() {
             for pidfile in app-a.pid app-b.pid; do
               if [ -f "$pidfile" ]; then kill "$(cat "$pidfile")" 2>/dev/null || true; fi
