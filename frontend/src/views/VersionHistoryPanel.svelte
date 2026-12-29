@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { SlotSync } from 'slotsyncjs';
+  import type { SlotSync } from '@slot-sync/slotsyncjs';
   import { ApiError } from '../lib/api.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
+  import SlotValueEditor from './SlotValueEditor.svelte';
   import {
     deleteSlotVersion,
     describeVersionError,
@@ -36,6 +37,10 @@
   let actionVersion = $state<number | null>(null);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
+  // 版本内容预览（#49）：按版本读取原始字节，复用值编辑器只读视图。
+  let previewVersion = $state<number | null>(null);
+  let previewBytes = $state<Uint8Array | null>(null);
+  let previewLoading = $state(false);
   // 递增令牌丢弃过期响应（例如刷新或重连后到达的旧分页）。
   let loadToken = 0;
 
@@ -135,6 +140,27 @@
   async function reloadAfterChange(): Promise<void> {
     await loadInitial();
     await onChanged();
+  }
+
+  async function togglePreview(entry: SlotVersion): Promise<void> {
+    if (previewVersion === entry.version) {
+      previewVersion = null;
+      previewBytes = null;
+      return;
+    }
+    if (!entry.content_available || previewLoading) return;
+    error = null;
+    previewVersion = entry.version;
+    previewBytes = null;
+    previewLoading = true;
+    try {
+      previewBytes = await getSlotVersionValue(cid, sid, entry.version);
+    } catch (cause) {
+      error = describeVersionError(cause);
+      previewVersion = null;
+    } finally {
+      previewLoading = false;
+    }
   }
 
   async function restoreVersion(entry: SlotVersion): Promise<void> {
@@ -253,6 +279,19 @@
                   <button
                     class="button--small button--ghost"
                     type="button"
+                    disabled={busy || loading || previewLoading}
+                    aria-pressed={previewVersion === entry.version}
+                    onclick={() => togglePreview(entry)}
+                  >
+                    {previewLoading && previewVersion === entry.version
+                      ? '读取中…'
+                      : previewVersion === entry.version
+                        ? '收起内容'
+                        : '查看内容'}
+                  </button>
+                  <button
+                    class="button--small button--ghost"
+                    type="button"
                     disabled={busy || loading}
                     onclick={() => restoreVersion(entry)}
                   >
@@ -285,6 +324,8 @@
             </dl>
             {#if !entry.content_available}
               <p class="hint">该版本的内容已被策略回收，仅保留元数据，无法恢复。</p>
+            {:else if previewVersion === entry.version && previewBytes}
+              <SlotValueEditor bytes={previewBytes} readonly />
             {/if}
           </div>
         </li>
