@@ -6,10 +6,11 @@ import {
   compareVersions,
   createSlotSync,
   parseVersionToken,
+  policyEditUrl,
   versionEquals,
   versionToken,
 } from '../src/index.js';
-import type { SlotSync } from '../src/index.js';
+import type { Policy, SlotSync } from '../src/index.js';
 import type { SlotSyncOptions } from '../src/types.js';
 
 function memoryStorage(): Storage {
@@ -271,6 +272,31 @@ describe('createSlotSync facade wiring', () => {
       ...DEFAULT_POLICY,
       retention: { ...DEFAULT_POLICY.retention, top: 9 },
     });
+  });
+
+  it('matches the stateless policyEditUrl builder for a PolicyConfig override', () => {
+    installBrowser();
+    const options = {
+      gatewayUrl: 'https://api.test/gateway/',
+      cid: 'cid',
+      policy: { retention: { top: 9 } },
+    };
+
+    expect(policyEditUrl(options)).toBe(makeClient(options).policy.editUrl());
+  });
+
+  it('matches the stateless policyEditUrl builder for a complete Policy', () => {
+    installBrowser();
+    const gatewayUrl = 'https://api.test/gateway/';
+    const cid = 'cid';
+    const policy: Policy = {
+      ...DEFAULT_POLICY,
+      retention: { ...DEFAULT_POLICY.retention, window: '2d', top: 7, rank: 'recency' },
+    };
+
+    expect(policyEditUrl({ gatewayUrl, cid, policy })).toBe(
+      makeClient({ gatewayUrl, cid, policy }).policy.editUrl(),
+    );
   });
 
   it('trims a trailing slash from an explicit gatewayUrl and supports relative gateway URLs', async () => {

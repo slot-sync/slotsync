@@ -130,8 +130,11 @@ subscribe(sid, cb): Unsubscribe    // 变更流 + 对订阅 slot 的条件读
 ## 5. 策略（数据面只读；修改仅限用户经 WebUI，SDK 无写入权限）
 
 ```ts
+import { policyEditUrl } from '@slot-sync/slotsyncjs'; // 无状态纯函数，见下
+
 policy.get(): Promise<Policy>      // GET /dp/v1/clients/{cid}/policy；返回当前值，应用自行判断
 policy.editUrl(): string           // 生成 WebUI 策略编辑页预填 URL（携带当前实例 cid 与合并后的策略）
+policyEditUrl({ gatewayUrl, cid, policy }): string  // 同上 URL；显式传参，不需要 SlotSync 实例
 
 interface Policy {                 // 策略 spec v1 JSON 直映射
   v: 1
@@ -150,6 +153,11 @@ interface Policy {                 // 策略 spec v1 JSON 直映射
   `{gatewayUrl}/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`。
   `policy` 是当前 SDK 实例**合并后的策略**（应用配置 `policy` 与内置默认值合并），编码与 OAuth authorize 的 `policy` 扩展参数同一套（base64url(完整策略 JSON)）。
   已登录 WebUI 打开该链接后，策略编辑页会为对应 `cid` 预填表单；**仅预填**，用户仍需核对、编辑并点击保存，才会经控制面 `PUT /cp/v1/clients/{cid}/policy` 提交。畸形或缺失的策略 payload 会被 WebUI 忽略并提示，不会自动写入。
+- **无状态构建器 `policyEditUrl({ gatewayUrl, cid, policy })`**（从包入口导出）生成与 `policy.editUrl()` 完全相同的 URL，但不创建 `SlotSync` 实例，也不依赖任何运行时状态（不读写存储、不发请求、不注册监听器；可在没有 `window`/`document` 的环境调用）。
+  - `gatewayUrl` 为网关的绝对基础 URL（可带路径前缀，末尾斜杠会被忽略；相对地址需调用方先自行解析，实例方法在构造时会按页面 origin 解析）。
+  - `cid` 不能为空。
+  - `policy` 接受完整 `Policy` 或 `PolicyConfig` 覆盖：覆盖会用与 `createSlotSync({ policy })` 相同的逻辑浅合并进 `DEFAULT_POLICY`（数组整体替换），编码前得到完整策略。纯函数不校验策略值语义、不写入策略，只拼 URL。
+  - **何时用哪个**：编辑当前实例构造时的策略配置，用 `policy.editUrl()`；策略来自运行时读取的当前值（如 `policy.get()` 的返回值）、用户草稿，或调用方只有显式的 `gatewayUrl`/`cid`/`policy` 而不在实例上下文中时，用 `policyEditUrl(...)`，无需为一次编辑构造一次性实例。
 
 ## 6. 状态事件与错误
 
