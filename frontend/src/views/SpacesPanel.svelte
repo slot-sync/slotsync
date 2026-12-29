@@ -1,28 +1,35 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
     createClient,
     deleteClient,
     formatBytes,
     getClientPolicy,
+    listClientsPage,
     putClientPolicy,
     type ClientSummary,
   } from '../lib/control.js';
+  import { PagedList } from '../lib/paged.svelte.js';
   import {
     defaultPolicyJson,
     prettyPolicy,
     validatePolicy,
     type PolicyPrefill,
   } from '../lib/policy.js';
+  import LoadMore from './LoadMore.svelte';
 
   interface Props {
-    clients: ClientSummary[];
     prefill: PolicyPrefill;
     onPrefillConsumed: () => void;
     onChanged: () => Promise<void>;
     onError: (cause: unknown) => string;
   }
 
-  let { clients, prefill, onPrefillConsumed, onChanged, onError }: Props = $props();
+  let { prefill, onPrefillConsumed, onChanged, onError }: Props = $props();
+
+  /// 空间列表按需分页加载（#53）：不再一次性 `0:total` 全量拉取。
+  const pager = new PagedList<ClientSummary>((start, end) => listClientsPage(start, end), (cause) => onError(cause));
+  const clients = $derived(pager.items);
 
   let cid = $state('');
   let policy = $state(defaultPolicyJson());
@@ -33,25 +40,38 @@
   let notice = $state<string | null>(null);
   let appliedPrefill = false;
 
+  onMount(() => {
+    void pager.loadMore();
+  });
+
   /// 链接预填只应用一次：展示可编辑表单，不自动保存（保存仍走 PUT policy）。
+  /// cid 是否存在直接问控制面，而不是依赖已加载的列表页（列表现在是懒加载的）。
   $effect(() => {
     if (appliedPrefill || prefill.status === 'none') return;
     appliedPrefill = true;
+    void applyPrefill();
+  });
+
+  async function applyPrefill(): Promise<void> {
+    if (prefill.status === 'none') return;
     if (prefill.status === 'invalid') {
       error = prefill.message;
       onPrefillConsumed();
       return;
     }
-    if (!clients.some((client) => client.cid === prefill.cid)) {
-      error = `未找到空间 ${prefill.cid}，无法预填策略。`;
+    const target = prefill.cid;
+    try {
+      await getClientPolicy(target);
+    } catch {
+      error = `未找到空间 ${target}，无法预填策略。`;
       onPrefillConsumed();
       return;
     }
-    editingCid = prefill.cid;
+    editingCid = target;
     editPolicy = prefill.policyJson;
-    notice = `已按链接预填空间 ${prefill.cid} 的策略，请核对后保存。`;
+    notice = `已按链接预填空间 ${target} 的策略，请核对后保存。`;
     onPrefillConsumed();
-  });
+  }
 
   function parseChecked(text: string, action: string): unknown | null {
     const check = validatePolicy(text);
@@ -78,6 +98,7 @@
       await createClient(id, parsed);
       cid = '';
       notice = `空间 ${id} 已创建。`;
+      await pager.reload();
       await onChanged();
     } catch (cause) {
       error = onError(cause);
@@ -113,6 +134,7 @@
       await putClientPolicy(target, parsed);
       editingCid = null;
       notice = `空间 ${target} 的策略已更新。`;
+      await pager.reload();
       await onChanged();
     } catch (cause) {
       error = onError(cause);
@@ -130,6 +152,7 @@
       await deleteClient(client.cid);
       if (editingCid === client.cid) editingCid = null;
       notice = `空间 ${client.cid} 已删除。`;
+      await pager.reload();
       await onChanged();
     } catch (cause) {
       error = onError(cause);
@@ -170,9 +193,14 @@
   <section class="panel-card">
     <div class="panel-card__head">
       <h2>我的空间</h2>
-      <span class="muted">{clients.length} 个</span>
+      <span class="muted">{pager.total} 个</span>
     </div>
-    {#if clients.length === 0}
+    {#if pager.error}
+      <p class="message message--error" role="alert">{pager.error}</p>
+    {/if}
+    {#if clients.length === 0 && pager.loading}
+      <p class="muted">正在加载空间…</p>
+    {:else if clients.length === 0}
       <p class="muted">还没有空间，先创建一个吧。</p>
     {:else}
       <div class="table-wrap">
@@ -215,6 +243,13 @@
         </table>
       </div>
     {/if}
+    <LoadMore
+      loading={pager.loading}
+      done={pager.done}
+      loaded={pager.loaded}
+      total={pager.total}
+      onLoadMore={() => void pager.loadMore()}
+    />
   </section>
 
   {#if editingCid}
