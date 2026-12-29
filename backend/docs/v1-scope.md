@@ -22,7 +22,7 @@
 | 架构图 · **Redis（缓存 / 变更广播）** | 数据面缓存与 SSE 扇出 | 可重建缓存（回填 / 失效）；`slotsync:change-events` pub/sub 扇出；cp 独立 Redis 可选（非正确性依赖） | 跨实例限流计数（每实例内存）；会话存储（设计上在控制面库，不依赖 Redis） | [backend-design.md](backend-design.md) §2 |
 | 架构图 · **MySQL 数据库（持久层）** | 数据面存储 | `slot_version` 元数据不被 GC 裁剪（只回收内容）；per-incarnation 版本；版本内容 zstd delta 压缩（#17/#18）；删除元数据归档与压缩（outbox / 热日志 / 7z 冷归档 / 保留与容量清理）；热力图聚合表；自动迁移；同步双写 + Redis 缓存 | write-behind（同策略层） | [backend-design.md](backend-design.md) §2 |
 | 架构图 · **MySQL 控制面库（账号/OAuth/策略/会话/管理）** | 控制面存储 | 账号 / 凭证；OAuth token 与授权中间态；注册 client；cid 与策略；配额覆盖；`web_session`；实例设置；校准记录；管理员角色 | — | [backend-design.md](backend-design.md) §2.1、[control-plane-v1.md](api-reference/control-plane-v1.md) |
-| **发布通道**（README 独立一节） | 发布与部署通道 | 镜像 `main` 通道只出提交快照 `sha-<7>`（及内部 `main-amd64`/`main-arm64` 原料标签，不再有 `dev` 标签）与 `semver` / `stable` / `latest` 稳定标签分离；npm `next` 与 `latest` 分离，发布统一走 `release-sdk.yml`（OIDC trusted publishing；预发布 tag 进同名 dist-tag）；`main` 推送仍触发部署实例重启（部署配置不属于发布流程）；稳定标签出 GitHub Release（#83、#6、#87、#99） | —（`v1.0.0` 标签待维护者创建，属发布动作，不是范围边界） | [deployment/ci.md](deployment/ci.md) |
+| **发布通道**（README 独立一节） | 发布与部署通道 | 镜像 `main` 通道出提交快照 `sha-<7>`（多架构 manifest）与各架构 `main-amd64`/`main-arm64` 分支标签（供跟随 main 的部署消费，不再有 `dev` 标签；merge 不合成 `main` 多架构标签）；`semver` / `stable` / `latest` 稳定标签只由 `v*` 产出；npm `next` 与 `latest` 分离，发布统一走 `release-sdk.yml`（OIDC trusted publishing；预发布 tag 进同名 dist-tag）；`main` 推送仍触发部署实例重启（部署配置不属于发布流程）；稳定标签出 GitHub Release（#83、#6、#87、#99） | —（`v1.0.0` 标签待维护者创建，属发布动作，不是范围边界） | [deployment/ci.md](deployment/ci.md) |
 | **仓库结构（monorepo）** | 三个包与架构图对应 | `backend/`、`sdk/slotsyncjs/`、`frontend/` | — | [README.md](../../README.md) |
 
 ## 2. 边界外 issue 总表
