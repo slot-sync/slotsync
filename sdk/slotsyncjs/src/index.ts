@@ -1,4 +1,4 @@
-import { AuthManager, encodePolicy } from './auth.js';
+import { AuthManager } from './auth.js';
 import type { AuthStatus } from './auth.js';
 import { SlotCache, cacheDatabaseName, getCacheTabId } from './cache.js';
 import { DataApi } from './data.js';
@@ -8,6 +8,7 @@ import { SlotSyncError } from './errors.js';
 import type { CidDeletedError } from './errors.js';
 import { HttpClient } from './http.js';
 import { mergePolicy } from './policy-config.js';
+import { policyEditUrl } from './policy-url.js';
 import { clientStorageScope } from './scope.js';
 import { Subscriptions, SyncEngine } from './sync.js';
 import type {
@@ -37,6 +38,8 @@ export type { SlotSyncEventMap, SlotSyncEventName, SlotSyncListener } from './ev
 export type { VersionRef } from './version.js';
 export { compareVersions, parseVersionToken, versionEquals, versionToken } from './version.js';
 export { DEFAULT_POLICY } from './policy-config.js';
+export { policyEditUrl } from './policy-url.js';
+export type { PolicyEditUrlOptions } from './policy-url.js';
 
 export interface SlotSync {
   auth: {
@@ -206,13 +209,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     subscribe: (sid, listener) => sync.subscribe(sid, listener),
     policy: {
       get: () => http.getPolicy(),
-      editUrl: () => {
-        const url = new URL(`${baseUrl}/dashboard`);
-        url.searchParams.set('tab', 'spaces');
-        url.searchParams.set('cid', options.cid);
-        url.searchParams.set('policy', encodePolicy(policy));
-        return url.toString();
-      },
+      editUrl: () => policyEditUrl({ gatewayUrl: baseUrl, cid: options.cid, policy }),
     },
     on: (event, listener) => events.on(event, listener),
   };
