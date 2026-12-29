@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { SlotSync } from 'slotsyncjs';
+  import type { SlotSync } from '@slot-sync/slotsyncjs';
   import { ApiError } from '../lib/api.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
   import {
     deleteSlotVersion,
     describeVersionError,
+    formatRelativeTime,
+    getSlotVersionStar,
     getSlotVersionValue,
     listSlotVersions,
     mergeVersionPages,
@@ -13,6 +15,7 @@
     newestVersionWindow,
     newerVersionWindow,
     olderVersionWindow,
+    summarizeVersions,
     type SlotVersion,
   } from '../lib/versionHistory.js';
 
@@ -36,16 +39,45 @@
   let actionVersion = $state<number | null>(null);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
-  // 递增令牌丢弃过期响应（例如刷新或重连后到达的旧分页）。
+
+  let confirmState = $state<{ kind: 'restore' | 'delete'; entry: SlotVersion } | null>(null);
+  let starPatches = $state<number[] | null>(null);
+  let loadingStar = $state(false);
+
+  // 递增令牌丢弃过期响应（例如刷新或快速开关弹窗后到达的旧请求）。
   let loadToken = 0;
+  let starToken = 0;
 
   const busy = $derived(actionVersion !== null || paging !== null);
   const hasOlder = $derived(windowStart > 0);
   const hasNewer = $derived(windowEnd < total);
+  const latestVersion = $derived(
+    windowEnd >= total && versions.length > 0 ? versions[0].version : null,
+  );
+  const summary = $derived(summarizeVersions(versions));
+  const loadedPercent = $derived(
+    total > 0 ? Math.min(100, Math.round((versions.length / total) * 100)) : 0,
+  );
 
   onMount(() => {
     void loadInitial();
   });
+
+  function sizePercent(size: number): number {
+    if (summary.maxSize <= 0 || size <= 0) return 6;
+    return Math.max(8, Math.min(100, Math.round((size / summary.maxSize) * 100)));
+  }
+
+  function isLatest(entry: SlotVersion): boolean {
+    return latestVersion !== null && entry.version === latestVersion;
+  }
+
+  function nodeKind(entry: SlotVersion): 'reclaimed' | 'latest' | 'checkpoint' | 'delta' {
+    if (!entry.content_available) return 'reclaimed';
+    if (isLatest(entry)) return 'latest';
+    if (entry.is_checkpoint) return 'checkpoint';
+    return 'delta';
+  }
 
   async function loadInitial(): Promise<void> {
     const token = ++loadToken;
@@ -73,7 +105,7 @@
       versions = newestFirst(page.versions);
       total = page.total;
       windowStart = range.start;
-      windowEnd = range.start + page.versions.length;
+      windowEnd = Math.min(page.total, range.start + page.versions.length);
     } catch (cause) {
       if (token !== loadToken) return;
       versions = [];
@@ -124,7 +156,7 @@
       if (token !== loadToken) return;
       versions = mergeVersionPages(versions, page.versions);
       total = page.total;
-      windowEnd = range.end;
+      windowEnd = Math.min(page.total, range.start + page.versions.length);
     } catch (cause) {
       if (token === loadToken) error = describeVersionError(cause);
     } finally {
@@ -137,14 +169,60 @@
     await onChanged();
   }
 
-  async function restoreVersion(entry: SlotVersion): Promise<void> {
+  function openRestoreConfirm(entry: SlotVersion): void {
     if (!entry.content_available || loading || busy) return;
-    const confirmed = window.confirm(
-      `恢复版本 ${entry.version}？\n\n` +
-        '将读取该版本的内容，并通过当前空间的数据面写入为一个新版本（版本号由服务器分配）。\n' +
-        '恢复是盲写，不会检查并发修改，可能覆盖其他客户端刚刚写入的内容。',
-    );
-    if (!confirmed) return;
+    starToken += 1;
+    starPatches = null;
+    loadingStar = false;
+    confirmState = { kind: 'restore', entry };
+  }
+
+  function openDeleteConfirm(entry: SlotVersion): void {
+    if (loading || busy) return;
+    const token = ++starToken;
+    starPatches = null;
+    loadingStar = false;
+    confirmState = { kind: 'delete', entry };
+    if (entry.is_checkpoint) {
+      loadingStar = true;
+      void getSlotVersionStar(cid, sid, entry.version)
+        .then((star) => {
+          if (token === starToken) starPatches = star.patches;
+        })
+        .catch(() => {
+          if (token === starToken) starPatches = null;
+        })
+        .finally(() => {
+          if (token === starToken) loadingStar = false;
+        });
+    }
+  }
+
+  function closeConfirm(): void {
+    if (actionVersion !== null) return;
+    starToken += 1;
+    confirmState = null;
+    starPatches = null;
+    loadingStar = false;
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && confirmState && actionVersion === null) {
+      closeConfirm();
+    }
+  }
+
+  async function executeConfirm(): Promise<void> {
+    const active = confirmState;
+    if (!active || loading || busy) return;
+    if (active.kind === 'restore') {
+      await performRestore(active.entry);
+    } else {
+      await performDelete(active.entry);
+    }
+  }
+
+  async function performRestore(entry: SlotVersion): Promise<void> {
     error = null;
     notice = null;
     actionVersion = entry.version;
@@ -152,9 +230,11 @@
     try {
       const value = await getSlotVersionValue(cid, sid, entry.version);
       await sdk.put(sid, value);
-      notice = `已恢复版本 ${entry.version}，并作为一个新版本写入。`;
+      confirmState = null;
+      notice = `已将版本 v${entry.version} 的内容恢复并写入为新版本。`;
       await reloadAfterChange();
     } catch (cause) {
+      confirmState = null;
       error = describeVersionError(cause);
       if (cause instanceof ApiError && (cause.status === 410 || cause.status === 404)) {
         await reloadAfterChange();
@@ -165,24 +245,18 @@
     }
   }
 
-  async function removeVersion(entry: SlotVersion): Promise<void> {
-    if (loading || busy) return;
-    const detail = entry.is_checkpoint
-      ? '\n\n只会删除这一个版本，不会级联删除其他版本；但依赖该基线的后续增量版本可能因此无法读取。'
-      : '';
-    const confirmed = window.confirm(
-      `删除版本 ${entry.version}？此操作不可撤销。${detail}`,
-    );
-    if (!confirmed) return;
+  async function performDelete(entry: SlotVersion): Promise<void> {
     error = null;
     notice = null;
     actionVersion = entry.version;
     actionKind = 'delete';
     try {
       await deleteSlotVersion(cid, sid, entry.version);
-      notice = `版本 ${entry.version} 已删除。`;
+      confirmState = null;
+      notice = `版本 v${entry.version} 已删除。`;
       await reloadAfterChange();
     } catch (cause) {
+      confirmState = null;
       error = describeVersionError(cause);
     } finally {
       actionVersion = null;
@@ -191,14 +265,24 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <section class="panel-card version-history" aria-labelledby="version-history-title">
-  <div class="panel-card__head">
-    <div>
-      <h2 id="version-history-title">
-        版本历史
+  <div class="version-history__header">
+    <div class="version-history__heading">
+      <div class="version-history__title-row">
+        <span class="version-history__icon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="10" cy="10" r="7.5" />
+            <path d="M10 6v4.2l2.8 1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <h2 id="version-history-title">版本历史</h2>
         <span class="mono version-history__sid" title={sid}>{shortId(sid, 36)}</span>
-      </h2>
-      <p class="hint">最新版本在前。恢复会把旧内容作为一次新的写入，不会改写历史版本。</p>
+      </div>
+      <p class="hint">
+        按时间倒序分页展示（最新在前）。恢复操作会以盲写方式追加新版本，不改写既有历史。
+      </p>
     </div>
     <div class="row-actions">
       <button
@@ -213,6 +297,37 @@
     </div>
   </div>
 
+  {#if !loading && versions.length > 0}
+    <div class="version-toolbar">
+      <div class="version-stats" aria-label="已加载版本摘要">
+        <span class="version-stat">共 <strong>{total}</strong> 个版本</span>
+        <span class="version-stat">检查点 <strong>{summary.checkpoints}</strong></span>
+        <span class="version-stat">可读 <strong>{summary.available}</strong></span>
+        {#if summary.reclaimed > 0}
+          <span class="version-stat version-stat--muted">已回收 <strong>{summary.reclaimed}</strong></span>
+        {/if}
+      </div>
+      <div class="version-legend" aria-label="时间线图例">
+        <span class="version-legend__item">
+          <span class="version-legend__dot version-legend__dot--latest" aria-hidden="true"></span>
+          当前最新
+        </span>
+        <span class="version-legend__item">
+          <span class="version-legend__dot version-legend__dot--checkpoint" aria-hidden="true"></span>
+          检查点
+        </span>
+        <span class="version-legend__item">
+          <span class="version-legend__dot version-legend__dot--delta" aria-hidden="true"></span>
+          增量
+        </span>
+        <span class="version-legend__item">
+          <span class="version-legend__dot version-legend__dot--reclaimed" aria-hidden="true"></span>
+          已回收
+        </span>
+      </div>
+    </div>
+  {/if}
+
   {#if error}
     <p class="message message--error" role="alert">{error}</p>
   {/if}
@@ -221,40 +336,69 @@
   {/if}
 
   {#if loading}
-    <p class="muted" role="status">正在加载版本历史…</p>
+    <div class="version-skeleton" role="status" aria-label="正在加载版本历史">
+      {#each [0, 1, 2] as idx (idx)}
+        <div class="version-skeleton__row">
+          <span class="version-skeleton__dot"></span>
+          <div class="version-skeleton__card"></div>
+        </div>
+      {/each}
+    </div>
   {:else if versions.length === 0}
     {#if !error}
-      <p class="muted">该槽位还没有可显示的版本。</p>
+      <div class="version-empty">
+        <p class="muted">该槽位还没有可显示的版本记录。</p>
+      </div>
     {/if}
   {:else}
     <ol class="version-timeline" aria-label="版本时间线，最新在前">
       {#each versions as entry (entry.version)}
+        {@const kind = nodeKind(entry)}
+        {@const latest = isLatest(entry)}
         <li
-          class="version-node"
+          class={`version-node version-node--${kind}`}
           class:version-node--reclaimed={!entry.content_available}
-          aria-label={`版本 ${entry.version}${entry.is_checkpoint ? '，检查点' : '，增量'}${entry.content_available ? '' : '，内容已回收'}`}
+          aria-label={`版本 ${entry.version}${latest ? '，当前最新' : ''}${entry.is_checkpoint ? '，检查点' : '，增量'}${entry.content_available ? '' : '，内容已回收'}`}
         >
-          <span class="version-node__dot" aria-hidden="true"></span>
-          <div class="version-card">
+          <div class="version-node__aside">
+            <time class="version-node__relative" datetime={entry.created_at} title={formatDateTime(entry.created_at)}>
+              {formatRelativeTime(entry.created_at)}
+            </time>
+            <span class="version-node__time-sub">{formatDateTime(entry.created_at)}</span>
+          </div>
+
+          <div class="version-node__rail" aria-hidden="true">
+            <span class={`version-node__dot version-node__dot--${kind}`}>
+              {#if kind === 'checkpoint'}
+                <span class="version-node__diamond"></span>
+              {/if}
+            </span>
+          </div>
+
+          <article class={`version-card version-card--${kind}`}>
             <div class="version-card__head">
               <div class="version-card__title">
-                <strong>版本 {entry.version}</strong>
+                <strong class="version-card__ver mono">v{entry.version}</strong>
+                {#if latest}
+                  <span class="badge badge--latest">当前最新</span>
+                {/if}
                 {#if entry.is_checkpoint}
                   <span class="badge badge--checkpoint">检查点</span>
                 {:else}
-                  <span class="badge">增量</span>
+                  <span class="badge badge--delta">增量</span>
                 {/if}
                 {#if !entry.content_available}
                   <span class="badge badge--reclaimed">已回收</span>
                 {/if}
               </div>
+
               <div class="row-actions">
                 {#if entry.content_available}
                   <button
-                    class="button--small button--ghost"
+                    class="button--small button--ghost version-btn--restore"
                     type="button"
                     disabled={busy || loading}
-                    onclick={() => restoreVersion(entry)}
+                    onclick={() => openRestoreConfirm(entry)}
                   >
                     {actionKind === 'restore' && actionVersion === entry.version ? '恢复中…' : '恢复此版本'}
                   </button>
@@ -263,47 +407,51 @@
                   class="button--small button--danger"
                   type="button"
                   disabled={busy || loading}
-                  onclick={() => removeVersion(entry)}
+                  onclick={() => openDeleteConfirm(entry)}
                 >
                   {actionKind === 'delete' && actionVersion === entry.version ? '删除中…' : '删除此版本'}
                 </button>
               </div>
             </div>
-            <dl class="version-facts">
-              <div>
-                <dt>创建时间</dt>
-                <dd>{formatDateTime(entry.created_at)}</dd>
+
+            <div class="version-card__meta">
+              <div class="version-meta__size">
+                <span class="version-meta__label">大小</span>
+                <span class="version-meta__value">{formatBytes(entry.size)}</span>
+                <span class="version-size-bar" aria-hidden="true">
+                  <span class="version-size-bar__fill" style={`width: ${sizePercent(entry.size)}%`}></span>
+                </span>
               </div>
-              <div>
-                <dt>大小</dt>
-                <dd>{formatBytes(entry.size)}</dd>
+              <div class="version-meta__item version-meta__item--mobile-time">
+                <span class="version-meta__label">时间</span>
+                <span class="version-meta__value">{formatDateTime(entry.created_at)}</span>
               </div>
-              <div>
-                <dt>incarnation</dt>
-                <dd class="mono">{entry.incarnation}</dd>
+              <div class="version-meta__item">
+                <span class="version-meta__label">incarnation</span>
+                <span class="version-meta__value mono">#{entry.incarnation}</span>
               </div>
-            </dl>
+            </div>
+
             {#if !entry.content_available}
-              <p class="hint">该版本的内容已被策略回收，仅保留元数据，无法恢复。</p>
+              <p class="version-reclaimed-note">
+                该版本内容已按保留策略回收（预期状态，仅保留元数据），不可恢复。
+              </p>
             {/if}
-          </div>
+          </article>
         </li>
       {/each}
     </ol>
 
     <div class="version-pager">
-      <span class="muted" role="status">当前显示 {versions.length} / {total} 个版本</span>
+      <div class="version-pager__status">
+        <span class="muted" role="status">
+          当前显示 <strong>{versions.length}</strong> / {total} 个版本
+        </span>
+        <span class="version-pager__bar" aria-hidden="true">
+          <span class="version-pager__bar-fill" style={`width: ${loadedPercent}%`}></span>
+        </span>
+      </div>
       <div class="row-actions">
-        {#if hasOlder}
-          <button
-            class="button--small button--ghost"
-            type="button"
-            disabled={busy || loading}
-            onclick={loadOlder}
-          >
-            {paging === 'older' ? '加载中…' : '加载更早版本'}
-          </button>
-        {/if}
         {#if hasNewer}
           <button
             class="button--small button--ghost"
@@ -314,7 +462,120 @@
             {paging === 'newer' ? '加载中…' : '加载更新版本'}
           </button>
         {/if}
+        {#if hasOlder}
+          <button
+            class="button--small button--ghost"
+            type="button"
+            disabled={busy || loading}
+            onclick={loadOlder}
+          >
+            {paging === 'older' ? '加载中…' : '加载更早版本'}
+          </button>
+        {/if}
       </div>
     </div>
   {/if}
 </section>
+
+{#if confirmState}
+  {@const active = confirmState}
+  <div
+    class="modal-backdrop"
+    role="presentation"
+    onclick={(event) => {
+      if (event.target === event.currentTarget) closeConfirm();
+    }}
+  >
+    <div
+      class="card modal version-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="version-confirm-title"
+    >
+      {#if active.kind === 'restore'}
+        <h2 id="version-confirm-title">恢复到版本 v{active.entry.version}</h2>
+        <p class="modal__text">
+          将从控制面读取该版本的历史内容，并通过当前空间的数据面写入为一个<strong>新的版本</strong>（版本号由服务端分配，原有历史不会被改写）。
+        </p>
+
+        <dl class="detail-list version-modal__facts">
+          <dt>目标版本</dt>
+          <dd class="mono">v{active.entry.version} (incarnation #{active.entry.incarnation})</dd>
+          <dt>创建时间</dt>
+          <dd>{formatDateTime(active.entry.created_at)}</dd>
+          <dt>数据大小</dt>
+          <dd>{formatBytes(active.entry.size)}</dd>
+        </dl>
+
+        <div class="version-callout version-callout--warn" role="note">
+          <strong>盲写覆盖风险提示：</strong>
+          恢复使用无条件数据面写入（<code>PUT</code>），不会检测并发修改；如果其他客户端刚刚更新了该槽位，本次恢复会覆盖其最新值。
+        </div>
+
+        <div class="modal__actions">
+          <button
+            class="button--ghost"
+            type="button"
+            disabled={actionVersion !== null}
+            onclick={closeConfirm}
+          >
+            取消
+          </button>
+          <button
+            class="button--primary"
+            type="button"
+            disabled={actionVersion !== null}
+            onclick={executeConfirm}
+          >
+            {actionKind === 'restore' ? '恢复中…' : '确认恢复'}
+          </button>
+        </div>
+      {:else}
+        <h2 id="version-confirm-title">删除版本 v{active.entry.version}</h2>
+        <p class="modal__text">
+          此操作不可撤销。只会删除 <code>v{active.entry.version}</code> 这一条版本记录及其内容（<code>recursion=false</code>），不会级联删除其他版本。
+        </p>
+
+        {#if active.entry.is_checkpoint}
+          <div class="version-callout version-callout--warn" role="note">
+            <strong>检查点依赖提示：</strong>
+            {#if loadingStar}
+              正在检查依赖此检查点的增量版本…
+            {:else if starPatches && starPatches.length > 0}
+              以下 {starPatches.length} 个增量版本以该检查点为参考基线，删除后它们可能无法读取：
+              <span class="mono">{starPatches.map((v) => `v${v}`).join('、')}</span>。
+            {:else}
+              删除检查点后，依赖该基线的增量版本可能因此无法读取。
+            {/if}
+          </div>
+        {/if}
+
+        {#if isLatest(active.entry)}
+          <div class="version-callout version-callout--danger" role="note">
+            <strong>当前最新版本：</strong>
+            <code>v{active.entry.version}</code> 是该槽位当前的最新版本，删除前请确认不再需要当前指向的值。
+          </div>
+        {/if}
+
+        <div class="modal__actions">
+          <button
+            class="button--ghost"
+            type="button"
+            disabled={actionVersion !== null}
+            onclick={closeConfirm}
+          >
+            取消
+          </button>
+          <button
+            class="button--danger version-modal__danger-btn"
+            type="button"
+            disabled={actionVersion !== null}
+            onclick={executeConfirm}
+          >
+            {actionKind === 'delete' ? '删除中…' : '确认删除'}
+          </button>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}

@@ -19,7 +19,7 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 ```
 
 - **cp/dp 分离**：控制面状态（OAuth token/授权中间态/账号/策略/会话/配额）落 MySQL 控制面库，不碰数据面 Redis。三层 API 划分与调用边界见 `api-reference/` 总览 README。
-- **会话方案**：登录成功后签发不透明会话 token，浏览器持有 httpOnly/Secure/SameSite=Lax cookie `SLOTSYNC_SESSION`（`Secure` 默认开启；本地明文 HTTP 调试需设 `SLOTSYNC_SESSION_COOKIE_SECURE=false`），控制面库 `web_session` 只存 token 的 SHA-256、用户、创建/最后使用/过期时间与 UA；闲置超时默认 30d（`server.servlet.session.timeout`），每次访问滑动续期。会话的权威来源是控制面库，多实例共享、重启保活；不依赖 `HttpSession` 持久化、不依赖任何 Redis。过期行由定时任务清理（`slotsync.cp.session.cleanup-interval-ms`，默认 300000）。改密、重置密码、删除账号、踢出会话、删除 cid 后立即删除受影响会话；`/cp/v1/sessions` 从该表分页读取。
+- **会话方案**：登录成功后签发不透明会话 token，浏览器持有 httpOnly/Secure/SameSite=Lax cookie `SLOTSYNC_SESSION`（`Secure` 默认开启；本地明文 HTTP 调试需设 `SERVER_SERVLET_SESSION_COOKIE_SECURE=false`），控制面库 `web_session` 只存 token 的 SHA-256、用户、创建/最后使用/过期时间与 UA；闲置超时默认 30d（`server.servlet.session.timeout`），每次访问滑动续期。会话的权威来源是控制面库，多实例共享、重启保活；不依赖 `HttpSession` 持久化、不依赖任何 Redis。过期行由定时任务清理（`slotsync.cp.session.cleanup-interval-ms`，默认 300000）。改密、重置密码、删除账号、踢出会话、删除 cid 后立即删除受影响会话；`/cp/v1/sessions` 从该表分页读取。
 - 职责边界：协议只承载最小语义（HTTP 条件请求、列表对账、SSE 变更通知、zstd 增量读）；SDK 吸收复杂度（缓存、按订阅条件读、退避、变更流重连与去重、diff 解包）；后端策略（checkpoint/稀疏化/GC/分层放置/持久化）不进 slot 读写协议。
 
 ## 2. 双层存储

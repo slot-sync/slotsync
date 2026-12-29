@@ -80,7 +80,7 @@ interface SlotMeta {
 - 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.(version, incarnation)` 供应用自行对账/展示。**版本比较必须用 `(incarnation, version)` 元组**：删除后重建的 slot 版本从 1 重新开始。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
 - **`get` 是 pass-through 读取**：调用时向网关读取当前值，网络可达时返回服务端当前字节（304 时复用与其同版本的缓存字节）；服务端当前无此 slot 时返回 `null`。成功读到的新版本会更新缓存并按版本变化通知订阅者。`get` 不把旧值当成功结果返回：只有发生 `NetworkError`（离线/请求未能到达服务端）时才回退到本地最近一次缓存值；没有缓存则原样抛出 `NetworkError`。401/403/429/5xx、`CidDeletedError` 等其他错误绝不由缓存掩盖，缓存也从不用于写路径。
 - **`getSWR` 是唯一的 stale-while-revalidate 读取**：有缓存时立即返回该值（不等待网络），同时在后台刷新、失败静默保留缓存，新值经 `subscribe` 分发；因此它可能返回旧值，应用需要自行接受这一点。没有缓存时行为与 `get` 相同（等网络）。其他读写 API 均不提供 stale 返回值，缓存只是不影响契约的内部优化。
-- **离线的语义是「两个都不变」**：断线期间网关上的值和当前凭据都被视为冻结；SDK 不设 TTL、最大 age、在线校验次数或其它时间/次数熔断。`get` 在断网时有缓存就一直回退该缓存，无缓存抛 `NetworkError`；每次 `getSWR` 调用都会在返回缓存后重新静默尝试刷新。重连后下一次 `get`/条件读以服务端当前版本对账：相同则保留，新版本则替换并通知订阅者；离线写入不在 p1 范围，只读缓存不会把离线期间的本地变更伪装成已同步。
+- **离线的语义是「两个都不变」**：断线期间网关上的值和当前凭据都被视为冻结；SDK 不设 TTL、最大 age、在线校验次数或其它时间/次数熔断。`get` 在断网时有缓存就一直回退该缓存，无缓存抛 `NetworkError`；每次 `getSWR` 调用都会在返回缓存后重新静默尝试刷新。重连后下一次 `get`/条件读以服务端当前版本对账：相同则保留，新版本则替换并通知订阅者；离线写入尚未实现（见 #129），只读缓存不会把离线期间的本地变更伪装成已同步。
 - `delete` 对已不存在的 slot（`slot_not_found`）按幂等成功处理；`cid_not_found` 仍抛 `CidDeletedError`。
 
 ### 缓存、容量与隔离
@@ -150,7 +150,7 @@ interface Policy {                 // 策略 spec v1 JSON 直映射
 ```
 
 - `policy.editUrl()` 返回同源 WebUI 的绝对 URL：
-  `{gatewayUrl}/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`。
+  `{gatewayUrl}/policy?cid=<cid>&policy=<base64url(JSON)>`（#108 起策略编辑是独立页面，不再落在空间管理选项卡）。
   `policy` 是当前 SDK 实例**合并后的策略**（应用配置 `policy` 与内置默认值合并），编码与 OAuth authorize 的 `policy` 扩展参数同一套（base64url(完整策略 JSON)）。
   已登录 WebUI 打开该链接后，策略编辑页会为对应 `cid` 预填表单；**仅预填**，用户仍需核对、编辑并点击保存，才会经控制面 `PUT /cp/v1/clients/{cid}/policy` 提交。畸形或缺失的策略 payload 会被 WebUI 忽略并提示，不会自动写入。
 - **无状态构建器 `policyEditUrl({ gatewayUrl, cid, policy })`**（从包入口导出）生成与 `policy.editUrl()` 完全相同的 URL，但不创建 `SlotSync` 实例，也不依赖任何运行时状态（不读写存储、不发请求、不注册监听器；可在没有 `window`/`document` 的环境调用）。

@@ -1,12 +1,34 @@
 plugins {
     java
+    id("me.qoomon.git-versioning") version "7.0.0"
     id("org.springframework.boot") version "4.2.0"
     id("io.spring.dependency-management") version "1.1.7"
 }
 
 group = "top.bcw2"
-// 本地/开发构建的默认版本；发布流水线通过 -Pversion=<去掉 v 的标签版本> 覆盖。
-version = providers.gradleProperty("version").getOrElse("0.0.1-SNAPSHOT")
+// 版本从 git 标签派生：v* 标签上取标签版本；其余分支/提交取最近标签的下一 patch + -SNAPSHOT
+// （无任何标签按 0.0.0 起算 → 0.0.1-SNAPSHOT）。非 git 目录回落下面的默认值；
+// 显式传入 -Pversion=<version> 时跳过派生、直接用传入值。
+val explicitVersion = providers.gradleProperty("version")
+version = explicitVersion.getOrElse("0.0.1-SNAPSHOT")
+if (!explicitVersion.isPresent) {
+    gitVersioning.apply {
+        describeTagPattern = "v.*"
+        refs {
+            tag("v(?<version>.*)") {
+                version = "\${ref.version}"
+            }
+            branch(".+") {
+                // HEAD 正落在 v* 标签上时也取标签版本（分支匹配优先于标签，需显式打开）
+                considerTagsOnBranches = true
+                version = "\${describe.tag.version.major}.\${describe.tag.version.minor}.\${describe.tag.version.patch.next}-SNAPSHOT"
+            }
+        }
+        rev {
+            version = "\${describe.tag.version.major}.\${describe.tag.version.minor}.\${describe.tag.version.patch.next}-SNAPSHOT"
+        }
+    }
+}
 
 java {
     toolchain {

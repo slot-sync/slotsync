@@ -31,7 +31,7 @@ class WebUiControllerTest {
     void pageRoutesServeTheSameShell() throws Exception {
         when(this.shell.html()).thenReturn("<!doctype html><html><body>spa</body></html>");
 
-        for (String path : new String[] { "/", "/login", "/register", "/dashboard", "/forgot-password",
+        for (String path : new String[] { "/", "/login", "/register", "/dashboard", "/policy", "/forgot-password",
                 "/reset-password", "/verify-email", "/verify-email-change" }) {
             this.mvc.perform(get(path))
                     .andExpect(status().isOk())

@@ -111,3 +111,11 @@ describe('readPolicyPrefill', () => {
     ).toBe('invalid');
   });
 });
+
+describe('dedicated policy page prefill link (#108)', () => {
+  it('parses the standalone /policy URL shape without a tab parameter', () => {
+    const policy = defaultPolicyJson();
+    const result = readPolicyPrefill(`?cid=app&policy=${encodePolicy(policy)}`);
+    expect(result).toEqual({ status: 'ready', cid: 'app', policyJson: prettyPolicy(policy) });
+  });
+});

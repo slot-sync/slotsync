@@ -378,20 +378,20 @@
             </thead>
             <tbody>
               {#each filteredSlots as slot (slot.sid)}
-                <tr>
-                  <td class="mono" title={slot.sid}>{shortId(slot.sid, 32)}</td>
-                  <td>{slot.version}</td>
-                  <td>{formatBytes(slot.size)}</td>
-                  <td>{formatDateTime(slot.updated_at)}</td>
+                <tr class:table-row--active={historySid === slot.sid}>
+                  <td class="mono cell-nowrap" title={slot.sid}>{shortId(slot.sid, 32)}</td>
+                  <td class="cell-nowrap">{slot.version}</td>
+                  <td class="cell-nowrap">{formatBytes(slot.size)}</td>
+                  <td class="cell-nowrap">{formatDateTime(slot.updated_at)}</td>
                   <td class="row-actions">
                     <button
-                      class="button--small button--ghost"
+                      class={historySid === slot.sid ? 'button--small button--primary button--inline' : 'button--small button--ghost'}
                       type="button"
                       disabled={busy}
                       aria-pressed={historySid === slot.sid}
                       onclick={() => toggleHistory(slot)}
                     >
-                      历史
+                      {historySid === slot.sid ? '收起历史' : '历史'}
                     </button>
                     <button class="button--small button--ghost" type="button" disabled={busy} onclick={() => startEdit(slot)}>
                       编辑

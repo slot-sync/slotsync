@@ -39,8 +39,8 @@ describe('policyEditUrl', () => {
     );
 
     expect(url.origin).toBe('https://api.test');
-    expect(url.pathname).toBe('/gateway/dashboard');
-    expect(url.searchParams.get('tab')).toBe('spaces');
+    expect(url.pathname).toBe('/gateway/policy');
+    expect(url.searchParams.get('tab')).toBeNull();
     expect(url.searchParams.get('cid')).toBe('team-1');
     const encoded = url.searchParams.get('policy') ?? '';
     expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
@@ -55,7 +55,7 @@ describe('policyEditUrl', () => {
       policyEditUrl({ gatewayUrl: 'https://api.test', cid: 'cid', policy: override }),
     );
 
-    expect(url.pathname).toBe('/dashboard');
+    expect(url.pathname).toBe('/policy');
     const encoded = url.searchParams.get('policy') ?? '';
     expect(decodePolicy(encoded)).toEqual({
       ...DEFAULT_POLICY,

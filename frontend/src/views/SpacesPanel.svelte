@@ -1,57 +1,20 @@
 <script lang="ts">
-  import {
-    createClient,
-    deleteClient,
-    formatBytes,
-    getClientPolicy,
-    putClientPolicy,
-    type ClientSummary,
-  } from '../lib/control.js';
-  import {
-    defaultPolicyJson,
-    prettyPolicy,
-    validatePolicy,
-    type PolicyPrefill,
-  } from '../lib/policy.js';
+  import { createClient, deleteClient, formatBytes, type ClientSummary } from '../lib/control.js';
+  import { defaultPolicyJson, validatePolicy } from '../lib/policy.js';
 
   interface Props {
     clients: ClientSummary[];
-    prefill: PolicyPrefill;
-    onPrefillConsumed: () => void;
     onChanged: () => Promise<void>;
     onError: (cause: unknown) => string;
   }
 
-  let { clients, prefill, onPrefillConsumed, onChanged, onError }: Props = $props();
+  let { clients, onChanged, onError }: Props = $props();
 
   let cid = $state('');
   let policy = $state(defaultPolicyJson());
-  let editingCid = $state<string | null>(null);
-  let editPolicy = $state('');
   let busy = $state<string | null>(null);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
-  let appliedPrefill = false;
-
-  /// 链接预填只应用一次：展示可编辑表单，不自动保存（保存仍走 PUT policy）。
-  $effect(() => {
-    if (appliedPrefill || prefill.status === 'none') return;
-    appliedPrefill = true;
-    if (prefill.status === 'invalid') {
-      error = prefill.message;
-      onPrefillConsumed();
-      return;
-    }
-    if (!clients.some((client) => client.cid === prefill.cid)) {
-      error = `未找到空间 ${prefill.cid}，无法预填策略。`;
-      onPrefillConsumed();
-      return;
-    }
-    editingCid = prefill.cid;
-    editPolicy = prefill.policyJson;
-    notice = `已按链接预填空间 ${prefill.cid} 的策略，请核对后保存。`;
-    onPrefillConsumed();
-  });
 
   function parseChecked(text: string, action: string): unknown | null {
     const check = validatePolicy(text);
@@ -86,39 +49,9 @@
     }
   }
 
-  async function beginEdit(client: ClientSummary): Promise<void> {
-    error = null;
-    notice = null;
-    busy = `edit:${client.cid}`;
-    try {
-      const current = await getClientPolicy(client.cid);
-      editPolicy = prettyPolicy(JSON.stringify(current ?? {}));
-      editingCid = client.cid;
-    } catch (cause) {
-      error = onError(cause);
-    } finally {
-      busy = null;
-    }
-  }
-
-  async function savePolicy(): Promise<void> {
-    if (!editingCid) return;
-    error = null;
-    notice = null;
-    const target = editingCid;
-    const parsed = parseChecked(editPolicy, '保存策略');
-    if (parsed === null) return;
-    busy = `save:${target}`;
-    try {
-      await putClientPolicy(target, parsed);
-      editingCid = null;
-      notice = `空间 ${target} 的策略已更新。`;
-      await onChanged();
-    } catch (cause) {
-      error = onError(cause);
-    } finally {
-      busy = null;
-    }
+  /// 策略编辑在独立页面进行（#108），空间管理只负责入口跳转。
+  function editPolicyUrl(client: ClientSummary): string {
+    return `/policy?cid=${encodeURIComponent(client.cid)}`;
   }
 
   async function removeSpace(client: ClientSummary): Promise<void> {
@@ -128,7 +61,6 @@
     busy = `delete:${client.cid}`;
     try {
       await deleteClient(client.cid);
-      if (editingCid === client.cid) editingCid = null;
       notice = `空间 ${client.cid} 已删除。`;
       await onChanged();
     } catch (cause) {
@@ -192,14 +124,7 @@
                 <td>{client.slot_count}</td>
                 <td>{formatBytes(client.total_bytes)}</td>
                 <td class="row-actions">
-                  <button
-                    class="button--small button--ghost"
-                    type="button"
-                    disabled={busy !== null}
-                    onclick={() => beginEdit(client)}
-                  >
-                    {busy === `edit:${client.cid}` ? '加载中…' : '编辑策略'}
-                  </button>
+                  <a class="button--small button--ghost" href={editPolicyUrl(client)}>编辑策略</a>
                   <button
                     class="button--small button--danger"
                     type="button"
@@ -217,23 +142,4 @@
     {/if}
   </section>
 
-  {#if editingCid}
-    <section class="panel-card">
-      <div class="panel-card__head">
-        <h2>编辑策略 <span class="mono">{editingCid}</span></h2>
-      </div>
-      <div class="field">
-        <label for="edit-policy">策略 JSON</label>
-        <textarea id="edit-policy" name="edit-policy" rows="12" spellcheck="false" bind:value={editPolicy}></textarea>
-      </div>
-      <div class="row-actions">
-        <button class="button--primary button--inline" type="button" disabled={busy !== null} onclick={savePolicy}>
-          {busy === `save:${editingCid}` ? '保存中…' : '保存策略'}
-        </button>
-        <button class="button--ghost button--inline" type="button" disabled={busy !== null} onclick={() => (editingCid = null)}>
-          取消
-        </button>
-      </div>
-    </section>
-  {/if}
 </div>
