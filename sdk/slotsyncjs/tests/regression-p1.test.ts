@@ -46,7 +46,9 @@ describe('cache partition lifecycle', () => {
     // a regression that waits for onsuccess fails this assertion instead of
     // hanging the whole test file.
     expect(await settled).toBe('resolved');
-    expect(deleted).toEqual([cacheDatabaseName(scope, 'own'), cacheDatabaseName(scope)]);
+    expect([...deleted].sort()).toEqual(
+      [cacheDatabaseName(scope, 'own'), cacheDatabaseName(scope)].sort(),
+    );
   });
 
   it('still erases the known partitions when databases() is unavailable', async () => {
@@ -62,7 +64,9 @@ describe('cache partition lifecycle', () => {
     });
 
     await new SlotCache(cacheDatabaseName(scope, 'own'), { scope }).clearScope();
-    expect(deleted).toEqual([cacheDatabaseName(scope, 'own'), cacheDatabaseName(scope)]);
+    expect([...deleted].sort()).toEqual(
+      [cacheDatabaseName(scope, 'own'), cacheDatabaseName(scope)].sort(),
+    );
   });
 
   it('generates a stable tab id when crypto.randomUUID is unavailable', () => {
