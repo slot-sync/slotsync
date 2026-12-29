@@ -1,6 +1,6 @@
 # SlotSync v1 范围边界
 
-> 基准：`main` `214de89`（2026-12-26）。v1.0.0 标签尚未创建。本文只写**范围边界**，发布步骤与通道规则见 [deployment/ci.md](deployment/ci.md)。
+> 基准：`main` `d496eea`（2026-12-29）。v1.0.0 标签尚未创建。本文只写**范围边界**，发布步骤与通道规则见 [deployment/ci.md](deployment/ci.md)。
 
 ## 判定口径
 
@@ -18,11 +18,11 @@
 | 架构图 · **Gateway — 限流 / 配额 / scope 校验** | 每请求 guard | 数据面每请求 bearer + scope 校验；数据面限流（user 维度）；控制面独立限流（#48）；单对象 / 用户总量 / cid 配额（管理员可运行时覆盖与校准，#36）；429 / 413 / 507 | 跨实例共享限流桶（已知限制：每实例进程内存，见 [release notes](../../.github/release-notes/v1.0.0.md) 的 Known limitations） | [backend-design.md](backend-design.md) §4、[control-plane-v1.md](api-reference/control-plane-v1.md) |
 | 架构图 · **Gateway — 同步语义（版本号 / SSE 变更流）** | 读写与同步 | PUT / GET / DELETE、ETag / If-None-Match、per-incarnation 单调版本、slot 列表对账、SSE 元数据变更流（重连对账、自写回显）、订阅条件读 | 变更流 `since` 续传与遥测（#19）；变更流可视化（当前历史仍是线性版本历史，设计取舍） | [protocol-v1.md](api-reference/protocol-v1.md) |
 | 架构图 · **Gateway — 策略层（checkpoint / GC / 保留）** | 保留策略与 GC | 策略 spec v1 按 cid 配置；checkpoint 晋升；zstd delta 稀疏化；内容 GC（元数据不裁）；liveness GC 回收已删 cid/账号；元数据删除归档（热日志 / 冷归档 / 查询）；cron + 懒扫描调度 | 保留策略演进与多端 ack（#34）；分层放置与 write-behind（设计取舍，未开 issue）；冷备份（设计取舍） | [policy-spec-v1.md](api-reference/policy-spec-v1.md)、[backend-design.md](backend-design.md) §3、[metadata-archive.md](metadata-archive.md) |
-| 架构图 · **WebUI（管理 + 可视化 + OAuth 登录/授权页）** | 前端 | 登录/注册兼授权确认；账号设置（TOTP 二维码、passkey、邮箱、改密、注销）；token / 会话管理；cid 与策略编辑；slot 浏览/编辑/删除；用量仪表盘；活动热力图；版本历史时间线（#39）；实例管理员面板（#36） | opaque bytes 值编辑器（#49）；列表页懒加载（#53）；变更流可视化（线性历史的设计取舍，同上一行）；其他图表（设计取舍） | [webui-design.md](../../frontend/docs/webui-design.md) |
+| 架构图 · **WebUI（管理 + 可视化 + OAuth 登录/授权页）** | 前端 | 登录/注册兼授权确认；账号设置（TOTP 二维码、passkey、邮箱、改密、注销）；token / 会话管理；cid 与策略编辑；slot 浏览/编辑/删除；用量仪表盘；活动热力图；版本历史时间线（#39）；实例管理员面板（#36）；策略编辑页预填 URL（#31） | opaque bytes 值编辑器（#49）；列表页懒加载（#53）；变更流可视化（线性历史的设计取舍，同上一行）；其他图表（设计取舍） | [webui-design.md](../../frontend/docs/webui-design.md) |
 | 架构图 · **Redis（缓存 / 变更广播）** | 数据面缓存与 SSE 扇出 | 可重建缓存（回填 / 失效）；`slotsync:change-events` pub/sub 扇出；cp 独立 Redis 可选（非正确性依赖） | 跨实例限流计数（每实例内存）；会话存储（设计上在控制面库，不依赖 Redis） | [backend-design.md](backend-design.md) §2 |
 | 架构图 · **MySQL 数据库（持久层）** | 数据面存储 | `slot_version` 元数据不被 GC 裁剪（只回收内容）；per-incarnation 版本；版本内容 zstd delta 压缩（#17/#18）；删除元数据归档与压缩（outbox / 热日志 / 7z 冷归档 / 保留与容量清理）；热力图聚合表；自动迁移；同步双写 + Redis 缓存 | write-behind（同策略层） | [backend-design.md](backend-design.md) §2 |
 | 架构图 · **MySQL 控制面库（账号/OAuth/策略/会话/管理）** | 控制面存储 | 账号 / 凭证；OAuth token 与授权中间态；注册 client；cid 与策略；配额覆盖；`web_session`；实例设置；校准记录；管理员角色 | — | [backend-design.md](backend-design.md) §2.1、[control-plane-v1.md](api-reference/control-plane-v1.md) |
-| **发布通道**（README 独立一节） | 发布与部署通道 | 镜像 `dev` / `sha-<7>` 与 `semver` / `stable` / `latest` 分离；npm `next` 与 `latest` 分离，发布统一走 `release-sdk.yml`（OIDC trusted publishing；预发布 tag 进同名 dist-tag）；`main` 推送只重启 dev 实例；稳定标签出 GitHub Release（#83、#6、#87） | —（`v1.0.0` 标签待维护者创建，属发布动作，不是范围边界） | [deployment/ci.md](deployment/ci.md) |
+| **发布通道**（README 独立一节） | 发布与部署通道 | 镜像 `main` 通道只出提交快照 `sha-<7>`（及内部 `main-amd64`/`main-arm64` 原料标签，不再有 `dev` 标签）与 `semver` / `stable` / `latest` 稳定标签分离；npm `next` 与 `latest` 分离，发布统一走 `release-sdk.yml`（OIDC trusted publishing；预发布 tag 进同名 dist-tag）；`main` 推送仍触发部署实例重启（部署配置不属于发布流程）；稳定标签出 GitHub Release（#83、#6、#87、#99） | —（`v1.0.0` 标签待维护者创建，属发布动作，不是范围边界） | [deployment/ci.md](deployment/ci.md) |
 | **仓库结构（monorepo）** | 三个包与架构图对应 | `backend/`、`sdk/slotsyncjs/`、`frontend/` | — | [README.md](../../README.md) |
 
 ## 2. 边界外 issue 总表
@@ -43,8 +43,7 @@
 ## 3. 记账差异
 
 - 已在 `main` 实现但 issue 仍为 open（待维护者关单）：#39、#82、#43、#71。
-- 已合入并关闭、但超出 #83 收窄稿最小集合的：#36 管理员面板、#48 控制面独立限流（随 #84）、#45 缓存契约（#85）、#6 npm 发布（#7）、#65 WebUI 回归覆盖（#79）、npm 发布收敛到 `release-sdk.yml` / OIDC（#87）。
-- 已确认纳入 v1、尚未合入 `main`（在途）：#31（策略预填 URL）；issue 仍 open。
-- 2026-12-26 owner 裁定：#22 移出 v1（回到边界外），#31 纳入 v1。
+- 已合入并关闭、但超出 #83 收窄稿最小集合的：#36 管理员面板、#48 控制面独立限流（随 #84）、#45 缓存契约（#85）、#6 npm 发布（#7）、#65 WebUI 回归覆盖（#79）、npm 发布收敛到 `release-sdk.yml` / OIDC（#87）、#31 策略预填 URL（#88）、发布通道对齐（#99/#102）。
+- 2026-12-26 owner 裁定：#22 移出 v1（回到边界外），#31 纳入 v1；#31 已于 #88 合入。
 
 > 注：WebUI 当前不订阅 SSE 变更流、页面用「刷新」按钮加载是 WebUI 自身的实现决定，与「变更流可视化」不做不是一回事；后者不做是当前历史仍是线性版本历史的设计取舍。
