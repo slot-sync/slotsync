@@ -82,12 +82,12 @@ docker run -it --rm --name slotsync -p 8080:8080 \
   -e SLOTSYNC_CP_DB_JDBC_URL -e SLOTSYNC_CP_DB_USERNAME -e SLOTSYNC_CP_DB_PASSWORD \
   -e SLOTSYNC_DP_DB_JDBC_URL -e SLOTSYNC_DP_DB_USERNAME -e SLOTSYNC_DP_DB_PASSWORD \
   -e SLOTSYNC_CP_REDIS_HOST -e SLOTSYNC_DP_REDIS_HOST \
-  -e SLOTSYNC_SESSION_COOKIE_SECURE=false \
+  -e SERVER_SERVLET_SESSION_COOKIE_SECURE=false \
   registry.cn-hangzhou.aliyuncs.com/bcws/slotsync:main
 ```
 
 - 容器里的 `127.0.0.1` 指向容器自身，JDBC URL 和 Redis host 要填容器内可达的地址（例如宿主机用 `host.docker.internal` 并为容器加 `--add-host=host.docker.internal:host-gateway`）。若使用 `--network host`，容器内 `127.0.0.1` 指向宿主机，模板默认的 MySQL/Redis 地址可直接使用。
-- 本地明文 HTTP 快速开始才关闭 Secure cookie；HTTPS 部署时不要设置 `SLOTSYNC_SESSION_COOKIE_SECURE=false`。
+- 本地明文 HTTP 快速开始才关闭 Secure cookie；HTTPS 部署时不要设置 `SERVER_SERVLET_SESSION_COOKIE_SECURE=false`。
 - Redis 端口非默认 `6379` 时另传 `SLOTSYNC_CP_REDIS_PORT` / `SLOTSYNC_DP_REDIS_PORT`；其他配置项与环境变量见 [running.md](backend/docs/deployment/running.md)。
 
 ### 选项二：本地开发运行
@@ -100,7 +100,7 @@ pnpm install --frozen-lockfile    # 仓库根目录；安装依赖后 bootRun �
 cd backend
 ./scripts/dev-up.sh               # Docker 起 MySQL + Redis 并初始化两库
 cp src/main/resources/application.yml.template src/main/resources/application.yml
-SLOTSYNC_SESSION_COOKIE_SECURE=false ./gradlew bootRun
+SERVER_SERVLET_SESSION_COOKIE_SECURE=false ./gradlew bootRun
 ```
 
 然后再浏览器打开 `http://127.0.0.1:8080/`，首个注册的账号自动成为管理员。

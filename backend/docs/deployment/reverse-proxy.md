@@ -44,7 +44,7 @@ server {
 - **共享控制面库（必须）**：所有实例连同一个 `slotsync.cp.db`（同一 schema）。`web_session` 存在控制面库、每次请求实时查库，所以在一个实例登录后，另一个实例凭同一个 `SLOTSYNC_SESSION` cookie 立即识别；重启不丢登录。管理员角色、用户/cid 配额覆盖与运行时实例参数也存控制面库，对所有实例生效。
 - **共享数据面 Redis（必须）**：所有实例连同一个 `slotsync.dp.redis.*`。数据变更事件通过 Redis pub/sub 广播，连在实例 A 上的 SSE 客户端才能看到落到实例 B 的写入；Redis 不可用时变更流降级（应用仍通过显式读/条件读取到最新值）。会话、管理员、配额与限流都**不依赖** Redis；`slotsync.cp.redis` 只是可选加速配置。
 - **实例配置一致（必须）**：每个实例拿到的配置应完全相同，尤其是 `slotsync.oauth.issuer`（或让所有实例从同一个对外域名/协议推导）、会话超时与 cookie `Secure`、`slotsync.passkey.*`（RP ID / origins）、CORS 白名单、配额默认值与限流参数。若各实例 yaml 不同，请求落在哪个实例就按哪份 yaml 生效；管理员面板保存的实例级设置存库，不受 yaml 差异影响。
-- **TLS 与对外 origin**：在 nginx 统一终止 TLS（证书与域名同单实例），网关应用端口只监听内网/回环。启用模板默认的 `server.forward-headers-strategy: framework`，由 nginx 传 `Host` 与 `X-Forwarded-Proto`；所有实例面对同一个外部 origin，WebAuthn RP ID / origin 才对得上。会话 cookie 的 `Secure` 由 `SLOTSYNC_SESSION_COOKIE_SECURE` 控制（默认 `true`），明文 HTTP 不能用作生产多实例入口。
+- **TLS 与对外 origin**：在 nginx 统一终止 TLS（证书与域名同单实例），网关应用端口只监听内网/回环。启用模板默认的 `server.forward-headers-strategy: framework`，由 nginx 传 `Host` 与 `X-Forwarded-Proto`；所有实例面对同一个外部 origin，WebAuthn RP ID / origin 才对得上。会话 cookie 的 `Secure` 由 `server.servlet.session.cookie.secure` 控制（默认 `true`），明文 HTTP 不能用作生产多实例入口。
 - **限流预算按实例独立**：控制面与数据面的 Bucket4j 桶都是进程内内存桶（见 `../api-reference/control-plane-v1.md` §5），每个实例各计一份预算；集群的通过量上界约为「实例数 × 单实例预算」。需要总预算不变时按实例数调小各实例的 `capacity`；会话、配额与 SSE 广播不受此影响。
 - **无需会话粘滞**：会话认证从控制面库校验，OAuth2 授权状态/授权码也落控制面库，普通请求与 SSE 长连接可落到任意实例，不需要 `ip_hash` 或 sticky cookie。
 - **实例数与健康检查**：从 2 个实例起步，按连接数与 DB/Redis 连接预算扩容；每加一个实例就多一份数据库连接池、Redis 连接和一份内存限流预算。在下游加入前先通过 `GET /actuator/health`（200）确认健康；nginx 开源版只做被动失败摘除（`max_fails` / `fail_timeout`），需要主动摘除时用外部探针周期请求该健康端点（NGINX Plus 可直接用主动 `health_check`）。
