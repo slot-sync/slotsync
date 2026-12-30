@@ -82,6 +82,10 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - **配置属于框架还是应用的判据**：**配置的语义生命周期属于本应用**（db、redis、业务参数等）→ 收进 `slotsync.*`（生成区）；**属于上游框架**（`server.servlet.session`、`management`/actuator 等）→ 手写保留在 template 前置区块。
 - **配置命名空间**：db、redis 按 cp/dp 分（`slotsync.dp.db/redis.*` / `slotsync.cp.db/redis.*`）
 - 覆盖范围：GC/保留扫描周期、配额/限流阈值、OAuth client 预注册表、数据库/Redis 连接参数等。cid 策略与客户端轮询间隔不在服务端配置范围。
+- **配置格式：仅 YAML，多格式支持不规划（决策 #28）**。早期设计曾写「json/toml 后补、解析层预留多格式接口」，该承诺**撤回**，不再作为 planned / deferred / reserved 工作存在；`plan/p1-plan.md` 中同源的 p1 期措辞属于历史计划，不在本节纠正范围。
+  - **理由**：Spring Boot 的 config data 已覆盖 properties / YAML / config tree，`spring.config.import` 覆盖拉取额外文档，`SPRING_APPLICATION_JSON` / `env:` / `configtree:` 覆盖注入式环境；文件级 JSON 可作为 YAML 文档经扩展名提示接入。文件级 TOML 框架并不支持，要支持就得自写 `ConfigDataLocationResolver` / `ConfigDataLoader`（外加第三方 TOML 解析器与格式间优先级模型），再在框架已拥有的路径旁边重新实现一遍合并与绑定——等于把一个官方支持的功能平行造一份轮子，收益为零、维护成本翻倍。
+  - **不变量**：YAML 合并语义不变（默认值 → 逐 section 浅合并 → 数组整体替换 → 单一读取入口），默认值与可配置键集合不变；不为格式问题新增任何 loader / parser / 优先级代码。
+  - **重启条件**：出现框架 config data 无法表达的具体部署需求（例如某个外部系统只接受 TOML 且无法经 `SPRING_APPLICATION_JSON` / config tree 注入）时，携带该需求开新 issue 重估；仅「想要别的格式」不构成重启理由。
 
 ## 6. 技术栈
 
