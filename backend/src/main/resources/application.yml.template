@@ -19,10 +19,17 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        # health: 存活探针；info/metrics: 人工排障；prometheus: Prometheus 抓取（#27）。
+        # 这些端点沿用「静态/actuator 放行」安全链，生产环境务必在反代/内网层限制
+        # /actuator/** 的可达范围，见 docs/deployment/monitoring.md。
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: always # 生产环境按需设置
+  prometheus:
+    metrics:
+      export:
+        enabled: true
 
 # 下方 `# >>> DON'T EDIT` 之后的 slotsync.* 区块样板由 `./gradlew generateConfigTemplate`
 # 从代码内 @ConfigurationProperties 默认值生成，不要提交手动改动，CI 会校验一致性。
@@ -130,3 +137,7 @@ slotsync:
     verification-resend-window: 1h
     verification-token-ttl: 1d
     webui-base-url: http://127.0.0.1:5173
+  telemetry:
+    storage-scan-enabled: true
+    storage-scan-initial-delay-ms: 60000
+    storage-scan-interval-ms: 300000
