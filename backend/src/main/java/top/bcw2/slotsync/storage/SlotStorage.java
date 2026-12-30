@@ -38,6 +38,17 @@ public interface SlotStorage {
     /// 列表：按 sid 字典序取 `[offset, offset+limit)` 区间，并返回当前总条目数。
     SlotPage list(String userId, String cid, int offset, int limit);
 
+    /// 前缀共享的过滤列表；默认实现保证其他存储后端也有正确语义，JDBC 实现下推过滤。
+    default SlotPage list(String userId, String cid, int offset, int limit, java.util.Set<String> sidPrefixes) {
+        if (sidPrefixes.contains("")) return list(userId, cid, offset, limit);
+        List<SlotMeta> matching = list(userId, cid, 0, Integer.MAX_VALUE).items().stream()
+                .filter(slot -> sidPrefixes.stream().anyMatch(prefix -> slot.sid().startsWith(prefix)))
+                .toList();
+        int from = Math.min(Math.max(offset, 0), matching.size());
+        int to = Math.min(from + Math.max(limit, 0), matching.size());
+        return new SlotPage(matching.subList(from, to), matching.size());
+    }
+
     /// 历史版本列表：按版本号升序取 `[offset, offset+limit)` 区间 + 总数。
     VersionPage listVersions(String userId, String cid, String sid, int offset, int limit);
 

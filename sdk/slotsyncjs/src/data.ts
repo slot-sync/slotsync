@@ -2,9 +2,17 @@ import type { SlotCache, CachedSlot } from './cache.js';
 import { ConvergedError, NetworkError, RateLimitedError, SlotSyncError } from './errors.js';
 import type { HttpClient, WriteConditions } from './http.js';
 import { compareVersions, versionToken, type VersionRef } from './version.js';
+import { verifySlotRead } from './integrity.js';
 import { decompressPatch } from './zstd.js';
 import { assertSid } from './sid.js';
-import type { RetryOptions, SlotListResponse, SlotValue, Value } from './types.js';
+import type {
+  IntegrityMetadata,
+  IntegrityResult,
+  RetryOptions,
+  SlotListResponse,
+  SlotValue,
+  Value,
+} from './types.js';
 
 export type SlotDispatch = (sid: string, value: Uint8Array | null) => void;
 
@@ -326,6 +334,24 @@ export class DataApi {
 
   async list(range?: { start: number; end: number }): Promise<SlotListResponse> {
     return this.http.listSlots(range);
+  }
+
+  async verify(sid: string, expectedSha256?: string): Promise<IntegrityResult> {
+    return verifySlotRead(sid, await this.http.getSlot(sid), expectedSha256);
+  }
+
+  async verifyAll(): Promise<IntegrityResult[]> {
+    const first = await this.http.listSlots({ start: 0, end: 100 });
+    const results: IntegrityResult[] = [];
+    for (let start = 0; start < first.total; start += 100) {
+      const page = start === 0 ? first : await this.http.listSlots({ start, end: start + 100 });
+      for (const slot of page.slots) results.push(await this.verify(slot.sid));
+    }
+    return results;
+  }
+
+  async integrity(sid: string, version?: number): Promise<IntegrityMetadata> {
+    return this.http.getIntegrity(sid, version);
   }
 
   /** Open the change stream (SSE); the sync engine consumes it. */

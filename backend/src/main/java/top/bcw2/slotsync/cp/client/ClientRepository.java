@@ -49,6 +49,18 @@ public class ClientRepository {
         return count != null && count > 0;
     }
 
+    /// OAuth consent must not create a same-named namespace when this cid was
+    /// explicitly shared with the principal. Data-plane checks still enforce
+    /// the request-time grant, including client and sid-prefix restrictions.
+    public boolean existsForAuthorization(String userId, String cid) {
+        Integer count = this.jdbc.queryForObject(
+                "SELECT COUNT(*) FROM client_namespace n WHERE n.cid = ? AND (n.user_id = ? OR EXISTS ("
+                        + "SELECT 1 FROM cid_share s WHERE s.owner_id = n.user_id AND s.cid = n.cid "
+                        + "AND s.grantee_id = ?))",
+                Integer.class, cid, userId, userId);
+        return count != null && count > 0;
+    }
+
     public void insert(String userId, String cid, String policyJson) {
         Timestamp now = Timestamp.from(Instant.now());
         this.jdbc.update("INSERT INTO client_namespace (user_id, cid, cid_id, policy_json, created_at, updated_at) "

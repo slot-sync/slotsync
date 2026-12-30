@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import SharePanel from './SharePanel.svelte';
+  import { listIncomingShares, sharePermissions, type SharedCid } from '../lib/sharing.js';
   import { createClient, deleteClient, formatBytes, type ClientSummary } from '../lib/control.js';
   import { defaultPolicyJson, validatePolicy } from '../lib/policy.js';
 
@@ -15,6 +18,12 @@
   let busy = $state<string | null>(null);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
+  let sharingCid = $state<string | null>(null);
+  let incoming = $state<SharedCid[]>([]);
+
+  onMount(() => {
+    void listIncomingShares().then((items) => (incoming = items)).catch((cause) => (error = onError(cause)));
+  });
 
   function parseChecked(text: string, action: string): unknown | null {
     const check = validatePolicy(text);
@@ -124,6 +133,14 @@
                 <td>{client.slot_count}</td>
                 <td>{formatBytes(client.total_bytes)}</td>
                 <td class="row-actions">
+                  <button
+                    class="button--small button--ghost"
+                    type="button"
+                    disabled={busy !== null}
+                    onclick={() => (sharingCid = sharingCid === client.cid ? null : client.cid)}
+                  >
+                    共享
+                  </button>
                   <a class="button--small button--ghost" href={editPolicyUrl(client)}>编辑策略</a>
                   <button
                     class="button--small button--danger"
@@ -141,5 +158,36 @@
       </div>
     {/if}
   </section>
+
+  <section class="panel-card">
+    <div class="panel-card__head">
+      <h2>共享给我的空间</h2>
+      <span class="muted">{incoming.length} 项授权</span>
+    </div>
+    {#if incoming.length === 0}
+      <p class="muted">其他用户共享给你的 cid 会显示在这里。</p>
+    {:else}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>空间</th><th>Owner</th><th>范围</th><th>权限</th></tr></thead>
+          <tbody>
+            {#each incoming as share (share.id)}
+              <tr>
+                <td class="mono">{share.cid}</td>
+                <td>{share.ownerEmail}</td>
+                <td class="mono">{share.sidPrefix || '整个 cid'}{share.clientId ? ` · ${share.clientId}` : ''}</td>
+                <td>{sharePermissions(share)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">在 SDK 中用对应 cid 创建实例即可访问；同名 cid 来自多个 owner 时，再设置 ownerId 对应的 owner 选项。</p>
+    {/if}
+  </section>
+
+  {#if sharingCid}
+    <SharePanel cid={sharingCid} onClose={() => (sharingCid = null)} {onError} />
+  {/if}
 
 </div>

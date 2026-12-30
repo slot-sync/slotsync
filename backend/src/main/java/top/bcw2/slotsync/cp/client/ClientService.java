@@ -80,9 +80,9 @@ public class ClientService {
         return this.clients.listCids(userId).size();
     }
 
-    /// 供授权确认页判断是否需要按页面策略新建 cid。
+    /// 供授权确认页判断是否需要按页面策略新建 cid；共享给当前用户的 cid 也已存在。
     public boolean exists(String userId, String cid) {
-        return this.clients.exists(userId, cid);
+        return this.clients.existsForAuthorization(userId, cid);
     }
 
     public String policy(String userId, String cid) {
