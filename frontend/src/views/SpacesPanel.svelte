@@ -2,16 +2,27 @@
   import { onMount } from 'svelte';
   import SharePanel from './SharePanel.svelte';
   import { listIncomingShares, sharePermissions, type SharedCid } from '../lib/sharing.js';
-  import { createClient, deleteClient, formatBytes, type ClientSummary } from '../lib/control.js';
+  import {
+    createClient,
+    deleteClient,
+    formatBytes,
+    listClientsPage,
+    type ClientSummary,
+  } from '../lib/control.js';
+  import { PagedList } from '../lib/paged.svelte.js';
   import { defaultPolicyJson, validatePolicy } from '../lib/policy.js';
+  import LoadMore from './LoadMore.svelte';
 
   interface Props {
-    clients: ClientSummary[];
     onChanged: () => Promise<void>;
     onError: (cause: unknown) => string;
   }
 
-  let { clients, onChanged, onError }: Props = $props();
+  let { onChanged, onError }: Props = $props();
+
+  /// 空间列表按需分页加载（#53）：不再一次性 `0:total` 全量拉取。
+  const pager = new PagedList<ClientSummary>((start, end) => listClientsPage(start, end), (cause) => onError(cause));
+  const clients = $derived(pager.items);
 
   let cid = $state('');
   let policy = $state(defaultPolicyJson());
@@ -25,6 +36,7 @@
     void listIncomingShares()
       .then((items) => (incoming = items))
       .catch((cause) => (error = onError(cause)));
+    void pager.loadMore();
   });
 
   function parseChecked(text: string, action: string): unknown | null {
@@ -52,6 +64,7 @@
       await createClient(id, parsed);
       cid = '';
       notice = `空间 ${id} 已创建。`;
+      await pager.reload();
       await onChanged();
     } catch (cause) {
       error = onError(cause);
@@ -73,6 +86,7 @@
     try {
       await deleteClient(client.cid);
       notice = `空间 ${client.cid} 已删除。`;
+      await pager.reload();
       await onChanged();
     } catch (cause) {
       error = onError(cause);
@@ -113,9 +127,14 @@
   <section class="panel-card">
     <div class="panel-card__head">
       <h2>我的空间</h2>
-      <span class="muted">{clients.length} 个</span>
+      <span class="muted">{pager.total} 个</span>
     </div>
-    {#if clients.length === 0}
+    {#if pager.error}
+      <p class="message message--error" role="alert">{pager.error}</p>
+    {/if}
+    {#if clients.length === 0 && pager.loading}
+      <p class="muted">正在加载空间…</p>
+    {:else if clients.length === 0}
       <p class="muted">还没有空间，先创建一个吧。</p>
     {:else}
       <div class="table-wrap">
@@ -159,6 +178,13 @@
         </table>
       </div>
     {/if}
+    <LoadMore
+      loading={pager.loading}
+      done={pager.done}
+      loaded={pager.loaded}
+      total={pager.total}
+      onLoadMore={() => void pager.loadMore()}
+    />
   </section>
 
   <section class="panel-card">

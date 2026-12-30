@@ -1,6 +1,9 @@
 import { ApiError, requestJson } from './api.js';
+import type { Page } from './paged.svelte.js';
 
-/// 控制面列表统一先取 total，再一次性拉取全部条目（WebUI 不分页）。
+/// 全量读取只保留给**聚合视图与 cid 选择器**（概览统计、空间下拉框），它们需要完整
+/// 的 cid 集合而非逐行展示。tokens / sessions / clients / slots 四个列表页一律走
+/// `fetchRange` 按需分页（#53），不再 `0:total` 全量拉取。
 async function fetchAll<T>(path: string, key: string): Promise<T[]> {
   const first = await requestJson<Record<string, unknown>>(path);
   const total = typeof first.total === 'number' ? first.total : 0;
@@ -57,10 +60,24 @@ export interface PasskeyInfo {
   created_at: string;
 }
 
+/// 单页读取：`start:end` 左闭右开，服务端排序不变。
+async function fetchRange<T>(path: string, key: string, start: number, end: number): Promise<Page<T>> {
+  const separator = path.includes('?') ? '&' : '?';
+  const body = await requestJson<Record<string, unknown>>(`${path}${separator}start=${start}&end=${end}`);
+  const raw = body[key];
+  const items = Array.isArray(raw) ? (raw as T[]) : [];
+  const total = typeof body.total === 'number' ? body.total : items.length;
+  return { items, total };
+}
+
 const clientPath = (cid: string): string => `/cp/v1/clients/${encodeURIComponent(cid)}`;
 
 export function listClients(): Promise<ClientSummary[]> {
   return fetchAll<ClientSummary>('/cp/v1/clients', 'clients');
+}
+
+export function listClientsPage(start: number, end: number): Promise<Page<ClientSummary>> {
+  return fetchRange<ClientSummary>('/cp/v1/clients', 'clients', start, end);
 }
 
 export function createClient(cid: string, policy: unknown): Promise<void> {
@@ -92,16 +109,16 @@ export function getHeatmap(cid?: string): Promise<HeatmapDay[]> {
   return requestJson<{ days: HeatmapDay[] }>(`/cp/v1/heatmap${suffix}`).then((body) => body.days ?? []);
 }
 
-export function listTokens(): Promise<TokenInfo[]> {
-  return fetchAll<TokenInfo>('/cp/v1/tokens', 'tokens');
+export function listTokensPage(start: number, end: number): Promise<Page<TokenInfo>> {
+  return fetchRange<TokenInfo>('/cp/v1/tokens', 'tokens', start, end);
 }
 
 export function revokeToken(id: string): Promise<void> {
   return requestJson<void>(`/cp/v1/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export function listSessions(): Promise<SessionInfo[]> {
-  return fetchAll<SessionInfo>('/cp/v1/sessions', 'sessions');
+export function listSessionsPage(start: number, end: number): Promise<Page<SessionInfo>> {
+  return fetchRange<SessionInfo>('/cp/v1/sessions', 'sessions', start, end);
 }
 
 export function revokeSession(id: string): Promise<void> {

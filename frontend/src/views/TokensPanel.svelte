@@ -1,13 +1,23 @@
 <script lang="ts">
-  import { formatDateTime, revokeToken, shortId, type TokenInfo } from '../lib/control.js';
+  import { onMount } from 'svelte';
+  import { formatDateTime, listTokensPage, revokeToken, shortId, type TokenInfo } from '../lib/control.js';
+  import { PagedList } from '../lib/paged.svelte.js';
+  import LoadMore from './LoadMore.svelte';
 
   interface Props {
-    tokens: TokenInfo[];
     onChanged: () => Promise<void>;
     onError: (cause: unknown) => string;
   }
 
-  let { tokens, onChanged, onError }: Props = $props();
+  let { onChanged, onError }: Props = $props();
+
+  /// 按需分页加载（#53）：不再一次性拉取全部令牌。
+  const pager = new PagedList<TokenInfo>((start, end) => listTokensPage(start, end), (cause) => onError(cause));
+  const tokens = $derived(pager.items);
+
+  onMount(() => {
+    void pager.loadMore();
+  });
 
   let busy = $state<string | null>(null);
   let error = $state<string | null>(null);
@@ -21,6 +31,7 @@
     try {
       await revokeToken(token.id);
       notice = '令牌已撤销。';
+      await pager.reload();
       await onChanged();
     } catch (cause) {
       error = onError(cause);
@@ -40,12 +51,17 @@
   <section class="panel-card">
     <div class="panel-card__head">
       <h2>设备令牌</h2>
-      <span class="muted">{tokens.length} 个有效令牌</span>
+      <span class="muted">{pager.total} 个有效令牌</span>
     </div>
     <p class="hint">
       令牌是 SDK/设备访问数据的凭据。撤销后，对应设备需要重新授权。
     </p>
-    {#if tokens.length === 0}
+    {#if pager.error}
+      <p class="message message--error" role="alert">{pager.error}</p>
+    {/if}
+    {#if tokens.length === 0 && pager.loading}
+      <p class="muted">正在加载令牌…</p>
+    {:else if tokens.length === 0}
       <p class="muted">当前没有有效的设备令牌。</p>
     {:else}
       <div class="table-wrap">
@@ -84,5 +100,12 @@
         </table>
       </div>
     {/if}
+    <LoadMore
+      loading={pager.loading}
+      done={pager.done}
+      loaded={pager.loaded}
+      total={pager.total}
+      onLoadMore={() => void pager.loadMore()}
+    />
   </section>
 </div>

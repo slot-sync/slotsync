@@ -3,17 +3,21 @@
   import { createSlotSync } from '@slot-sync/slotsyncjs';
   import type { SlotSync } from '@slot-sync/slotsyncjs';
   import type { ClientSummary, SlotMeta } from '../lib/control.js';
-  import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
+  import { formatBytes, formatDateTime, listClients, shortId } from '../lib/control.js';
+  import { PagedList } from '../lib/paged.svelte.js';
   import { hasOAuthCallback, shouldAutoConnect } from '../lib/slots-connect.js';
+  import LoadMore from './LoadMore.svelte';
   import SlotValueEditor from './SlotValueEditor.svelte';
   import VersionHistoryPanel from './VersionHistoryPanel.svelte';
 
   interface Props {
-    clients: ClientSummary[];
     onChanged: () => Promise<void>;
   }
 
-  let { clients, onChanged }: Props = $props();
+  let { onChanged }: Props = $props();
+
+  /// 空间下拉框需要完整 cid 集合（选择器，不是槽位列表）；槽位列表本身按需分页（#53）。
+  let clients = $state<ClientSummary[]>([]);
 
   const SELECTED_KEY = 'slotsync.dashboard.cid';
   const PENDING_KEY = 'slotsync.dashboard.pendingCid';
@@ -22,7 +26,8 @@
   let connectedCid = $state<string | null>(null);
   // SDK 实例不参与深层代理（$state.raw），但模板显示版本历史时需要感知连接切换。
   let sdk: SlotSync | null = $state.raw(null);
-  let slots = $state<SlotMeta[]>([]);
+  let slotPager = $state<PagedList<SlotMeta> | null>(null);
+  const slots = $derived(slotPager?.items ?? []);
   let query = $state('');
   let busy = $state(false);
   let loadingSlots = $state(false);
@@ -48,6 +53,13 @@
   });
 
   onMount(() => {
+    void (async () => {
+      try {
+        clients = await listClients();
+      } catch (cause) {
+        error = describeSdkError(cause);
+      }
+    })();
     const pending = sessionStorage.getItem(PENDING_KEY);
     if (!shouldAutoConnect(selectedCid, pending, window.location.search)) return;
     void connect(selectedCid, hasOAuthCallback(window.location.search));
@@ -73,29 +85,35 @@
     return status === 401 || code === 'unauthorized';
   }
 
-  async function loadSlotsFor(cid: string): Promise<void> {
-    if (!sdk) return;
-    loadingSlots = true;
-    try {
-      const first = await sdk.list();
-      const all =
-        first.total > (first.slots?.length ?? 0)
-          ? await sdk.list({ start: 0, end: first.total })
-          : first;
-      if (connectedCid === cid) {
-        slots = all.slots.map((slot) => ({
+  /// 每页一个 `start:end` 区间，滚动到底或点按钮再取下一页（#53）。
+  function makeSlotPager(instance: SlotSync): PagedList<SlotMeta> {
+    return new PagedList<SlotMeta>(async (start, end) => {
+      const page = await instance.list({ start, end });
+      return {
+        total: page.total,
+        items: page.slots.map((slot) => ({
           sid: slot.sid,
           version: slot.version,
           size: slot.size,
           updated_at: slot.updated_at,
-        }));
-      }
+        })),
+      };
+    }, describeSdkError);
+  }
+
+  async function loadSlotsFor(cid: string): Promise<void> {
+    const pager = slotPager;
+    if (!sdk || !pager || connectedCid !== cid) return;
+    loadingSlots = true;
+    try {
+      await pager.reload();
+      error = pager.error;
     } catch (cause) {
       error = describeSdkError(cause);
       if (isAuthFailure(cause)) {
         sdk = null;
         connectedCid = null;
-        slots = [];
+        slotPager = null;
       }
     } finally {
       loadingSlots = false;
@@ -132,6 +150,7 @@
       }
       sdk = instance;
       connectedCid = cid;
+      slotPager = makeSlotPager(instance);
       historySid = null;
       // 回调页上的 SDK 会为了恢复 returnTo（如 ?tab=slots）整页跳转；此时必须保留
       // pending 标记，让跳转后的页面在 onMount 里自动完成连接。
@@ -312,6 +331,9 @@
         <label for="slot-search">搜索槽位</label>
         <input id="slot-search" name="slot-search" type="search" autocomplete="off" placeholder="按 sid 过滤" bind:value={query} />
       </div>
+      {#if slotPager?.error}
+        <p class="message message--error" role="alert">{slotPager.error}</p>
+      {/if}
       {#if loadingSlots}
         <p class="muted">正在加载槽位列表…</p>
       {:else if slots.length === 0}
@@ -359,6 +381,17 @@
             </tbody>
           </table>
         </div>
+      {/if}
+      {#if slotPager && !query.trim()}
+        <LoadMore
+          loading={slotPager.loading}
+          done={slotPager.done}
+          loaded={slotPager.loaded}
+          total={slotPager.total}
+          onLoadMore={() => void slotPager?.loadMore()}
+        />
+      {:else if query.trim()}
+        <p class="hint">过滤仅作用于已加载的 {slots.length} 条槽位。</p>
       {/if}
     </section>
 
