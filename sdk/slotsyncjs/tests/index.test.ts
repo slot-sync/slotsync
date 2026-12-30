@@ -95,7 +95,9 @@ describe('createSlotSync environment and option validation', () => {
 
     expect(error).toBeInstanceOf(SlotSyncError);
     expect(error.code).toBe('unsupported_environment');
-    expect(error.message).toBe('slotsyncjs requires a browser environment.');
+    expect(error.message).toBe(
+      'The browser entry needs window, document and IndexedDB; use @slot-sync/slotsyncjs/node on non-browser runtimes.',
+    );
   });
 
   it.each<[string, Partial<SlotSyncOptions>, string]>([
@@ -435,5 +437,74 @@ describe('public facade exports', () => {
     ).toBeLessThan(0);
     expect(DEFAULT_POLICY.v).toBe(1);
     expect(DEFAULT_POLICY.retention.top).toBe(5);
+  });
+});
+
+describe('createSlotSync construction-time policy validation (#22)', () => {
+  function makeOAuthClient(policy: unknown): () => unknown {
+    return () =>
+      createSlotSync({
+        redirectUri: 'https://app.test/cb',
+        cid: 'cid',
+        policy: policy as unknown as SlotSyncOptions['policy'],
+      });
+  }
+
+  it('throws a native TypeError naming the failing field for a plain-JS caller', () => {
+    installBrowser();
+    const build = makeOAuthClient({ retention: { top: 'five' } });
+
+    expect(build).toThrow(TypeError);
+    expect(build).toThrow(/policy\.retention\.top/);
+    expect(build).not.toThrow(SlotSyncError);
+  });
+
+  it('accepts a partial policy: the merged result is validated, not the input', () => {
+    installBrowser();
+    // `mergePolicy` completes the missing retention fields from the defaults,
+    // so the merged policy the server would receive is complete.
+    expect(makeOAuthClient({ v: 1, retention: { window: '1w' } })).not.toThrow();
+  });
+
+  it('rejects a field explicitly nulled by the caller', () => {
+    installBrowser();
+    expect(makeOAuthClient({ retention: { min_age: null } })).toThrow(
+      /policy\.retention\.min_age/,
+    );
+  });
+
+  it('rejects an invalid window before any redirect happens', () => {
+    installBrowser();
+    expect(makeOAuthClient({ retention: { window: 'soon' } })).toThrow(
+      /policy\.retention\.window/,
+    );
+  });
+
+  it('accepts an unknown positive-integer spec version', () => {
+    installBrowser();
+    expect(makeOAuthClient({ v: 2, retention: {} })).not.toThrow();
+  });
+
+  it('skips validation in injected-token mode', () => {
+    installBrowser();
+    expect(() =>
+      createSlotSync({
+        redirectUri: 'https://app.test/cb',
+        cid: 'cid',
+        accessToken: 'token',
+        policy: { retention: { top: 'five' } } as unknown as SlotSyncOptions['policy'],
+      }),
+    ).not.toThrow();
+  });
+
+  it('passes policy.get() responses through unvalidated', async () => {
+    installBrowser();
+    const serverPolicy = { v: 7, retention: { unexpected: 'shape' } };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(serverPolicy)),
+    );
+
+    await expect(makeClient().policy.get()).resolves.toEqual(serverPolicy);
   });
 });

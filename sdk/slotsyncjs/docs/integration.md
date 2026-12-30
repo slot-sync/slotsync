@@ -267,3 +267,7 @@ await sync.deleteConditional(
 - 回调抛 `ConvergedError` 表示「已收敛」：`putConditional` / `deleteConditional` 正常返回，不写不删；抛其他错误则原样中止。
 - `412` 冲突重试没有次数上限，由回调通过 `attempts` 或 `ConvergedError` 停止；`429`/网络失败会在内部按 `RetryOptions` 重试，`attempts` 不变。
 - 回调参数与返回值里没有 version，应用无需（也不能）自行拼接 ETag。
+
+## Node.js / CLI
+
+非浏览器运行时、可选持久化与 loopback OAuth 的接入方式见 [node.md](./node.md)。

@@ -3,16 +3,21 @@
   import { createSlotSync } from '@slot-sync/slotsyncjs';
   import type { SlotSync } from '@slot-sync/slotsyncjs';
   import type { ClientSummary, SlotMeta } from '../lib/control.js';
-  import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
+  import { formatBytes, formatDateTime, listClients, shortId } from '../lib/control.js';
+  import { PagedList } from '../lib/paged.svelte.js';
   import { hasOAuthCallback, shouldAutoConnect } from '../lib/slots-connect.js';
+  import LoadMore from './LoadMore.svelte';
+  import SlotValueEditor from './SlotValueEditor.svelte';
   import VersionHistoryPanel from './VersionHistoryPanel.svelte';
 
   interface Props {
-    clients: ClientSummary[];
     onChanged: () => Promise<void>;
   }
 
-  let { clients, onChanged }: Props = $props();
+  let { onChanged }: Props = $props();
+
+  /// 空间下拉框需要完整 cid 集合（选择器，不是槽位列表）；槽位列表本身按需分页（#53）。
+  let clients = $state<ClientSummary[]>([]);
 
   const SELECTED_KEY = 'slotsync.dashboard.cid';
   const PENDING_KEY = 'slotsync.dashboard.pendingCid';
@@ -21,7 +26,8 @@
   let connectedCid = $state<string | null>(null);
   // SDK 实例不参与深层代理（$state.raw），但模板显示版本历史时需要感知连接切换。
   let sdk: SlotSync | null = $state.raw(null);
-  let slots = $state<SlotMeta[]>([]);
+  let slotPager = $state<PagedList<SlotMeta> | null>(null);
+  const slots = $derived(slotPager?.items ?? []);
   let query = $state('');
   let busy = $state(false);
   let loadingSlots = $state(false);
@@ -31,8 +37,7 @@
   let editing = $state(false);
   let creating = $state(false);
   let editSid = $state('');
-  let editValue = $state('');
-  let encoding = $state<'text' | 'base64'>('text');
+  let editBytes = $state<Uint8Array | null>(null);
   let historySid = $state<string | null>(null);
 
   const isConnected = $derived(connectedCid !== null && connectedCid === selectedCid);
@@ -48,23 +53,17 @@
   });
 
   onMount(() => {
+    void (async () => {
+      try {
+        clients = await listClients();
+      } catch (cause) {
+        error = describeSdkError(cause);
+      }
+    })();
     const pending = sessionStorage.getItem(PENDING_KEY);
     if (!shouldAutoConnect(selectedCid, pending, window.location.search)) return;
     void connect(selectedCid, hasOAuthCallback(window.location.search));
   });
-
-  function bytesToBase64(bytes: Uint8Array): string {
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return btoa(binary);
-  }
-
-  function base64ToBytes(value: string): Uint8Array {
-    const binary = atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-  }
 
   function describeSdkError(cause: unknown): string {
     const message = cause instanceof Error ? cause.message : '';
@@ -86,29 +85,35 @@
     return status === 401 || code === 'unauthorized';
   }
 
-  async function loadSlotsFor(cid: string): Promise<void> {
-    if (!sdk) return;
-    loadingSlots = true;
-    try {
-      const first = await sdk.list();
-      const all =
-        first.total > (first.slots?.length ?? 0)
-          ? await sdk.list({ start: 0, end: first.total })
-          : first;
-      if (connectedCid === cid) {
-        slots = all.slots.map((slot) => ({
+  /// 每页一个 `start:end` 区间，滚动到底或点按钮再取下一页（#53）。
+  function makeSlotPager(instance: SlotSync): PagedList<SlotMeta> {
+    return new PagedList<SlotMeta>(async (start, end) => {
+      const page = await instance.list({ start, end });
+      return {
+        total: page.total,
+        items: page.slots.map((slot) => ({
           sid: slot.sid,
           version: slot.version,
           size: slot.size,
           updated_at: slot.updated_at,
-        }));
-      }
+        })),
+      };
+    }, describeSdkError);
+  }
+
+  async function loadSlotsFor(cid: string): Promise<void> {
+    const pager = slotPager;
+    if (!sdk || !pager || connectedCid !== cid) return;
+    loadingSlots = true;
+    try {
+      await pager.reload();
+      error = pager.error;
     } catch (cause) {
       error = describeSdkError(cause);
       if (isAuthFailure(cause)) {
         sdk = null;
         connectedCid = null;
-        slots = [];
+        slotPager = null;
       }
     } finally {
       loadingSlots = false;
@@ -145,6 +150,7 @@
       }
       sdk = instance;
       connectedCid = cid;
+      slotPager = makeSlotPager(instance);
       historySid = null;
       // 回调页上的 SDK 会为了恢复 returnTo（如 ?tab=slots）整页跳转；此时必须保留
       // pending 标记，让跳转后的页面在 onMount 里自动完成连接。
@@ -190,8 +196,7 @@
     creating = true;
     editing = true;
     editSid = '';
-    editValue = '';
-    encoding = 'text';
+    editBytes = new Uint8Array();
   }
 
   async function startEdit(slot: SlotMeta): Promise<void> {
@@ -200,22 +205,12 @@
     notice = null;
     busy = true;
     try {
+      // 值是不透明字节：交给值编辑器自行决定文本/Hex/Base64 视图（#49）。
       const bytes = await sdk.get(slot.sid);
       creating = false;
       editing = true;
       editSid = slot.sid;
-      if (!bytes) {
-        editValue = '';
-        encoding = 'text';
-        return;
-      }
-      try {
-        editValue = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        encoding = 'text';
-      } catch {
-        editValue = bytesToBase64(bytes);
-        encoding = 'base64';
-      }
+      editBytes = bytes;
     } catch (cause) {
       error = describeSdkError(cause);
     } finally {
@@ -227,40 +222,17 @@
     editing = false;
     creating = false;
     editSid = '';
-    editValue = '';
-    encoding = 'text';
+    editBytes = null;
   }
 
-  function valueToSave(): Uint8Array | string {
-    if (encoding === 'base64') {
-      const compact = editValue.replace(/\s+/g, '');
-      if (compact.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) {
-        throw new Error('Base64 内容不合法。');
-      }
-      try {
-        return base64ToBytes(compact);
-      } catch {
-        throw new Error('Base64 内容不合法。');
-      }
-    }
-    return editValue;
-  }
-
-  async function saveSlot(): Promise<void> {
+  async function saveSlot(value: string | Uint8Array): Promise<void> {
     if (!sdk || !connectedCid) return;
     error = null;
     notice = null;
     const sid = editSid.trim();
     if (!sid) {
       error = '请填写槽位 ID（sid）。';
-      return;
-    }
-    let value: Uint8Array | string;
-    try {
-      value = valueToSave();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : '槽位内容不合法。';
-      return;
+      throw new Error('请填写槽位 ID（sid）。');
     }
     busy = true;
     const cid = connectedCid;
@@ -272,6 +244,7 @@
       if (!error) await onChanged();
     } catch (cause) {
       error = describeSdkError(cause);
+      throw cause;
     } finally {
       busy = false;
     }
@@ -358,6 +331,9 @@
         <label for="slot-search">搜索槽位</label>
         <input id="slot-search" name="slot-search" type="search" autocomplete="off" placeholder="按 sid 过滤" bind:value={query} />
       </div>
+      {#if slotPager?.error}
+        <p class="message message--error" role="alert">{slotPager.error}</p>
+      {/if}
       {#if loadingSlots}
         <p class="muted">正在加载槽位列表…</p>
       {:else if slots.length === 0}
@@ -406,6 +382,17 @@
           </table>
         </div>
       {/if}
+      {#if slotPager && !query.trim()}
+        <LoadMore
+          loading={slotPager.loading}
+          done={slotPager.done}
+          loaded={slotPager.loaded}
+          total={slotPager.total}
+          onLoadMore={() => void slotPager?.loadMore()}
+        />
+      {:else if query.trim()}
+        <p class="hint">过滤仅作用于已加载的 {slots.length} 条槽位。</p>
+      {/if}
     </section>
 
     {#if sdk && connectedCid && historySid}
@@ -432,24 +419,8 @@
           </div>
         {/if}
         <div class="field">
-          <label for="slot-value">槽位内容</label>
-          <textarea id="slot-value" name="value" rows="10" spellcheck="false" bind:value={editValue}></textarea>
-          <p class="hint">默认按 UTF-8 文本读写；二进制内容可切换为 Base64 输入。</p>
-        </div>
-        <div class="field">
-          <label for="slot-encoding">内容编码</label>
-          <select id="slot-encoding" name="encoding" bind:value={encoding}>
-            <option value="text">文本（UTF-8）</option>
-            <option value="base64">Base64</option>
-          </select>
-        </div>
-        <div class="row-actions">
-          <button class="button--primary button--inline" type="button" disabled={busy} onclick={saveSlot}>
-            {busy ? '保存中…' : '保存槽位'}
-          </button>
-          <button class="button--ghost button--inline" type="button" disabled={busy} onclick={cancelEdit}>
-            取消
-          </button>
+          <span class="field__label">槽位内容</span>
+          <SlotValueEditor bytes={editBytes} saving={busy} saveLabel="保存槽位" onSave={saveSlot} onCancel={cancelEdit} />
         </div>
       </section>
     {/if}

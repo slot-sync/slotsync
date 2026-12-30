@@ -3,6 +3,7 @@
   import type { SlotSync } from '@slot-sync/slotsyncjs';
   import { ApiError } from '../lib/api.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
+  import SlotValueEditor from './SlotValueEditor.svelte';
   import {
     deleteSlotVersion,
     describeVersionError,
@@ -43,8 +44,13 @@
   let confirmState = $state<{ kind: 'restore' | 'delete'; entry: SlotVersion } | null>(null);
   let starPatches = $state<number[] | null>(null);
   let loadingStar = $state(false);
+  // 版本内容预览（#49）：按版本读取原始字节，复用值编辑器只读视图。
+  let previewVersion = $state<number | null>(null);
+  let previewBytes = $state<Uint8Array | null>(null);
+  let previewLoading = $state(false);
 
   // 递增令牌丢弃过期响应（例如刷新或快速开关弹窗后到达的旧请求）。
+
   let loadToken = 0;
   let starToken = 0;
 
@@ -167,6 +173,27 @@
   async function reloadAfterChange(): Promise<void> {
     await loadInitial();
     await onChanged();
+  }
+
+  async function togglePreview(entry: SlotVersion): Promise<void> {
+    if (previewVersion === entry.version) {
+      previewVersion = null;
+      previewBytes = null;
+      return;
+    }
+    if (!entry.content_available || previewLoading) return;
+    error = null;
+    previewVersion = entry.version;
+    previewBytes = null;
+    previewLoading = true;
+    try {
+      previewBytes = await getSlotVersionValue(cid, sid, entry.version);
+    } catch (cause) {
+      error = describeVersionError(cause);
+      previewVersion = null;
+    } finally {
+      previewLoading = false;
+    }
   }
 
   function openRestoreConfirm(entry: SlotVersion): void {
@@ -397,6 +424,19 @@
                   <button
                     class="button--small button--ghost version-btn--restore"
                     type="button"
+                    disabled={busy || loading || previewLoading}
+                    aria-pressed={previewVersion === entry.version}
+                    onclick={() => togglePreview(entry)}
+                  >
+                    {previewLoading && previewVersion === entry.version
+                      ? '读取中…'
+                      : previewVersion === entry.version
+                        ? '收起内容'
+                        : '查看内容'}
+                  </button>
+                  <button
+                    class="button--small button--ghost"
+                    type="button"
                     disabled={busy || loading}
                     onclick={() => openRestoreConfirm(entry)}
                   >
@@ -430,12 +470,25 @@
                 <span class="version-meta__label">incarnation</span>
                 <span class="version-meta__value mono">#{entry.incarnation}</span>
               </div>
+              {#if entry.actor_id}
+                <div class="version-meta__item">
+                  <span class="version-meta__label">写入者</span>
+                  <span class="version-meta__value mono">{entry.actor_id}</span>
+                </div>
+              {/if}
+              {#if entry.sha256}
+                <div class="version-meta__item">
+                  <span class="version-meta__label">SHA-256</span>
+                  <span class="version-meta__value mono" title={entry.sha256}>{entry.sha256.slice(0, 16)}…</span>
+                </div>
+              {/if}
             </div>
-
             {#if !entry.content_available}
               <p class="version-reclaimed-note">
                 该版本内容已按保留策略回收（预期状态，仅保留元数据），不可恢复。
               </p>
+            {:else if previewVersion === entry.version && previewBytes}
+              <SlotValueEditor bytes={previewBytes} readonly />
             {/if}
           </article>
         </li>

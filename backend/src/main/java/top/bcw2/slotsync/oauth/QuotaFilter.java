@@ -39,16 +39,24 @@ public class QuotaFilter extends OncePerRequestFilter {
 
     private final QuotaLimits limits;
 
+    private final top.bcw2.slotsync.dp.SharingAccessService sharingAccess;
+
     public QuotaFilter(QuotaProperties properties, UserByteUsage userByteUsage, ObjectMapper objectMapper) {
         this(properties, userByteUsage, objectMapper, QuotaLimits.fixed(properties));
     }
 
     public QuotaFilter(QuotaProperties properties, UserByteUsage userByteUsage, ObjectMapper objectMapper,
             QuotaLimits limits) {
+        this(properties, userByteUsage, objectMapper, limits, null);
+    }
+
+    public QuotaFilter(QuotaProperties properties, UserByteUsage userByteUsage, ObjectMapper objectMapper,
+            QuotaLimits limits, top.bcw2.slotsync.dp.SharingAccessService sharingAccess) {
         this.properties = properties;
         this.userByteUsage = userByteUsage;
         this.objectMapper = objectMapper;
         this.limits = limits;
+        this.sharingAccess = sharingAccess;
     }
 
     @Override
@@ -68,18 +76,20 @@ public class QuotaFilter extends OncePerRequestFilter {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication != null && authentication.isAuthenticated()
                 && !(authentication instanceof AnonymousAuthenticationToken)) {
-            long used = this.userByteUsage.usedBytes(authentication.getName());
-            long maxUserBytes = this.limits.maxUserBytes(authentication.getName());
+            String cid = cidOf(RateLimitFilter.path(request));
+            String owner = cid == null || this.sharingAccess == null
+                    ? authentication.getName() : this.sharingAccess.quotaOwner(cid);
+            long used = this.userByteUsage.usedBytes(owner);
+            long maxUserBytes = this.limits.maxUserBytes(owner);
             // 写成减法比较，避免 used + body 溢出（used 可能是很大的累计值）。
             if (body.length > maxUserBytes || used > maxUserBytes - body.length) {
                 OAuthErrorWriter.write(response, objectMapper, 507, "quota_exceeded",
                         "用户总字节配额不足（上限 " + maxUserBytes + " 字节）");
                 return;
             }
-            String cid = cidOf(RateLimitFilter.path(request));
             if (cid != null) {
-                long usedCid = this.userByteUsage.usedCidBytes(authentication.getName(), cid);
-                long maxCidBytes = this.limits.maxCidBytes(authentication.getName(), cid);
+                long usedCid = this.userByteUsage.usedCidBytes(owner, cid);
+                long maxCidBytes = this.limits.maxCidBytes(owner, cid);
                 if (body.length > maxCidBytes || usedCid > maxCidBytes - body.length) {
                     OAuthErrorWriter.write(response, objectMapper, 507, "quota_exceeded",
                             "cid 字节配额不足（上限 " + maxCidBytes + " 字节）");

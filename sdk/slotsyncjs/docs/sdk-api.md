@@ -10,6 +10,7 @@ createSlotSync({
   clientId?,           // 可选：预注册 client_id；传入时原样使用，不触发动态注册
   redirectUri,         // 应用自选的回调页 URL；https（loopback 可用 http），SDK 不约定路径
   cid,                 // client namespace，应用唯一 id（实例单 cid）
+  owner?,              // 共享 cid 的 owner 用户 id；仅在多个 owner 共享同名 cid 时用于消歧
   policy?,             // 应用策略配置，与 SDK 内置默认值合并（section 浅合并，数组整体替换）；
                        // 合并产物经 authorize policy 扩展参数发给 WebUI 确认页，用户确认后生效
   pollInterval?,       // 重连退避基准（毫秒），默认 30000；不再用于整轮列表对账
@@ -20,6 +21,7 @@ createSlotSync({
 })
 ```
 
+- **构造时策略校验**：合并后的完整策略在 `createSlotSync()` 内同步校验一次（#22）。非法策略立刻抛**原生 `TypeError`**（不属于 `SlotSyncError` 层次），消息含失败字段路径（如 `policy.retention.top`），而不是等浏览器跳到 WebUI 确认页后变成一个不透明的 `400`。校验口径与 `policy-spec-v1.md` §3 对齐：`v` 必须为正整数；已知 `v=1` 逐字段校验（`window` 为合法 duration、`min_age`/`top` 为整数、`rank` 为 `age|recency`、两个开关为布尔）；**未知 `v` 只校验外层形态**（`v` 正整数 + `retention` 为对象），不臆测未来字段。不做规范未定义的范围检查（`top`/`min_age` 符号、非零 `window`），不拒绝额外字段，因此 SDK 不会拒掉服务端能接受的策略。校验的是**合并产物**：缺省字段由 SDK 默认值补齐后再校验，所以只传部分 `retention` 是合法的。**token 注入模式跳过校验**（该模式不下发 `policy` 参数）；`policy.get()` 的响应原样透传，不校验。
 - `clientId` 缺省时使用 RFC 7591 动态注册：首次 `auth.login()` 前向 `POST {gatewayUrl}/oauth2/register` 提交 `redirect_uris: [redirectUri]`、scope 模板 `client:{cid}:read client:{cid}:write`、`token_endpoint_auth_method: "none"`、`grant_types: ["authorization_code", "refresh_token"]`、`response_types: ["code"]`；返回的 `client_id` 持久化到 localStorage 并在后续 authorize、换 token、refresh 中复用。注册结果按「网关 origin + cid + redirectUri」隔离，不同应用（不同 cid）各自注册；同一应用的所有终端用户使用同一个应用指定的 cid。并发 `login()` 共享同一次注册请求。
 - 接入步骤与完整可运行示例见 [integration.md](./integration.md)。
 
@@ -48,6 +50,11 @@ delete(sid): Promise<void>
 list(range?: { start: number, end: number }): Promise<{ slots: SlotMeta[], total: number }>
                        // start:end 分页，左闭右开 [start, end)，按 sid 字典序升序；
                        // 缺省 range 只返回 total（slots 为空）
+verify(sid, expectedSha256?): Promise<IntegrityResult>
+                       // 网络读取当前值，校验服务端摘要，并与可选的已知正确摘要比对
+verifyAll(): Promise<IntegrityResult[]>  // 对当前 cid 的全部 slot 逐条验证
+integrity(sid, version?): Promise<IntegrityMetadata>
+                       // 当前或指定历史版本的 SHA-256、大小、版本与实际写入者
 
 putConditional(
   sid,
@@ -77,6 +84,7 @@ interface SlotMeta {
 }
 ```
 
+- **sid 输入契约**：sid 必须是 **1–128 个 ASCII 字符**，匹配 **`[A-Za-z0-9._-]`**。不允许 `/`、`?`、`#`、`%`、空白、控制字符或非 ASCII 字符；`isSid()`、`SID_PATTERN`、`SID_MAX_LENGTH` 可供应用在表单/持久化前复用。`get` / `getSWR` / `put` / `delete` / `putConditional` / `deleteConditional` / `subscribe` 都在读缓存、调用应用回调或发网络请求前校验；非法输入抛 `SlotSyncError`，`code: 'invalid_sid'`，消息包含该 sid 与规则。`subscribe` 同步抛出，数据方法返回 rejected Promise。
 - 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.(version, incarnation)` 供应用自行对账/展示。**版本比较必须用 `(incarnation, version)` 元组**：删除后重建的 slot 版本从 1 重新开始。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
 - **`get` 是 pass-through 读取**：调用时向网关读取当前值，网络可达时返回服务端当前字节（304 时复用与其同版本的缓存字节）；服务端当前无此 slot 时返回 `null`。成功读到的新版本会更新缓存并按版本变化通知订阅者。`get` 不把旧值当成功结果返回：只有发生 `NetworkError`（离线/请求未能到达服务端）时才回退到本地最近一次缓存值；没有缓存则原样抛出 `NetworkError`。401/403/429/5xx、`CidDeletedError` 等其他错误绝不由缓存掩盖，缓存也从不用于写路径。
 - **`getSWR` 是唯一的 stale-while-revalidate 读取**：有缓存时立即返回该值（不等待网络），同时在后台刷新、失败静默保留缓存，新值经 `subscribe` 分发；因此它可能返回旧值，应用需要自行接受这一点。没有缓存时行为与 `get` 相同（等网络）。其他读写 API 均不提供 stale 返回值，缓存只是不影响契约的内部优化。
@@ -193,3 +201,35 @@ on('offline' | 'online' | 'scope-denied' | 'cid-deleted' | 'auth-expired', cb)
   - 后续新增错误种类 = 新增子类，不破坏已有 `instanceof` 分流。
 - `ConvergedError`（`slotsyncjs` 导出）：**不是 SDK 错误**，而是回调里的控制流信号，继承 `Error`；从 `merge` / `predicate` 抛出表示「已收敛，不写不删」，`putConditional` / `deleteConditional` 正常 resolve。
 - 条件写/删的 `412 precondition_failed` 由 SDK 内部循环吸收，不会以错误形式暴露；若应用直接使用 HTTP 客户端调用数据面，则需要自行处理 `412`。
+
+## 9. 跨用户共享与完整性
+
+接收者使用 owner 授予的 cid 正常创建 SDK 实例，沿用既有 `get` / `list` / `putConditional` / `deleteConditional` / `subscribe` API：
+
+```ts
+const shared = createSlotSync({ redirectUri, cid: 'team-docs' });
+await shared.auth.login();
+await shared.get('public/readme');
+
+// 多个 owner 共享了同名 cid 时按 GET /dp/v1/shared 的 ownerId 消歧：
+const specific = createSlotSync({ redirectUri, cid: 'team-docs', owner: 'owner-user-id' });
+```
+
+owner 通过同一实例管理授权；WebUI「我的空间 → 共享」提供等价操作：
+
+```ts
+await specific.sharing.grant({ email: 'reader@example.com', read: true });
+await specific.sharing.grant({ email: 'editor@example.com', sidPrefix: 'public/', write: true });
+await specific.sharing.list();
+await specific.sharing.audit();
+await specific.sharing.revoke(shareId);
+await specific.sharing.sharedWithMe();
+```
+
+- `write` / `delete` 隐含 `read`；`read` 包含直读、列表、条件读、历史和变更流；`delete` 只包含 slot 删除。策略修改、共享设置、版本删除与整个 cid 删除始终 owner-only。
+- 撤销在服务端按请求重新查授权，下一次请求立即拒绝；已打开的变更流在下一次 heartbeat 收到 `fatal: access_revoked` 并关闭。
+- 前缀授权同时约束直读、写入、删除、列表和变更流，不能只靠前端隐藏其它 sid。
+- owner 选项会进入缓存与 token 的存储作用域，防止同名 cid 串用本地数据。
+- 存储字节配额记 owner；速率限制仍记实际操作者。跨用户写入和删除记录 actor、owner、cid、sid 与版本。
+
+完整性使用普通 **SHA-256** 摘要，目标是发现损坏、截断和服务端返回元数据不一致。`verify` 总是发网络请求，不用缓存伪造验证结果；`verifyAll` 对当前版本逐个下载验证；`integrity` 可读取指定历史版本的元数据。摘要不带服务端签名，**不能抵御已经控制服务端并可同时修改内容与摘要的攻击者**。旧数据无需回填：读取时按需计算。

@@ -2,6 +2,7 @@ export interface ClientStorageScopeOptions {
   baseUrl: string;
   clientId?: string;
   cid: string;
+  owner?: string;
   redirectUri: string;
 }
 
@@ -15,13 +16,14 @@ export interface ClientStorageScopeOptions {
  * before and after the registration round-trip.
  */
 export function clientStorageScope(options: ClientStorageScopeOptions): string {
+  const owner = options.owner ? `.${encodeURIComponent(options.owner)}` : '';
   if (options.clientId !== undefined) {
-    return `${encodeURIComponent(options.clientId)}.${encodeURIComponent(options.cid)}`;
+    return `${encodeURIComponent(options.clientId)}.${encodeURIComponent(options.cid)}${owner}`;
   }
   return [
     'dynamic',
     encodeURIComponent(options.baseUrl),
     encodeURIComponent(options.cid),
     encodeURIComponent(options.redirectUri),
-  ].join(':');
+  ].join(':') + owner;
 }

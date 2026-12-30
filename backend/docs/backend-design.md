@@ -44,7 +44,7 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 
 - **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪；删除后读路径立即不可见**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）；**用户 DELETE slot 立即 retire 当前 incarnation**，读路径看不到，数据行由 liveness GC 异步回收；DELETE cid/账号同样由 GC 按身份回收。
 - **判据**：一个版本「活得越久」越可能是对的；很快被改掉的多半有问题，长期留存价值低。
-- **保留规则按策略 spec v1 执行**（字段与执行语义以 `api-reference/policy-spec-v1.md` 为准，本文不复述）：每轮扫描选中即 checkpoint，GC 对 checkpoint 内容的行为按 `expire_checkpoint` 分类。**已知脆弱点**：纯时长规则会把「错但没人改」的值焊死成 checkpoint；多端 ack 确认是后续可讨论的补救路径（当前不做，设计取舍）。
+- **保留规则按策略 spec v1 执行**（字段与执行语义以 `api-reference/policy-spec-v1.md` 为准，本文不复述）：每轮扫描选中即 checkpoint，GC 对 checkpoint 内容的行为按 `expire_checkpoint` 分类。**已知脆弱点**：纯时长规则会把「错但没人改」的值焊死成 checkpoint；补救载体已定：多端 ack 晋升准则见 `api-reference/policy-spec-v2.md`（#34，执行未落地，v1 继续执行）。
 - **GC 保守起步，别太激进**：默认参数取保守值（SDK 侧），稀疏化逐步放开；分级参数化可借鉴 GFS 轮转 / S3 lifecycle。
 - **扫描调度（已实现：cron + 懒扫描）**：周期归服务端 yaml 配置（`slotsync.gc.retention-interval-ms`，默认 1h；不在管理员面板的运行时设置项内）；策略窗口短于 cron 周期时，数据面写入按 window 节流做懒扫描补算，长于时直接用 cron 结果。
 - **结构（已实现，issue #17/#18）**：每个 incarnation 以最新 checkpoint 为参考字典，新版本压成 zstd delta（压不动就存全量），星形深度恒 1；checkpoint 晋升前先物化依赖 delta，保证任何 delta 的参考都是全量；读取返回全量，数据面 `/patch` 可转发存储的 delta 由 SDK 解包，`/checkpoint` 取字典。活链 diff（深度 > 1）不采用（设计取舍：读放大随深度指数增长，见问题 #17/#18 讨论）。
@@ -76,12 +76,79 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 - **配额**：写路径字节数校验（按**实际接收到的字节数**计，chunked 传输同样计入，不信任 `Content-Length`），单 slot 上限超限 `413`；用户总字节配额与 cid 字节配额超限 `507`；限流 `429` 带 `Retry-After`。单对象、用户总量、cid 总量上限均可由管理员在运行时修改（见下）；已用量为数据面派生值（`slot_version` 未回收行 `size` 之和，可全量重算）。配额判定只发生在数据面写路径（`/dp/v1/clients/**`），按单对象 → 用户总配额 → cid 配额的顺序检查；控制面端点不产生 `413`/`507`。
 - **管理员面板（已落地）**：首个注册用户即实例管理员（已有账号的升级实例由迁移提升最早注册者），管理员可授予/撤销其他用户管理员身份，但不能撤销或删除最后一个管理员。WebUI 管理员面板可查看全部用户与 cid、设置用户总配额与逐用户/逐 cid 上限、修改实例级配额上限（`quota.max-object-bytes`、`quota.max-user-bytes`、`quota.max-cid-bytes`，优先于 yaml 默认值）、对全部用户或指定用户执行配额校准并查看结果。校准只从数据面数据库重算 `slot_version` 的实际存储字节（含已删除但未回收的数据），不触发 GC、不改覆盖值；结果是真实占用的上界，GC 收敛后才精确。管理员端点走控制面且消耗控制面限流预算；它与仅依赖 `X-Operator-Token` 的运维锁定解锁端点不是同一套权限。
 
+### 4.1 CSRF 防护口径与端点分类规则
+
+网关按固定 `@Order` 挂载 4 条 `SecurityFilterChain`（`FilterChainProxy` 命中首条即止），CSRF 保护按**凭据传递形态与表单可达性**分层生效，而不是全链统一开关。本节以当前落地实现为权威口径；此前 `oauth.md` §4 将 `cp` 链误记为统一启用 `CsrfTokens.requestHandler()`、`control-plane-v1.md` §1 将 CSRF 状态误记为存于 `HttpSession`，均属于**文档滞后于实现**，本次由文档向实际实现对齐（不改代码）。跨域部署下的 CSRF 重评仍留待 [deployment/cross-origin.md](deployment/cross-origin.md)。
+
+#### 实际交付矩阵（按安全链）
+
+| 顺序 | 安全链（代码位置） | 匹配路径 | 认证凭据 | CORS | CSRF 配置 | 端点生效情况 |
+|---|---|---|---|---|---|---|
+| 0 | SAS 授权服务器链（`OAuthServerConfiguration.authorizationServerSecurityFilterChain`） | SAS 端点 + `/oauth2/consent` + `POST /oauth2/register` | 混合：授权确认/授权提交走 Cookie 会话（`SLOTSYNC_SESSION` + `HttpSession`）；协议端点走请求体 / Bearer / 匿名 | 开（`/oauth2/**`，`allowedOrigins=*`，`allowCredentials=false`） | **启用**：`CookieCsrfTokenRepository.withHttpOnlyFalse()`（`XSRF-TOKEN` Cookie，多实例共享）+ `CsrfTokens.requestHandler()`（`XorCsrfTokenRequestAttributeHandler`，头 `X-CSRF-TOKEN` 优先、表单 `_csrf` 次之），显式豁免 6 个端点 | **必须带令牌**：`POST /oauth2/authorize`、`POST /oauth2/consent`（表单与 JSON 两条路径均受 `CsrfFilter` 保护）。<br/>**安全方法不受影响**：`GET /oauth2/authorize`、`GET /oauth2/consent`、`GET /.well-known/*`、`GET /oauth2/jwks`、`GET /userinfo`、`GET /connect/logout`。<br/>**显式豁免（`csrfExemptEndpoints()`）**：`POST /oauth2/token`、`POST /oauth2/revoke`、`POST /oauth2/introspect`、`POST /userinfo`、`POST /connect/logout`、`POST /oauth2/register` |
+| 1 | 数据面链（`SecurityConfig.dpSecurityFilterChain`） | `/dp/**` | 无状态 Bearer Token（`Authorization: Bearer`），`SessionCreationPolicy.STATELESS` | 开（`/dp/**`，`allowedOrigins=*`，`allowCredentials=false`） | **禁用**（`.csrf(c -> c.disable())`） | 全部 `/dp/**` 不校验 CSRF 令牌 |
+| 2 | 控制面链（`SecurityConfig.cpSecurityFilterChain`） | `/cp/**` | Cookie 会话（`SLOTSYNC_SESSION`）；`/cp/v1/management/**` 为 `X-Operator-Token` 头；登录/注册/验证/重置/passkey 登录为匿名 | **不开**（同源 WebUI，未调用 `.cors()`，也不在 `CorsConfigurationSource` 注册范围） | **禁用**（`.csrf(c -> c.disable())`） | 全部 `/cp/**` 不校验 CSRF 令牌 |
+| 3 | 默认 / WebUI 兜底链（`SecurityConfig.defaultSecurityFilterChain`） | 其余路径（`/`、`/login`、`/register`、静态资源、`/actuator/health` 等） | `permitAll()` + `formLogin("/login")` | 不开 | **启用**：与链 0 同款 `CookieCsrfTokenRepository.withHttpOnlyFalse()` + `CsrfTokens.requestHandler()` | **必须带令牌**：`POST /login`（服务端兜底表单登录）、`POST /logout`（框架默认登出）。`GET` 静态资源与页面不受影响 |
+
+#### 新端点分类规则（仅凭本文档可判定）
+
+新增或调整一个写端点（`POST` / `PUT` / `PATCH` / `DELETE`）时，按以下顺序分类：
+
+1. **是否接受浏览器表单提交（`application/x-www-form-urlencoded` / `multipart/form-data`），或参与跨页/浏览器跳转的 OAuth 授权流程且依赖 Cookie 会话？**
+   - 是 → **必须挂在启用 CSRF 的链（链 0 或链 3）且不得加入豁免列表**，强制校验 `X-CSRF-TOKEN` / `_csrf`。
+2. **是否不读取任何浏览器自动附带的凭据（无 Cookie 会话，仅认 `Authorization: Bearer`、自定义头 `X-Operator-Token` 或请求体凭据/无凭据）？**
+   - 是 → **无需 CSRF 令牌**（数据面落链 1；SAS 协议端点落链 0 并显式加入 `csrfExemptEndpoints()`；运维端点落链 2 `/cp/v1/management/**`）。
+3. **是否属于同源 WebUI 的控制面 JSON API（`/cp/**`，链 2，依赖 Cookie 会话且关闭了显式 CSRF 令牌）？**
+   - 仅当**同时满足**下方「无令牌立场 3」的全部前提时，才允许落在链 2 且不加令牌：
+     - **严禁在 `GET` 上产生状态变更**（`SameSite=Lax` 会在跨站顶层 `GET` 导航时携带会话 Cookie）；
+     - 优先使用 `PUT` / `DELETE`（HTML `<form>` 无法发起）或带必填 POJO/record `@RequestBody` 的 `POST`（Spring MVC 对表单/`text/plain` 直接返回 `415`）；
+     - 若新 `POST` 无请求体且具备破坏性副作用（或需要防同站子域跨源表单），不得仅依赖链 2 的无令牌立场，必须改为强制 JSON 请求体或引入显式 CSRF 令牌。
+
+#### 三个无令牌立场的前提核验与失效边界
+
+1. **立场 1：链 1（`/dp/**` 禁用 CSRF）**
+   - **前提与代码核验**：
+     - `dpSecurityFilterChain` 配置 `SessionCreationPolicy.STATELESS` 与 `oauth2ResourceServer().opaqueToken(...)`，且**未挂载 `SessionTouchFilter`**，请求不会读取 `SLOTSYNC_SESSION` 或 `JSESSIONID` 建立身份；
+     - `OAuthServerConfiguration.corsConfigurationSource()` 对 `/dp/**` 固定 `allowCredentials(false)`，浏览器不会在跨域请求中附带 Cookie，且 `Authorization` 属于非 CORS 简单头，HTML `<form>` 无法伪造。
+   - **失效边界**：若未来给 `/dp/**` 增加任何 Cookie 会话回退认证、挂载 `SessionTouchFilter` 或开启 `allowCredentials(true)` 并消费 Cookie，该立场立即失效。
+
+2. **立场 2：链 0 的 6 个豁免端点（`OAuthServerConfiguration.csrfExemptEndpoints()`）**
+   - **前提与代码核验**：
+     - `POST /oauth2/token`：凭请求体内的 `code` + `code_verifier`（PKCE）或 `refresh_token` + `client_id` 认证（`PublicClientIdAuthenticationConverter`），不以浏览器会话 Cookie 授权；
+     - `POST /oauth2/revoke`：`permitAll()`，以请求体内的 `token` 本身为唯一凭据（`PublicClientRevocationAuthenticationConverter`）；
+     - `POST /oauth2/introspect`：按请求参数反查，不以会话 Cookie 授权；
+     - `POST /userinfo`：OIDC 资源服务器校验 `Authorization: Bearer`；
+     - `POST /oauth2/register`：`permitAll()` 且声明 `consumes = MediaType.APPLICATION_JSON_VALUE`（`ClientRegistrationController`），匿名开放注册不授予任何用户权限（靠来源 IP 限流与 `https`/loopback `redirect_uri` 约束）；
+     - `POST /connect/logout`：由 SAS `OidcLogoutEndpointFilter` 校验 `id_token_hint`（缺失或无效返回 `400`），且链 0 要求已认证；攻击者不持有用户的 `id_token` 无法伪造登出。
+   - **失效边界**：若 `id_token` 泄漏给第三方站点，对方可利用免 CSRF 的 `POST /connect/logout` 触发登出；若把任何依赖会话 Cookie 做出授权决定的端点（如 `/oauth2/authorize`、`/oauth2/consent`）误放进豁免列表，将直接造成 OAuth CSRF 授权劫持。
+
+3. **立场 3：链 2（`/cp/**` 禁用 CSRF）**
+   - **前提与代码核验**：
+     - **无 CORS**：`cpSecurityFilterChain` 未启用 `.cors()`，`corsConfigurationSource()` 仅注册 `/dp/**` 与 `/oauth2/**`，跨源 `fetch`/XHR 发起的 `PUT`/`DELETE` 或 `application/json` 预检全部被拒绝；
+     - **会话 Cookie `SameSite=Lax`**：`SLOTSYNC_SESSION` 在 `SessionService.writeCookie()` 中硬编码 `.httpOnly(true).secure(this.secureCookie).sameSite("Lax").path("/")`；容器 `JSESSIONID`（承载 passkey 挑战、OAuth `RequestCache` 与 `HttpSessionSecurityContextRepository` 镜像）在 `application.yml.template` 中设为 `server.servlet.session.cookie.same-site: lax`。现代浏览器在**跨站** `POST`（含隐藏 `<form>` 与简单 `fetch`）下不发送 `SameSite=Lax` Cookie；
+     - **`GET` 全部无副作用**：逐一核对 `/cp/v1/**` 全部 18 个 `@GetMapping`（账号信息、passkey/token/session/cid/slot/版本列表、策略、用量、热力图、归档查询、管理员只读视图、运维锁定列表），均只读不写（仅 `SessionTouchFilter` 刷新会话滑动过期时间）；
+     - **`PUT` / `DELETE` 无法由 `<form>` 发起**：密码修改、删账号、改/删 cid、删 passkey/session/token/版本、管理员角色/配额/设置更新均为 `PUT`/`DELETE`，HTML 表单不可达，跨源 `fetch` 受无 CORS 阻断；
+     - **带必填 `@RequestBody` 的 `POST` 拒绝表单 `Content-Type`**：`POST /cp/v1/clients`、`email-change`、`email-change/confirm`、`totp/activate`、`totp/disable`、`passkeys`（以及匿名登录/注册/验证/重置/passkey 完成）均声明必填 POJO/record `@RequestBody`，提交 `application/x-www-form-urlencoded` / `text/plain` 会被 Spring MVC 拒绝为 `415 Unsupported Media Type`；`POST /cp/v1/management/lockouts/{userId}/unlock` 仅认 `X-Operator-Token` 头，不依赖会话 Cookie；
+     - **已核实的薄弱点（仅靠 `SameSite=Lax`、未强制 JSON `Content-Type` 的无请求体 `POST`）**：当前有 4 个会话认证的 `POST` 端点未声明 `@RequestBody` 或 `consumes = application/json`，会接受表单/`text/plain` 简单 `POST`：
+       - `POST /cp/v1/account/logout`（可触发登出）
+       - `POST /cp/v1/account/totp/enroll`（生成待激活密钥，不完成 `totp/activate` 不影响登录）
+       - `POST /cp/v1/account/passkeys/options`（写入 WebAuthn 注册挑战到 `HttpSession`）
+       - `POST /cp/v1/admin/calibration`（若受害者为管理员，会触发全量配额校准并持久化报告）
+       - 另 `POST /cp/v1/account/passkey/login/options` 为匿名端点（`@RequestBody(required = false)`），不依赖已有登录态。
+   - **失效边界**：
+     - **同站不同源子域（same-site, cross-origin，同一 eTLD+1）**：例如 `evil.example.com` → `slotsync.example.com` 属于**同站**，浏览器会为 `<form method="POST">` 携带 `SameSite=Lax` Cookie；在该威胁模型下，上述 4 个无请求体 `POST` 端点可被跨子域表单触发（带必填 JSON `@RequestBody` 的 `POST` 仍会因 `415` 被拒，`PUT`/`DELETE` 仍受无 CORS 阻断）；
+     - **跨站顶层 `GET` 导航**：`SameSite=Lax` 会随顶层 `GET` 发送 Cookie，一旦未来引入有状态变更的 `GET` 端点即直接暴露；
+     - **配置偏移或跨域部署**：若运维把 `server.servlet.session.cookie.same-site` 改为 `none`（影响 `JSESSIONID`），或为 `/cp/**` 打开允许凭证的 CORS，该立场整体失效（见 [deployment/cross-origin.md](deployment/cross-origin.md)）。
+
 ## 5. 配置系统
 
 - **默认值内联在代码**：默认值唯一来源是各 `@ConfigurationProperties` 类的 Java 字段初始值；`application.yml.template` 中 `# >>> generated` 之后的 `slotsync.*` 区块由 `./gradlew generateConfigTemplate` 从代码默认值生成，`./gradlew checkConfigTemplate` 在 CI 中校验模板与生成结果一致（不一致则失败）。template 的语义即「全默认配置」，可作为配置修改基准或供审计。
 - **配置属于框架还是应用的判据**：**配置的语义生命周期属于本应用**（db、redis、业务参数等）→ 收进 `slotsync.*`（生成区）；**属于上游框架**（`server.servlet.session`、`management`/actuator 等）→ 手写保留在 template 前置区块。
 - **配置命名空间**：db、redis 按 cp/dp 分（`slotsync.dp.db/redis.*` / `slotsync.cp.db/redis.*`）
 - 覆盖范围：GC/保留扫描周期、配额/限流阈值、OAuth client 预注册表、数据库/Redis 连接参数等。cid 策略与客户端轮询间隔不在服务端配置范围。
+- **配置格式：仅 YAML，多格式支持不规划（决策 #28）**。早期设计曾写「json/toml 后补、解析层预留多格式接口」，该承诺**撤回**，不再作为 planned / deferred / reserved 工作存在；`plan/p1-plan.md` 中同源的 p1 期措辞属于历史计划，不在本节纠正范围。
+  - **理由**：Spring Boot 的 config data 已覆盖 properties / YAML / config tree，`spring.config.import` 覆盖拉取额外文档，`SPRING_APPLICATION_JSON` / `env:` / `configtree:` 覆盖注入式环境；文件级 JSON 可作为 YAML 文档经扩展名提示接入。文件级 TOML 框架并不支持，要支持就得自写 `ConfigDataLocationResolver` / `ConfigDataLoader`（外加第三方 TOML 解析器与格式间优先级模型），再在框架已拥有的路径旁边重新实现一遍合并与绑定——等于把一个官方支持的功能平行造一份轮子，收益为零、维护成本翻倍。
+  - **不变量**：YAML 合并语义不变（默认值 → 逐 section 浅合并 → 数组整体替换 → 单一读取入口），默认值与可配置键集合不变；不为格式问题新增任何 loader / parser / 优先级代码。
+  - **重启条件**：出现框架 config data 无法表达的具体部署需求（例如某个外部系统只接受 TOML 且无法经 `SPRING_APPLICATION_JSON` / config tree 注入）时，携带该需求开新 issue 重估；仅「想要别的格式」不构成重启理由。
 
 ## 6. 技术栈
 

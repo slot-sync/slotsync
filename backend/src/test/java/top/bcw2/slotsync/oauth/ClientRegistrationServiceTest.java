@@ -43,7 +43,7 @@ class ClientRegistrationServiceTest {
         assertThat(response.redirect_uris()).containsExactly(LOOPBACK);
         assertThat(response.grant_types())
                 .containsExactly(AuthorizationGrantType.AUTHORIZATION_CODE.getValue(),
-                        AuthorizationGrantType.REFRESH_TOKEN.getValue());
+                        AuthorizationGrantType.REFRESH_TOKEN.getValue(), DeviceGrant.GRANT_TYPE_VALUE);
         assertThat(response.response_types()).containsExactly("code");
         assertThat(response.token_endpoint_auth_method()).isEqualTo(ClientAuthenticationMethod.NONE.getValue());
         assertThat(response.client_name()).isEqualTo(response.client_id());

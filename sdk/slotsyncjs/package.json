@@ -1,7 +1,7 @@
 {
   "name": "@slot-sync/slotsyncjs",
   "version": "1.0.0",
-  "description": "Browser SDK for SlotSync: OAuth PKCE, IndexedDB cache, and list-reconciliation subscriptions.",
+  "description": "SlotSync SDK for browsers and Node.js: OAuth PKCE, cache, change-stream subscriptions, and CLI.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/slot-sync/slotsync.git",
@@ -12,7 +12,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "import": "./dist/node/index.js"
     }
+  },
+  "bin": {
+    "slotsync": "./dist/node/cli.js"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -31,6 +38,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
+    "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^3.0.0",
     "eslint": "^9.0.0",
     "tsup": "^8.0.0",

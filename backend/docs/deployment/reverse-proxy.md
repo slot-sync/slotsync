@@ -81,3 +81,7 @@ server {
 （端口、域名、证书位置为示意。示例 `proxy_params` 会设置 `X-Forwarded-For`，客户端 IP 约定见上一节；若替换掉 `include /etc/nginx/proxy_params`，须自行保留该头并设 `slotsync.security.trust-client-ip-header=true`。）
 
 `build.yml` 的 `smoke` 作业会启动两个 jar（8080 / 8081）用同一控制面库验证：在 8080 注册并登录后，带同一 cookie 请求 8081 的 `/cp/v1/account/me` 返回 200，且首个注册账号带 `"is_admin":true`。
+
+## 监控端点的可达性（#27）
+
+`/actuator/**` 在网关安全链中放行（健康检查需要）。开放 Prometheus 指标后，公网入口请只保留 `/actuator/health`，其余 `/actuator/**` 返回 404；抓取走仅内网可达的入口。配置示例见 [monitoring.md](./monitoring.md)。

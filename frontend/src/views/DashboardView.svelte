@@ -14,12 +14,8 @@
     getHeatmap,
     getUsage,
     listClients,
-    listSessions,
-    listTokens,
     type ClientSummary,
     type HeatmapDay,
-    type SessionInfo,
-    type TokenInfo,
     type Usage,
   } from '../lib/control.js';
   import { loginTarget } from '../lib/target.js';
@@ -70,8 +66,6 @@
   let account = $state<Account | null>(null);
   let usage = $state<Usage | null>(null);
   let clients = $state<ClientSummary[]>([]);
-  let tokens = $state<TokenInfo[]>([]);
-  let sessions = $state<SessionInfo[]>([]);
   let heatmap = $state<HeatmapDay[]>([]);
   let tab = $state<Tab>(initialTab());
   let loading = $state(true);
@@ -117,17 +111,15 @@
 
   async function loadResources(): Promise<void> {
     try {
-      const [nextUsage, nextClients, nextTokens, nextSessions, nextHeatmap] = await Promise.all([
+      // 只有概览需要聚合数据（用量 / 热力图 / 完整 cid 集合统计）。tokens、sessions、
+      // spaces、slots 四个列表页各自按需分页加载（#53），控制台不再为它们预取全量列表。
+      const [nextUsage, nextClients, nextHeatmap] = await Promise.all([
         getUsage(),
         listClients(),
-        listTokens(),
-        listSessions(),
         getHeatmap(),
       ]);
       usage = nextUsage;
       clients = nextClients;
-      tokens = nextTokens;
-      sessions = nextSessions;
       heatmap = nextHeatmap;
       resourcesLoaded = true;
     } catch (cause) {
@@ -151,7 +143,9 @@
         resourcesLoaded = false;
         return;
       }
-      await loadResources();
+      // 非概览页签不预取聚合数据；切回概览时按需加载。
+      if (tab === 'overview') await loadResources();
+      else resourcesLoaded = true;
     } catch (cause) {
       if (!handleFatal(cause)) fatalError = describeApiError(cause);
     } finally {
@@ -168,7 +162,8 @@
       clearPendingVerification();
       if (!me.email_verified) return false;
       verificationOpen = false;
-      await loadResources();
+      if (tab === 'overview') await loadResources();
+      else resourcesLoaded = true;
       return true;
     } catch (cause) {
       if (!handleFatal(cause)) fatalError = describeApiError(cause);
@@ -178,6 +173,7 @@
 
   function selectTab(next: Tab): void {
     tab = next;
+    if (next === 'overview' && !resourcesLoaded && account?.email_verified) void loadResources();
     sessionStorage.setItem(TAB_KEY, next);
     const url = new URL(window.location.href);
     url.searchParams.set('tab', next);
@@ -292,25 +288,25 @@
           {/if}
         {:else if tab === 'spaces'}
           {#if resourcesLoaded}
-            <SpacesPanel {clients} onChanged={() => refresh()} onError={reportError} />
+            <SpacesPanel onChanged={() => refresh()} onError={reportError} />
           {:else}
             <section class="panel-card"><p class="muted">验证邮箱后可管理空间。</p></section>
           {/if}
         {:else if tab === 'slots'}
           {#if resourcesLoaded}
-            <SlotsPanel {clients} onChanged={() => refresh()} />
+            <SlotsPanel onChanged={() => refresh()} />
           {:else}
             <section class="panel-card"><p class="muted">验证邮箱后可管理槽位。</p></section>
           {/if}
         {:else if tab === 'tokens'}
           {#if resourcesLoaded}
-            <TokensPanel {tokens} onChanged={() => refresh()} onError={reportError} />
+            <TokensPanel onChanged={() => refresh()} onError={reportError} />
           {:else}
             <section class="panel-card"><p class="muted">验证邮箱后可管理设备令牌。</p></section>
           {/if}
         {:else if tab === 'sessions'}
           {#if resourcesLoaded}
-            <SessionsPanel {sessions} onChanged={() => refresh()} onError={reportError} />
+            <SessionsPanel onChanged={() => refresh()} onError={reportError} />
           {:else}
             <section class="panel-card"><p class="muted">验证邮箱后可查看登录会话。</p></section>
           {/if}

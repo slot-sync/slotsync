@@ -1,9 +1,18 @@
-import type { SlotCache, CachedSlot } from './cache.js';
+import type { ValueCache, CachedSlot } from './cache.js';
 import { ConvergedError, NetworkError, RateLimitedError, SlotSyncError } from './errors.js';
 import type { HttpClient, WriteConditions } from './http.js';
 import { compareVersions, versionToken, type VersionRef } from './version.js';
+import { verifySlotRead } from './integrity.js';
 import { decompressPatch } from './zstd.js';
-import type { RetryOptions, SlotListResponse, SlotValue, Value } from './types.js';
+import { assertSid } from './sid.js';
+import type {
+  IntegrityMetadata,
+  IntegrityResult,
+  RetryOptions,
+  SlotListResponse,
+  SlotValue,
+  Value,
+} from './types.js';
 
 export type SlotDispatch = (sid: string, value: Uint8Array | null) => void;
 
@@ -82,7 +91,7 @@ function toBytes(value: SlotValue): Uint8Array {
 
 export class DataApi {
   private readonly http: HttpClient;
-  private readonly cache: SlotCache;
+  private readonly cache: ValueCache;
   private readonly dispatch: SlotDispatch;
   private readonly inflight = new Map<
     string,
@@ -99,7 +108,7 @@ export class DataApi {
   /** Serializes cache writes/deletes in state-change order. */
   private cacheQueue: Promise<void> = Promise.resolve();
 
-  constructor(http: HttpClient, cache: SlotCache, dispatch: SlotDispatch) {
+  constructor(http: HttpClient, cache: ValueCache, dispatch: SlotDispatch) {
     this.http = http;
     this.cache = cache;
     this.dispatch = dispatch;
@@ -110,6 +119,7 @@ export class DataApi {
    * slot). Only a network failure falls back to the last cached value, if any.
    */
   async get(sid: string): Promise<Uint8Array | null> {
+    assertSid(sid);
     try {
       const entry = await this.refreshSlot(sid);
       return entry ? entry.value : null;
@@ -128,6 +138,7 @@ export class DataApi {
    * network, like {@link get}.
    */
   async getSWR(sid: string): Promise<Uint8Array | null> {
+    assertSid(sid);
     const cached = await this.readCache(sid);
     if (cached) {
       void this.refreshSlot(sid).catch(() => {
@@ -140,6 +151,7 @@ export class DataApi {
   }
 
   async put(sid: string, value: SlotValue): Promise<void> {
+    assertSid(sid);
     const bytes = toBytes(value);
     const previous = await this.readCache(sid);
     const version = await this.http.putSlot(sid, bytes);
@@ -159,6 +171,7 @@ export class DataApi {
   }
 
   async delete(sid: string): Promise<void> {
+    assertSid(sid);
     await this.http.deleteSlot(sid);
     const wasLive = this.isLive(sid);
     this.markDeleted(sid);
@@ -181,6 +194,7 @@ export class DataApi {
     merge: (old: Value | null, attempts: number) => Value | Promise<Value>,
     options?: RetryOptions,
   ): Promise<void> {
+    assertSid(sid);
     const retry = resolveRetryOptions(options);
     let attempts = 0;
     while (true) {
@@ -225,6 +239,7 @@ export class DataApi {
     predicate: (old: Value | null, attempts: number) => boolean | Promise<boolean>,
     options?: RetryOptions,
   ): Promise<void> {
+    assertSid(sid);
     const retry = resolveRetryOptions(options);
     let attempts = 0;
     let falseRounds = 0;
@@ -319,6 +334,24 @@ export class DataApi {
 
   async list(range?: { start: number; end: number }): Promise<SlotListResponse> {
     return this.http.listSlots(range);
+  }
+
+  async verify(sid: string, expectedSha256?: string): Promise<IntegrityResult> {
+    return verifySlotRead(sid, await this.http.getSlot(sid), expectedSha256);
+  }
+
+  async verifyAll(): Promise<IntegrityResult[]> {
+    const first = await this.http.listSlots({ start: 0, end: 100 });
+    const results: IntegrityResult[] = [];
+    for (let start = 0; start < first.total; start += 100) {
+      const page = start === 0 ? first : await this.http.listSlots({ start, end: start + 100 });
+      for (const slot of page.slots) results.push(await this.verify(slot.sid));
+    }
+    return results;
+  }
+
+  async integrity(sid: string, version?: number): Promise<IntegrityMetadata> {
+    return this.http.getIntegrity(sid, version);
   }
 
   /** Open the change stream (SSE); the sync engine consumes it. */

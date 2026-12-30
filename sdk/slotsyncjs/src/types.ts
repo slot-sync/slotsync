@@ -35,6 +35,62 @@ export interface SlotListResponse {
   total: number;
 }
 
+export interface SharedCid {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  cid: string;
+  granteeId: string;
+  granteeEmail: string;
+  clientId: string;
+  sidPrefix: string;
+  canRead: boolean;
+  canWrite: boolean;
+  canDelete: boolean;
+  createdAt: string;
+}
+
+export interface ShareInput {
+  email: string;
+  clientId?: string;
+  sidPrefix?: string;
+  read?: boolean;
+  write?: boolean;
+  delete?: boolean;
+}
+
+export interface ShareAudit {
+  id: string;
+  action: 'GRANT' | 'REVOKE' | 'WRITE' | 'DELETE';
+  actorId: string;
+  ownerId: string;
+  cid: string;
+  granteeId: string | null;
+  clientId: string | null;
+  sid: string | null;
+  version: number | null;
+  incarnation: number | null;
+  createdAt: string;
+}
+
+export interface IntegrityMetadata {
+  algorithm: 'sha-256';
+  sha256: string;
+  size: number;
+  version: number;
+  incarnation: number;
+  actor_id: string;
+}
+
+export interface IntegrityResult {
+  sid: string;
+  version: number;
+  incarnation: number;
+  sha256: string;
+  expectedSha256?: string;
+  verified: boolean;
+}
+
 export interface PolicyRetention {
   window: string;
   min_age: number;
@@ -72,6 +128,8 @@ export interface SlotSyncOptions {
   redirectUri: string;
   /** Client namespace; one SDK instance is bound to one cid. */
   cid: string;
+  /** Optional owner id used to disambiguate same-named cids shared by multiple owners. */
+  owner?: string;
   /** Policy overrides merged with SDK defaults before authorize. */
   policy?: PolicyConfig;
   /** Reconnect backoff base; subscriptions use conditional single-slot reads. */

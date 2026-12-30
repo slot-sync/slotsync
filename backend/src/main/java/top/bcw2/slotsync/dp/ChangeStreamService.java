@@ -69,9 +69,16 @@ public class ChangeStreamService implements MessageListener {
 
     /// 建立一条订阅：发 `ready` 首帧并登记到 (user, cid) 的连接集合。
     public SseEmitter subscribe(String userId, String cid) {
+        return subscribe(userId, cid, sid -> true, () -> true);
+    }
+
+    /// Prefix-limited shared subscription. The access check is re-evaluated on
+    /// heartbeat so revocation also closes an already-open stream.
+    public SseEmitter subscribe(String userId, String cid, java.util.function.Predicate<String> sidFilter,
+            java.util.function.BooleanSupplier accessStillValid) {
         SseEmitter emitter = new SseEmitter(0L);
         SseFrameSink sink = new SseFrameSink(emitter);
-        Stream stream = addStream(userId, cid, sink);
+        Stream stream = addStream(userId, cid, sink, sidFilter, accessStillValid);
         emitter.onCompletion(() -> remove(stream));
         emitter.onTimeout(() -> remove(stream));
         emitter.onError(ex -> remove(stream));
@@ -115,6 +122,10 @@ public class ChangeStreamService implements MessageListener {
                         stream.sink.event("fatal", "{\"reason\":\"cid_deleted\"}");
                         stream.sink.complete();
                         remove(stream);
+                    } else if (!stream.accessStillValid.getAsBoolean()) {
+                        stream.sink.event("fatal", "{\"reason\":\"access_revoked\"}");
+                        stream.sink.complete();
+                        remove(stream);
                     }
                 } catch (RuntimeException ex) {
                     log.warn("change stream: heartbeat failed for {}/{}: {}",
@@ -125,7 +136,12 @@ public class ChangeStreamService implements MessageListener {
     }
 
     private Stream addStream(String userId, String cid, FrameSink sink) {
-        Stream stream = new Stream(userId, cid, sink);
+        return addStream(userId, cid, sink, sid -> true, () -> true);
+    }
+
+    private Stream addStream(String userId, String cid, FrameSink sink,
+            java.util.function.Predicate<String> sidFilter, java.util.function.BooleanSupplier accessStillValid) {
+        Stream stream = new Stream(userId, cid, sink, sidFilter, accessStillValid);
         this.streams.compute(key(userId, cid), (k, existing) -> {
             Set<Stream> set = existing != null ? existing : ConcurrentHashMap.newKeySet();
             set.add(stream);
@@ -194,16 +210,22 @@ public class ChangeStreamService implements MessageListener {
         private final String userId;
         private final String cid;
         private final FrameSink sink;
+        private final java.util.function.Predicate<String> sidFilter;
+        private final java.util.function.BooleanSupplier accessStillValid;
         private final Map<String, ChangeEvent> pending = new HashMap<>();
         private boolean flushScheduled;
 
-        Stream(String userId, String cid, FrameSink sink) {
+        Stream(String userId, String cid, FrameSink sink, java.util.function.Predicate<String> sidFilter,
+                java.util.function.BooleanSupplier accessStillValid) {
             this.userId = userId;
             this.cid = cid;
             this.sink = sink;
+            this.sidFilter = sidFilter;
+            this.accessStillValid = accessStillValid;
         }
 
         synchronized void enqueue(ChangeEvent event) {
+            if (!this.sidFilter.test(event.sid())) return;
             this.pending.put(event.sid(), event); // 同一 sid last-wins
             if (!this.flushScheduled) {
                 this.flushScheduled = true;
