@@ -5,6 +5,7 @@
   import type { ClientSummary, SlotMeta } from '../lib/control.js';
   import { formatBytes, formatDateTime, shortId } from '../lib/control.js';
   import { hasOAuthCallback, shouldAutoConnect } from '../lib/slots-connect.js';
+  import SlotValueEditor from './SlotValueEditor.svelte';
   import VersionHistoryPanel from './VersionHistoryPanel.svelte';
 
   interface Props {
@@ -31,8 +32,7 @@
   let editing = $state(false);
   let creating = $state(false);
   let editSid = $state('');
-  let editValue = $state('');
-  let encoding = $state<'text' | 'base64'>('text');
+  let editBytes = $state<Uint8Array | null>(null);
   let historySid = $state<string | null>(null);
 
   const isConnected = $derived(connectedCid !== null && connectedCid === selectedCid);
@@ -52,19 +52,6 @@
     if (!shouldAutoConnect(selectedCid, pending, window.location.search)) return;
     void connect(selectedCid, hasOAuthCallback(window.location.search));
   });
-
-  function bytesToBase64(bytes: Uint8Array): string {
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return btoa(binary);
-  }
-
-  function base64ToBytes(value: string): Uint8Array {
-    const binary = atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-  }
 
   function describeSdkError(cause: unknown): string {
     const message = cause instanceof Error ? cause.message : '';
@@ -190,8 +177,7 @@
     creating = true;
     editing = true;
     editSid = '';
-    editValue = '';
-    encoding = 'text';
+    editBytes = new Uint8Array();
   }
 
   async function startEdit(slot: SlotMeta): Promise<void> {
@@ -200,22 +186,12 @@
     notice = null;
     busy = true;
     try {
+      // 值是不透明字节：交给值编辑器自行决定文本/Hex/Base64 视图（#49）。
       const bytes = await sdk.get(slot.sid);
       creating = false;
       editing = true;
       editSid = slot.sid;
-      if (!bytes) {
-        editValue = '';
-        encoding = 'text';
-        return;
-      }
-      try {
-        editValue = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        encoding = 'text';
-      } catch {
-        editValue = bytesToBase64(bytes);
-        encoding = 'base64';
-      }
+      editBytes = bytes;
     } catch (cause) {
       error = describeSdkError(cause);
     } finally {
@@ -227,40 +203,17 @@
     editing = false;
     creating = false;
     editSid = '';
-    editValue = '';
-    encoding = 'text';
+    editBytes = null;
   }
 
-  function valueToSave(): Uint8Array | string {
-    if (encoding === 'base64') {
-      const compact = editValue.replace(/\s+/g, '');
-      if (compact.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) {
-        throw new Error('Base64 内容不合法。');
-      }
-      try {
-        return base64ToBytes(compact);
-      } catch {
-        throw new Error('Base64 内容不合法。');
-      }
-    }
-    return editValue;
-  }
-
-  async function saveSlot(): Promise<void> {
+  async function saveSlot(value: string | Uint8Array): Promise<void> {
     if (!sdk || !connectedCid) return;
     error = null;
     notice = null;
     const sid = editSid.trim();
     if (!sid) {
       error = '请填写槽位 ID（sid）。';
-      return;
-    }
-    let value: Uint8Array | string;
-    try {
-      value = valueToSave();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : '槽位内容不合法。';
-      return;
+      throw new Error('请填写槽位 ID（sid）。');
     }
     busy = true;
     const cid = connectedCid;
@@ -272,6 +225,7 @@
       if (!error) await onChanged();
     } catch (cause) {
       error = describeSdkError(cause);
+      throw cause;
     } finally {
       busy = false;
     }
@@ -432,24 +386,8 @@
           </div>
         {/if}
         <div class="field">
-          <label for="slot-value">槽位内容</label>
-          <textarea id="slot-value" name="value" rows="10" spellcheck="false" bind:value={editValue}></textarea>
-          <p class="hint">默认按 UTF-8 文本读写；二进制内容可切换为 Base64 输入。</p>
-        </div>
-        <div class="field">
-          <label for="slot-encoding">内容编码</label>
-          <select id="slot-encoding" name="encoding" bind:value={encoding}>
-            <option value="text">文本（UTF-8）</option>
-            <option value="base64">Base64</option>
-          </select>
-        </div>
-        <div class="row-actions">
-          <button class="button--primary button--inline" type="button" disabled={busy} onclick={saveSlot}>
-            {busy ? '保存中…' : '保存槽位'}
-          </button>
-          <button class="button--ghost button--inline" type="button" disabled={busy} onclick={cancelEdit}>
-            取消
-          </button>
+          <span class="field__label">槽位内容</span>
+          <SlotValueEditor bytes={editBytes} saving={busy} saveLabel="保存槽位" onSave={saveSlot} onCancel={cancelEdit} />
         </div>
       </section>
     {/if}
