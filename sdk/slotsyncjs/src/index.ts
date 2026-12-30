@@ -1,6 +1,7 @@
 import { AuthManager } from './auth.js';
 import type { AuthStatus } from './auth.js';
-import { SlotCache, cacheDatabaseName, getCacheTabId } from './cache.js';
+import { SlotCache, cacheDatabaseName, getCacheTabId, type ValueCache } from './cache.js';
+import { BrowserAuthEnvironment, type AuthEnvironment } from './auth-environment.js';
 import { DataApi } from './data.js';
 import { EventBus } from './events.js';
 import type { SlotSyncEventName, SlotSyncListener } from './events.js';
@@ -45,6 +46,8 @@ export type {
   Value,
 } from './types.js';
 export type { AuthStatus } from './auth.js';
+export type { AuthEnvironment } from './auth-environment.js';
+export type { ValueCache, CachedSlot } from './cache.js';
 export type { SlotSyncEventMap, SlotSyncEventName, SlotSyncListener } from './events.js';
 export type { VersionRef } from './version.js';
 export { compareVersions, parseVersionToken, versionEquals, versionToken } from './version.js';
@@ -92,12 +95,13 @@ export interface SlotSync {
     sharedWithMe(): Promise<SharedCid[]>;
   };
   on<K extends SlotSyncEventName>(event: K, listener: SlotSyncListener<K>): () => void;
+  /** Stop subscriptions and release the change stream (process exit on Node). */
+  close(): void;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
 
-function resolveBaseUrl(gatewayUrl?: string): string {
-  const origin = window.location.origin;
+function resolveBaseUrl(gatewayUrl: string | undefined, origin: string): string {
   if (!gatewayUrl) return origin.replace(/\/+$/, '');
 
   try {
@@ -117,12 +121,38 @@ function requireNonEmpty(value: string, name: string): void {
  * Create one SlotSync client. The instance is bound to a single OAuth client
  * and a single cid; use separate instances for separate namespaces.
  */
+/** Runtime-specific services for the shared client factory (#33). */
+export interface SlotSyncRuntime {
+  /** Origin used to resolve a relative gatewayUrl. */
+  origin(): string;
+  environment: AuthEnvironment;
+  createCache(storageScope: string): ValueCache;
+  userAgent?: string;
+}
+
 export function createSlotSync(options: SlotSyncOptions): SlotSync {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
-    throw new SlotSyncError('slotsyncjs requires a browser environment.', {
-      code: 'unsupported_environment',
-    });
+    throw new SlotSyncError(
+      'The browser entry needs window, document and IndexedDB; use @slot-sync/slotsyncjs/node on non-browser runtimes.',
+      { code: 'unsupported_environment' },
+    );
   }
+  return createSlotSyncWithRuntime(options, {
+    origin: () => window.location.origin,
+    environment: new BrowserAuthEnvironment(),
+    createCache: (storageScope) =>
+      new SlotCache(cacheDatabaseName(storageScope, getCacheTabId()), {
+        ...options.cache,
+        scope: storageScope,
+      }),
+  });
+}
+
+/** Shared factory; hosts supply cache and auth environment capabilities. */
+export function createSlotSyncWithRuntime(
+  options: SlotSyncOptions,
+  runtime: SlotSyncRuntime,
+): SlotSync {
 
   if (options.clientId !== undefined) requireNonEmpty(options.clientId, 'clientId');
   requireNonEmpty(options.redirectUri, 'redirectUri');
@@ -153,7 +183,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
 
   const events = new EventBus();
   const policy = mergePolicy(options.policy);
-  const baseUrl = resolveBaseUrl(options.gatewayUrl);
+  const baseUrl = resolveBaseUrl(options.gatewayUrl, runtime.origin());
   const storageScope = clientStorageScope({
     baseUrl,
     clientId: options.clientId,
@@ -161,10 +191,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     owner: options.owner,
     redirectUri: options.redirectUri,
   });
-  const cache = new SlotCache(cacheDatabaseName(storageScope, getCacheTabId()), {
-    ...options.cache,
-    scope: storageScope,
-  });
+  const cache = runtime.createCache(storageScope);
 
   const injected =
     options.accessToken !== undefined
@@ -184,6 +211,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     cache,
     events,
     injected,
+    environment: runtime.environment,
   });
 
   let cidDeletedReported = false;
@@ -204,6 +232,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     onScopeDenied: (error) => events.emit('scope-denied', error),
     onCidDeleted: handleCidDeleted,
     onInjectedAuthRejected: (error) => events.emit('auth-expired', error),
+    userAgent: runtime.userAgent,
   });
 
   const subscriptions = new Subscriptions();
@@ -250,5 +279,6 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
       sharedWithMe: () => http.sharedWithMe(),
     },
     on: (event, listener) => events.on(event, listener),
+    close: () => sync.close(),
   };
 }

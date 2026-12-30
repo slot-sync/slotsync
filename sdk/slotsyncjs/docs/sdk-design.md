@@ -16,7 +16,7 @@
 
 ## 3. 实现口径
 
-- **语言 = TypeScript，目标运行时为浏览器**。Node 等非浏览器运行时见 #33。与 WebUI（Svelte）共享同一套协议客户端代码。
+- **语言 = TypeScript**：浏览器入口与 Node.js 入口共享同一套协议客户端代码；Node/CLI 的运行时、持久化与 loopback 授权见 [node.md](./node.md)（#33）。与 WebUI（Svelte）共享同一套协议客户端代码。
 - **离线写入队列尚未实现（#129）**：当前为在线客户端+只读缓存，断网写入仍失败（不静默成功）；写入队列与重连重放见 #129。
 - **cid（client namespace）由应用传入**：SDK 初始化时指定，**实例为单 cid**，寻址 (user, cid, slot)；跨 cid 同名 slot 不干扰。对账只拉自己 cid 的 slot 列表。scope 按 cid 授予（`client:{cid}:read/write`），SDK 处理 `403 insufficient_scope`（提示重新授权）。
 - **cid 已删判定**：cid 级与 slot 级 404 状态码相同，`error` 码区分归因（`cid_not_found` / `slot_not_found`）；SDK 按 `error` 码直接判定，无需额外探测请求；`cid_not_found` → `CidDeletedError`，提示用户重新走 OAuth 授权（授权确认可重建 cid）。

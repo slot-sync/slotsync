@@ -26,6 +26,8 @@ export interface HttpClientOptions {
   onScopeDenied?: (error: ScopeDeniedError) => void;
   onCidDeleted?: (error: CidDeletedError) => void | Promise<void>;
   onInjectedAuthRejected?: (error: SlotSyncError) => void;
+  /** Non-browser UA product token (#33); browsers leave this unset. */
+  userAgent?: string;
 }
 
 interface RequestOptions {
@@ -323,6 +325,7 @@ export class HttpClient {
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${token}`);
     if (this.options.owner) headers.set('X-SlotSync-Owner', this.options.owner);
+    if (this.options.userAgent) headers.set('User-Agent', this.options.userAgent);
 
     let response: Response;
     try {

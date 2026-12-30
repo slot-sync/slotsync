@@ -95,7 +95,9 @@ describe('createSlotSync environment and option validation', () => {
 
     expect(error).toBeInstanceOf(SlotSyncError);
     expect(error.code).toBe('unsupported_environment');
-    expect(error.message).toBe('slotsyncjs requires a browser environment.');
+    expect(error.message).toBe(
+      'The browser entry needs window, document and IndexedDB; use @slot-sync/slotsyncjs/node on non-browser runtimes.',
+    );
   });
 
   it.each<[string, Partial<SlotSyncOptions>, string]>([

@@ -1,5 +1,6 @@
 import { NetworkError, SlotSyncError } from './errors.js';
-import type { SlotCache } from './cache.js';
+import { BrowserAuthEnvironment, type AuthEnvironment } from './auth-environment.js';
+import type { ValueCache } from './cache.js';
 import type { EventBus } from './events.js';
 import type { Policy } from './types.js';
 import { encodePolicy } from './policy-url.js';
@@ -25,9 +26,11 @@ export interface AuthOptions {
   redirectUri: string;
   cid: string;
   policy: Policy;
-  cache: SlotCache;
+  cache: ValueCache;
   events: EventBus;
   injected?: InjectedTokens;
+  /** Non-browser host services; defaults to the browser environment (#33). */
+  environment?: AuthEnvironment;
 }
 
 interface StoredTokens {
@@ -87,6 +90,7 @@ export class AuthManager {
 
   private readonly options: AuthOptions;
   private readonly injected: boolean;
+  private readonly environment: AuthEnvironment;
   private readonly tokenKey: string;
   private readonly pkceKey: string;
   private readonly registrationKey: string;
@@ -98,6 +102,7 @@ export class AuthManager {
   constructor(options: AuthOptions) {
     this.options = options;
     this.injected = options.injected !== undefined;
+    this.environment = options.environment ?? new BrowserAuthEnvironment();
     const scope = clientStorageScope(options);
     this.tokenKey = `slotsync.token.${scope}`;
     this.pkceKey = `slotsync.pkce.${scope}`;
@@ -147,7 +152,7 @@ export class AuthManager {
       throw error;
     }
 
-    const currentUrl = new URL(window.location.href);
+    const currentUrl = new URL(this.environment.currentUrl());
     if (
       this.isCallbackUrl(currentUrl) &&
       (currentUrl.searchParams.has('code') || currentUrl.searchParams.has('error'))
@@ -170,7 +175,7 @@ export class AuthManager {
       verifier,
       state,
       redirectUri: this.options.redirectUri,
-      returnTo: window.location.href,
+      returnTo: this.environment.currentUrl(),
       createdAt: Date.now(),
     };
     this.writePkce(entry);
@@ -188,7 +193,11 @@ export class AuthManager {
     );
     authorizeUrl.searchParams.set('policy', encodePolicy(this.options.policy));
 
-    window.location.assign(authorizeUrl.toString());
+    await this.environment.assign(authorizeUrl.toString());
+    if (this.environment.interactive) {
+      // Loopback hosts received the callback inside assign().
+      await this.handleCallback();
+    }
     await this.ready;
   }
 
@@ -270,7 +279,7 @@ export class AuthManager {
   }
 
   private async handleCallback(): Promise<void> {
-    const url = new URL(window.location.href);
+    const url = new URL(this.environment.currentUrl());
     if (!this.isCallbackUrl(url)) return;
 
     const oauthError = url.searchParams.get('error');
@@ -354,7 +363,7 @@ export class AuthManager {
 
   private restoreReturnTo(returnTo: string): void {
     const target = new URL(returnTo);
-    const current = new URL(window.location.href);
+    const current = new URL(this.environment.currentUrl());
 
     if (
       target.origin === current.origin &&
@@ -362,29 +371,25 @@ export class AuthManager {
       target.search === current.search
     ) {
       if (target.hash && target.hash !== current.hash) {
-        window.history.replaceState(
-          window.history.state,
-          '',
-          target.pathname + target.search + target.hash,
-        );
+        this.environment.cleanUrl(target.pathname + target.search + target.hash);
       }
       return;
     }
 
-    window.location.replace(returnTo);
+    this.environment.replace(returnTo);
   }
 
   private isCallbackUrl(url: URL): boolean {
-    const target = new URL(this.options.redirectUri, window.location.origin);
+    const target = new URL(this.options.redirectUri, this.environment.origin());
     return url.origin === target.origin && url.pathname === target.pathname;
   }
 
   private clearCallbackParams(): void {
-    const url = new URL(window.location.href);
+    const url = new URL(this.environment.currentUrl());
     for (const key of ['code', 'state', 'error', 'error_description', 'error_uri', 'scope']) {
       url.searchParams.delete(key);
     }
-    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    this.environment.cleanUrl(url.pathname + url.search + url.hash);
   }
 
   private async failAuth(message: string): Promise<void> {
@@ -403,7 +408,7 @@ export class AuthManager {
 
   private async clearCache(): Promise<void> {
     try {
-      const cache = this.options.cache as SlotCache & { clearScope?: () => Promise<void> };
+      const cache = this.options.cache as ValueCache & { clearScope?: () => Promise<void> };
       if (typeof cache.clearScope === 'function') {
         await cache.clearScope();
       } else {
@@ -426,6 +431,7 @@ export class AuthManager {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
+          ...(this.environment.userAgent ? { 'User-Agent': this.environment.userAgent } : {}),
         },
         body: new URLSearchParams(params),
         cache: 'no-store',
@@ -472,6 +478,7 @@ export class AuthManager {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
+          ...(this.environment.userAgent ? { 'User-Agent': this.environment.userAgent } : {}),
         },
         body: new URLSearchParams({ token, token_type_hint: hint }),
         cache: 'no-store',
@@ -503,6 +510,7 @@ export class AuthManager {
         baseUrl: this.options.baseUrl,
         redirectUri: this.options.redirectUri,
         cid: this.options.cid,
+        userAgent: this.environment.userAgent,
       });
       this.saveRegistration(registration);
       return registration.clientId;
@@ -552,19 +560,11 @@ export class AuthManager {
   }
 
   private get localStore(): Storage | null {
-    try {
-      return window.localStorage;
-    } catch {
-      return null;
-    }
+    return this.environment.localStorage();
   }
 
   private get sessionStore(): Storage | null {
-    try {
-      return window.sessionStorage;
-    } catch {
-      return null;
-    }
+    return this.environment.sessionStorage();
   }
 
   private readStoredTokens(): StoredTokens | null {
