@@ -240,8 +240,9 @@ class LivenessStorageIT {
 
         // 子行引用不存在的 incarnation：外键拒绝（A5）
         assertThatThrownBy(() -> this.db.dp().update(
-                "INSERT INTO slot_version (user_id, cid, sid, incarnation_id, version, content, size, created_at) "
-                        + "VALUES ('u1', 'c1', 's1', 999999999, 1, X'00', 1, NOW(3))"))
+                "INSERT INTO slot_version (user_id, cid, sid, incarnation_id, version, actor_id, "
+                        + "content, size, created_at) "
+                        + "VALUES ('u1', 'c1', 's1', 999999999, 1, 'u1', X'00', 1, NOW(3))"))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
