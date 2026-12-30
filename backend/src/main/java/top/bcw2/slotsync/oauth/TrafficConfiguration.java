@@ -29,7 +29,7 @@ public class TrafficConfiguration {
 
     @Bean
     QuotaFilter quotaFilter(QuotaProperties properties, UserByteUsage userByteUsage, ObjectMapper objectMapper,
-            QuotaLimits quotaLimits) {
-        return new QuotaFilter(properties, userByteUsage, objectMapper, quotaLimits);
+            QuotaLimits quotaLimits, top.bcw2.slotsync.dp.SharingAccessService sharingAccess) {
+        return new QuotaFilter(properties, userByteUsage, objectMapper, quotaLimits, sharingAccess);
     }
 }

@@ -13,8 +13,13 @@ import { clientStorageScope } from './scope.js';
 import { assertSid } from './sid.js';
 import { Subscriptions, SyncEngine } from './sync.js';
 import type {
+  IntegrityMetadata,
+  IntegrityResult,
   Policy,
   RetryOptions,
+  ShareAudit,
+  ShareInput,
+  SharedCid,
   SlotListResponse,
   SlotSyncOptions,
   SlotValue,
@@ -24,10 +29,15 @@ import type {
 export * from './errors.js';
 export type {
   CacheOptions,
+  IntegrityMetadata,
+  IntegrityResult,
   Policy,
   PolicyConfig,
   PolicyRetention,
   RetryOptions,
+  ShareAudit,
+  ShareInput,
+  SharedCid,
   SlotListResponse,
   SlotMeta,
   SlotSyncOptions,
@@ -65,11 +75,21 @@ export interface SlotSync {
     options?: RetryOptions,
   ): Promise<void>;
   list(range?: { start: number; end: number }): Promise<SlotListResponse>;
+  verify(sid: string, expectedSha256?: string): Promise<IntegrityResult>;
+  verifyAll(): Promise<IntegrityResult[]>;
+  integrity(sid: string, version?: number): Promise<IntegrityMetadata>;
   subscribe(sid: string, listener: (value: Uint8Array | null) => void): () => void;
   policy: {
     get(): Promise<Policy>;
     /** WebUI policy-editor URL prefilled with this instance's merged policy. */
     editUrl(): string;
+  };
+  sharing: {
+    list(): Promise<SharedCid[]>;
+    grant(input: ShareInput): Promise<SharedCid>;
+    revoke(shareId: string): Promise<void>;
+    audit(): Promise<ShareAudit[]>;
+    sharedWithMe(): Promise<SharedCid[]>;
   };
   on<K extends SlotSyncEventName>(event: K, listener: SlotSyncListener<K>): () => void;
 }
@@ -107,6 +127,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
   if (options.clientId !== undefined) requireNonEmpty(options.clientId, 'clientId');
   requireNonEmpty(options.redirectUri, 'redirectUri');
   requireNonEmpty(options.cid, 'cid');
+  if (options.owner !== undefined) requireNonEmpty(options.owner, 'owner');
 
   if (options.accessToken !== undefined && options.accessToken.length === 0) {
     throw new SlotSyncError('accessToken must not be empty when injecting tokens.', {
@@ -137,6 +158,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     baseUrl,
     clientId: options.clientId,
     cid: options.cid,
+    owner: options.owner,
     redirectUri: options.redirectUri,
   });
   const cache = new SlotCache(cacheDatabaseName(storageScope, getCacheTabId()), {
@@ -175,6 +197,7 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
   const http = new HttpClient({
     baseUrl,
     cid: options.cid,
+    owner: options.owner,
     getAccessToken: () => auth.getAccessToken(),
     refreshAccessToken: () => auth.refreshAccessToken(),
     isInjected: injected !== undefined,
@@ -208,6 +231,9 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     putConditional: (sid, merge, options) => data.putConditional(sid, merge, options),
     deleteConditional: (sid, predicate, options) => data.deleteConditional(sid, predicate, options),
     list: (range) => data.list(range),
+    verify: (sid, expectedSha256) => data.verify(sid, expectedSha256),
+    verifyAll: () => data.verifyAll(),
+    integrity: (sid, version) => data.integrity(sid, version),
     subscribe: (sid, listener) => {
       assertSid(sid);
       return sync.subscribe(sid, listener);
@@ -215,6 +241,13 @@ export function createSlotSync(options: SlotSyncOptions): SlotSync {
     policy: {
       get: () => http.getPolicy(),
       editUrl: () => policyEditUrl({ gatewayUrl: baseUrl, cid: options.cid, policy }),
+    },
+    sharing: {
+      list: () => http.listShares(),
+      grant: (input) => http.grantShare(input),
+      revoke: (shareId) => http.revokeShare(shareId),
+      audit: () => http.shareAudit(),
+      sharedWithMe: () => http.sharedWithMe(),
     },
     on: (event, listener) => events.on(event, listener),
   };

@@ -430,8 +430,19 @@
                 <span class="version-meta__label">incarnation</span>
                 <span class="version-meta__value mono">#{entry.incarnation}</span>
               </div>
+              {#if entry.actor_id}
+                <div class="version-meta__item">
+                  <span class="version-meta__label">写入者</span>
+                  <span class="version-meta__value mono">{entry.actor_id}</span>
+                </div>
+              {/if}
+              {#if entry.sha256}
+                <div class="version-meta__item">
+                  <span class="version-meta__label">SHA-256</span>
+                  <span class="version-meta__value mono" title={entry.sha256}>{entry.sha256.slice(0, 16)}…</span>
+                </div>
+              {/if}
             </div>
-
             {#if !entry.content_available}
               <p class="version-reclaimed-note">
                 该版本内容已按保留策略回收（预期状态，仅保留元数据），不可恢复。

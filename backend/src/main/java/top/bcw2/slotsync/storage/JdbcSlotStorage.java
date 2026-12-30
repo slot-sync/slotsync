@@ -36,7 +36,7 @@ import top.bcw2.slotsync.oauth.QuotaLimits;
 /// - 读：delta 先取参考 checkpoint 内容再 `--patch-from` 还原，API 永远返回全量。
 /// - checkpoint 晋升时**物化**（delta → 全量），保证任何 delta 的参考永远是全量，深度恒 1。
 /// - 配额按 `stored_size`（实际落库字节）算，不是全量 size。
-public class JdbcSlotStorage implements SlotStorage {
+public class JdbcSlotStorage implements AttributedSlotStorage {
 
     /// zstd 压缩等级（与 `zstd -3` 对齐；delta 本身很小，等级影响有限）。
     private static final int ZSTD_LEVEL = 3;
@@ -70,6 +70,12 @@ public class JdbcSlotStorage implements SlotStorage {
 
     @Override
     public VersionRef put(String userId, String cid, String sid, byte[] content, WritePrecondition precondition) {
+        return put(userId, cid, sid, content, precondition, userId);
+    }
+
+    @Override
+    public VersionRef put(String userId, String cid, String sid, byte[] content, WritePrecondition precondition,
+            String actorId) {
         Instant now = Instant.now();
         Timestamp ts = Timestamp.from(now);
         int size = content.length;
@@ -107,8 +113,8 @@ public class JdbcSlotStorage implements SlotStorage {
             this.jdbc.update(con -> {
                 PreparedStatement ps = con.prepareStatement(
                         "INSERT INTO slot_version (user_id, cid, sid, incarnation_id, version, content, size, "
-                                + "created_at, encoding, base_version, stored_size) "
-                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                + "created_at, encoding, base_version, stored_size, actor_id) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         Statement.RETURN_GENERATED_KEYS);
                 ps.setString(1, userId);
                 ps.setString(2, cid);
@@ -125,6 +131,7 @@ public class JdbcSlotStorage implements SlotStorage {
                     ps.setLong(10, stored.baseVersion());
                 }
                 ps.setLong(11, stored.storedSize());
+                ps.setString(12, actorId == null ? userId : actorId);
                 return ps;
             }, keyHolder);
             long rowId = keyHolder.getKey().longValue();
@@ -206,13 +213,14 @@ public class JdbcSlotStorage implements SlotStorage {
             return null;
         }
         List<SlotValue> rows = this.jdbc.query(
-                "SELECT v.version, v.content, v.encoding, v.base_version, v.size FROM slot s "
+                "SELECT v.version, v.content, v.encoding, v.base_version, v.size, v.actor_id FROM slot s "
                         + "JOIN slot_version v ON v.id = s.version "
                         + "WHERE s.incarnation_id = ?",
                 (rs, rowNum) -> new SlotValue(
                         new VersionRef(incarnationId, rs.getLong("version")),
                         restore(incarnationId, rs.getBytes("content"), rs.getString("encoding"),
-                                rs.getObject("base_version", Long.class), rs.getLong("size"))),
+                                rs.getObject("base_version", Long.class), rs.getLong("size")),
+                        rs.getString("actor_id")),
                 incarnationId);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -276,13 +284,42 @@ public class JdbcSlotStorage implements SlotStorage {
     }
 
     @Override
+    public SlotPage list(String userId, String cid, int offset, int limit, java.util.Set<String> sidPrefixes) {
+        if (sidPrefixes.contains("")) return list(userId, cid, offset, limit);
+        StringBuilder filter = new StringBuilder();
+        List<Object> args = new ArrayList<>();
+        args.add(userId);
+        args.add(cid);
+        for (String prefix : sidPrefixes) {
+            if (!filter.isEmpty()) filter.append(" OR ");
+            filter.append("s.sid LIKE ? ESCAPE '!'");
+            String escaped = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            args.add(escaped + "%");
+        }
+        String from = " FROM slot s JOIN slot_version v ON v.id = s.version "
+                + "JOIN slot_incarnation i ON i.id = s.incarnation_id "
+                + "JOIN cid_liveness l ON l.cid_id = i.cid_id "
+                + "WHERE l.user_id = ? AND l.cid = ? AND i.retired = 0 AND (" + filter + ") ";
+        List<Object> page = new ArrayList<>(args);
+        page.add(limit);
+        page.add(offset);
+        List<SlotMeta> items = this.jdbc.query("SELECT s.sid, s.incarnation_id, v.version, s.size, s.updated_at "
+                        + from + "ORDER BY s.sid LIMIT ? OFFSET ?",
+                (rs, rowNum) -> SlotMeta.of(rs.getString("sid"),
+                        new VersionRef(rs.getLong("incarnation_id"), rs.getLong("version")),
+                        rs.getLong("size"), rs.getTimestamp("updated_at").toInstant()), page.toArray());
+        Long total = this.jdbc.queryForObject("SELECT COUNT(*)" + from, Long.class, args.toArray());
+        return new SlotPage(items, total == null ? 0 : total);
+    }
+
+    @Override
     public VersionPage listVersions(String userId, String cid, String sid, int offset, int limit) {
         Long incarnationId = this.liveness.liveIncarnationForUser(userId, cid, sid).orElse(null);
         if (incarnationId == null) {
             return new VersionPage(List.of(), 0);
         }
         List<VersionMeta> items = this.jdbc.query(
-                "SELECT version, incarnation_id, created_at, size, is_checkpoint, content_reclaimed "
+                "SELECT version, incarnation_id, created_at, size, is_checkpoint, content_reclaimed, actor_id "
                         + "FROM slot_version WHERE incarnation_id = ? ORDER BY version LIMIT ? OFFSET ?",
                 (rs, rowNum) -> VersionMeta.of(
                         rs.getLong("version"),
@@ -290,7 +327,8 @@ public class JdbcSlotStorage implements SlotStorage {
                         rs.getTimestamp("created_at").toInstant(),
                         rs.getLong("size"),
                         rs.getBoolean("is_checkpoint"),
-                        !rs.getBoolean("content_reclaimed")),
+                        !rs.getBoolean("content_reclaimed"),
+                        rs.getString("actor_id")),
                 incarnationId, limit, offset);
         Long total = this.jdbc.queryForObject(
                 "SELECT COUNT(*) FROM slot_version WHERE incarnation_id = ?",
@@ -305,7 +343,7 @@ public class JdbcSlotStorage implements SlotStorage {
             return VersionContent.notFound();
         }
         List<VersionContent> rows = this.jdbc.query(
-                "SELECT content, encoding, base_version, size, content_reclaimed FROM slot_version "
+                "SELECT content, encoding, base_version, size, content_reclaimed, actor_id FROM slot_version "
                         + "WHERE incarnation_id = ? AND version = ?",
                 (rs, rowNum) -> {
                     byte[] stored = rs.getBytes("content");
@@ -314,7 +352,8 @@ public class JdbcSlotStorage implements SlotStorage {
                     }
                     byte[] content = restore(incarnationId, stored, rs.getString("encoding"),
                             rs.getObject("base_version", Long.class), rs.getLong("size"));
-                    return content == null ? VersionContent.reclaimed() : VersionContent.found(content);
+                    return content == null ? VersionContent.reclaimed()
+                            : VersionContent.found(content, rs.getString("actor_id"));
                 },
                 incarnationId, version);
         return rows.isEmpty() ? VersionContent.notFound() : rows.get(0);
