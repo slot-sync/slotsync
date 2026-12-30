@@ -77,6 +77,7 @@ interface SlotMeta {
 }
 ```
 
+- **sid 输入契约**：sid 必须是 **1–128 个 ASCII 字符**，匹配 **`[A-Za-z0-9._-]`**。不允许 `/`、`?`、`#`、`%`、空白、控制字符或非 ASCII 字符；`isSid()`、`SID_PATTERN`、`SID_MAX_LENGTH` 可供应用在表单/持久化前复用。`get` / `getSWR` / `put` / `delete` / `putConditional` / `deleteConditional` / `subscribe` 都在读缓存、调用应用回调或发网络请求前校验；非法输入抛 `SlotSyncError`，`code: 'invalid_sid'`，消息包含该 sid 与规则。`subscribe` 同步抛出，数据方法返回 rejected Promise。
 - 版本号是 SDK 内部对账机制，`get`/`put` 不暴露；`list` 的 `SlotMeta.(version, incarnation)` 供应用自行对账/展示。**版本比较必须用 `(incarnation, version)` 元组**：删除后重建的 slot 版本从 1 重新开始。404 的归因由 `error` 码区分（`cid_not_found` / `slot_not_found`），SDK 直接判定；cid 已删 → `CidDeletedError` 错误（提示重新 OAuth 授权）。
 - **`get` 是 pass-through 读取**：调用时向网关读取当前值，网络可达时返回服务端当前字节（304 时复用与其同版本的缓存字节）；服务端当前无此 slot 时返回 `null`。成功读到的新版本会更新缓存并按版本变化通知订阅者。`get` 不把旧值当成功结果返回：只有发生 `NetworkError`（离线/请求未能到达服务端）时才回退到本地最近一次缓存值；没有缓存则原样抛出 `NetworkError`。401/403/429/5xx、`CidDeletedError` 等其他错误绝不由缓存掩盖，缓存也从不用于写路径。
 - **`getSWR` 是唯一的 stale-while-revalidate 读取**：有缓存时立即返回该值（不等待网络），同时在后台刷新、失败静默保留缓存，新值经 `subscribe` 分发；因此它可能返回旧值，应用需要自行接受这一点。没有缓存时行为与 `get` 相同（等网络）。其他读写 API 均不提供 stale 返回值，缓存只是不影响契约的内部优化。

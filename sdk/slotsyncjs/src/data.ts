@@ -3,6 +3,7 @@ import { ConvergedError, NetworkError, RateLimitedError, SlotSyncError } from '.
 import type { HttpClient, WriteConditions } from './http.js';
 import { compareVersions, versionToken, type VersionRef } from './version.js';
 import { decompressPatch } from './zstd.js';
+import { assertSid } from './sid.js';
 import type { RetryOptions, SlotListResponse, SlotValue, Value } from './types.js';
 
 export type SlotDispatch = (sid: string, value: Uint8Array | null) => void;
@@ -110,6 +111,7 @@ export class DataApi {
    * slot). Only a network failure falls back to the last cached value, if any.
    */
   async get(sid: string): Promise<Uint8Array | null> {
+    assertSid(sid);
     try {
       const entry = await this.refreshSlot(sid);
       return entry ? entry.value : null;
@@ -128,6 +130,7 @@ export class DataApi {
    * network, like {@link get}.
    */
   async getSWR(sid: string): Promise<Uint8Array | null> {
+    assertSid(sid);
     const cached = await this.readCache(sid);
     if (cached) {
       void this.refreshSlot(sid).catch(() => {
@@ -140,6 +143,7 @@ export class DataApi {
   }
 
   async put(sid: string, value: SlotValue): Promise<void> {
+    assertSid(sid);
     const bytes = toBytes(value);
     const previous = await this.readCache(sid);
     const version = await this.http.putSlot(sid, bytes);
@@ -159,6 +163,7 @@ export class DataApi {
   }
 
   async delete(sid: string): Promise<void> {
+    assertSid(sid);
     await this.http.deleteSlot(sid);
     const wasLive = this.isLive(sid);
     this.markDeleted(sid);
@@ -181,6 +186,7 @@ export class DataApi {
     merge: (old: Value | null, attempts: number) => Value | Promise<Value>,
     options?: RetryOptions,
   ): Promise<void> {
+    assertSid(sid);
     const retry = resolveRetryOptions(options);
     let attempts = 0;
     while (true) {
@@ -225,6 +231,7 @@ export class DataApi {
     predicate: (old: Value | null, attempts: number) => boolean | Promise<boolean>,
     options?: RetryOptions,
   ): Promise<void> {
+    assertSid(sid);
     const retry = resolveRetryOptions(options);
     let attempts = 0;
     let falseRounds = 0;
