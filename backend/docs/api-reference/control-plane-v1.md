@@ -5,7 +5,7 @@
 ## 1. 角色与流
 
 - **cid（client namespace）**：应用传给 SDK 的唯一 id，数据寻址与授权粒度。
-- **WebUI 会话**：`SLOTSYNC_SESSION` cookie（httpOnly/Secure/SameSite=Lax），控制面库 `web_session` 表保存 token 的 SHA-256（不存明文）、创建时间、最后使用时间、UA 与滑动到期时间；`server.servlet.session.timeout`（默认 30d）同时决定闲置超时与 cookie Max-Age。**同源部署**（默认 WebUI 打包进网关 jar，一个进程服务全部路径），无跨域 cookie 问题。cookie 的 `Secure` 默认开启；本地用明文 HTTP 调试时需显式设 `SLOTSYNC_SESSION_COOKIE_SECURE=false`，否则浏览器不回传会话 cookie。**多实例共享同一控制面库即共享登录态**（不依赖共享内存或 Redis），重启保活；容器自己的 `HttpSession` 只承载一次认证流程的临时状态（CSRF / 请求缓存）。过期行由定时任务清理（`slotsync.cp.session.cleanup-interval-ms` 默认 300000，`cleanup-initial-delay-ms` 默认 60000）；改密、重置密码、删除账号、踢出会话、删除 cid 后，相关会话行在下一次请求即失效。
+- **WebUI 会话**：`SLOTSYNC_SESSION` cookie（httpOnly/Secure/SameSite=Lax），控制面库 `web_session` 表保存 token 的 SHA-256（不存明文）、创建时间、最后使用时间、UA 与滑动到期时间；`server.servlet.session.timeout`（默认 30d）同时决定闲置超时与 cookie Max-Age。**同源部署**（默认 WebUI 打包进网关 jar，一个进程服务全部路径），无跨域 cookie 问题。cookie 的 `Secure` 默认开启；本地用明文 HTTP 调试时需显式设 `SERVER_SERVLET_SESSION_COOKIE_SECURE=false`，否则浏览器不回传会话 cookie。**多实例共享同一控制面库即共享登录态**（不依赖共享内存或 Redis），重启保活；容器自己的 `HttpSession` 只承载一次认证流程的临时状态（CSRF / 请求缓存）。过期行由定时任务清理（`slotsync.cp.session.cleanup-interval-ms` 默认 300000，`cleanup-initial-delay-ms` 默认 60000）；改密、重置密码、删除账号、踢出会话、删除 cid 后，相关会话行在下一次请求即失效。
 - 安全套件已落地：按 IP 的最大重试、失败锁定与手工解锁、passkey 登录、邮箱验证与重置密码、邀请改邮箱、refresh token 轮换与重放检测。早期计划中的「裸邮箱密码 + 匿名爆破面」已被该实现取代，对应风险条款随之失效；策略开关与阈值在 `slotsync.security.*`（`backend-design.md` §4）。
 - **待验证账号的边界**：能登录、能走完 OAuth 授权码流程并换到 token，但除登录、注册、账号删除与自助恢复以外，每个请求都返回 `403 email_verification_required`（WebUI 据此弹模态）。开关关闭时注册即 active；**既有账号不追溯标记**——打开开关不会把任何人锁在外面。
 - **passkey 是替代密码的登录方式**，不是第二因子；丢失认证器时用「密码 + TOTP」回到账号。refresh token 每次刷新都轮换，旧值重放会吊销整条 grant（`oauth.md` §3）。
@@ -64,7 +64,7 @@
 > **cid 生命周期与策略写入归控制面（会话认证，仅 WebUI）**：SDK 不持有注册/策略写入/列表/删除 cid 的权限；策略对 SDK 仅提供数据面只读端点。新 cid 两条创建路径：OAuth 授权确认时同步创建（WebUI 持会话，经本组注册端点）；或用户显式注册。
 > **策略归属客户端、执行在服务端**：服务端不预设初值；注册时原子携带完整策略（客户端指定策略的唯一窗口），后续修改仅限用户经 WebUI（本组 `PUT policy`），不进 slot 读写协议。默认值在 SDK 配置文件合并逻辑中；SDK 不覆写用户设置，只在业务变化或参数明显不合理时建议用户修改。
 > **策略存储形态**：策略按**用户提交的原文**落库（服务端只做一次解析校验，字段名/取值/未知字段原样保留，仅空白归一化），因此 `GET policy` 读出的 JSON 可原样 `PUT` 回去。库列类型为 MySQL `json`，MySQL 8 会重排对象键（字段集合不变，键序不保证），MariaDB 保留原序。
-> **策略编辑页预填 URL（#31，已实现）**：WebUI 支持 `/dashboard?tab=spaces&cid=<cid>&policy=<base64url(JSON)>`，由 SDK `policy.editUrl()` 生成；已登录 WebUI 打开后为对应 cid 预填策略编辑表单（仅预填，畸形 payload 忽略并提示），用户核对/编辑后仍经本组 `PUT /cp/v1/clients/{cid}/policy` 提交。
+> **策略编辑页预填 URL（#31，已实现）**：WebUI 的独立策略编辑页支持 `/policy?cid=<cid>&policy=<base64url(JSON)>`（#108 起为独立页面，旧的 `/dashboard?tab=spaces&...` 链接会转发到该页），由 SDK `policy.editUrl()` 生成；已登录 WebUI 打开后为对应 cid 预填策略编辑表单（仅预填，畸形 payload 忽略并提示），用户核对/编辑后仍经本组 `PUT /cp/v1/clients/{cid}/policy` 提交。
 
 ### 3.1 实例管理（`/cp/v1/admin/**`，仅实例管理员）
 

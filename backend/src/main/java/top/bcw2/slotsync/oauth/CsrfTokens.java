@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.security.web.csrf.CsrfTokenRequestHandler;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
 
 /// 从请求里取 CSRF 令牌（确认页表单回填用）。
@@ -37,6 +38,17 @@ public final class CsrfTokens {
     /// 测试也用同一个实例（见 `ConsentCsrfTest`）。
     public static CsrfTokenRequestHandler requestHandler() {
         return new XorCsrfTokenRequestAttributeHandler();
+    }
+
+    /// 生产同款的 CSRF Cookie 仓库。
+    ///
+    /// 仓库默认的请求头名是 `X-XSRF-TOKEN`，而 WebUI 与确认页统一使用
+    /// {@link #HEADER_NAME}；不显式对齐的话，Cookie 仓库会让 `CsrfFilter`
+    /// 只认 `X-XSRF-TOKEN`，WebUI 的 `X-CSRF-TOKEN` 请求头在到达业务前就被 403。
+    public static CookieCsrfTokenRepository cookieTokenRepository() {
+        CookieCsrfTokenRepository repository = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        repository.setHeaderName(HEADER_NAME);
+        return repository;
     }
 
     /// 取当前请求的 CSRF 令牌；取不到返回 null（调用方按「缺令牌」处理，fail closed）。

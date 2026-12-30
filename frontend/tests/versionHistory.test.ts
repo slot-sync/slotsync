@@ -4,6 +4,8 @@ import {
   VERSION_PAGE_SIZE,
   deleteSlotVersion,
   describeVersionError,
+  formatRelativeTime,
+  getSlotVersionStar,
   getSlotVersionValue,
   listSlotVersions,
   mergeVersionPages,
@@ -11,6 +13,7 @@ import {
   newestVersionWindow,
   newerVersionWindow,
   olderVersionWindow,
+  summarizeVersions,
   type SlotVersion,
 } from '../src/lib/versionHistory.js';
 
@@ -108,6 +111,16 @@ describe('slot version API wrappers', () => {
     expect(calls[0].init.method).toBe('DELETE');
     expect(calls[0].init.body).toBeUndefined();
   });
+
+  it('fetches star dependencies for a version', async () => {
+    const calls = stubFetch(mockJsonResponse(200, { base: 5, patches: [6, 7, 9] }));
+    await expect(getSlotVersionStar('cid/a', 'sid#1', 5)).resolves.toEqual({
+      base: 5,
+      patches: [6, 7, 9],
+    });
+    expect(calls[0].url).toBe('/cp/v1/clients/cid%2Fa/slots/sid%231/versions/5/star');
+    expect(calls[0].init.method).toBe('GET');
+  });
 });
 
 describe('version pagination windows', () => {
@@ -172,5 +185,35 @@ describe('version error descriptions', () => {
     expect(describeVersionError(new ApiError(500, 'internal', 'boom'))).toBe('boom');
     expect(describeVersionError(new Error('网络中断'))).toBe('网络中断');
     expect(describeVersionError('unknown')).toBe('请求失败，请稍后重试。');
+  });
+});
+
+describe('version summary and relative time helpers', () => {
+  it('summarizes checkpoint, delta, availability counts, and max size', () => {
+    const summary = summarizeVersions([
+      version({ version: 4, size: 120, is_checkpoint: false, content_available: true }),
+      version({ version: 3, size: 512, is_checkpoint: true, content_available: true }),
+      version({ version: 2, size: 80, is_checkpoint: false, content_available: false }),
+      version({ version: 1, size: 256, is_checkpoint: true, content_available: false }),
+    ]);
+    expect(summary).toEqual({
+      checkpoints: 2,
+      deltas: 2,
+      reclaimed: 2,
+      available: 2,
+      maxSize: 512,
+    });
+  });
+
+  it('formats relative timestamps across scales', () => {
+    const now = Date.parse('2026-12-29T12:00:00Z');
+    expect(formatRelativeTime('2026-12-29T11:59:40Z', now)).toBe('刚刚');
+    expect(formatRelativeTime('2026-12-29T11:45:00Z', now)).toBe('15 分钟前');
+    expect(formatRelativeTime('2026-12-29T08:00:00Z', now)).toBe('4 小时前');
+    expect(formatRelativeTime('2026-12-26T12:00:00Z', now)).toBe('3 天前');
+    expect(formatRelativeTime('2026-09-29T12:00:00Z', now)).toBe('3 个月前');
+    expect(formatRelativeTime('2024-12-29T12:00:00Z', now)).toBe('2 年前');
+    expect(formatRelativeTime('not-a-date', now)).toBe('—');
+    expect(formatRelativeTime(null, now)).toBe('—');
   });
 });

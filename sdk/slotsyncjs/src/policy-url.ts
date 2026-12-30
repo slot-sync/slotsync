@@ -46,8 +46,7 @@ export function policyEditUrl(options: PolicyEditUrlOptions): string {
   }
 
   const policy = mergePolicy(options.policy);
-  const url = new URL(`${baseUrl}/dashboard`);
-  url.searchParams.set('tab', 'spaces');
+  const url = new URL(`${baseUrl}/policy`);
   url.searchParams.set('cid', cid);
   url.searchParams.set('policy', encodePolicy(policy));
   return url.toString();

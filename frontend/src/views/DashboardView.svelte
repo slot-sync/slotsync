@@ -22,7 +22,6 @@
     type TokenInfo,
     type Usage,
   } from '../lib/control.js';
-  import { readPolicyPrefill, type PolicyPrefill } from '../lib/policy.js';
   import { loginTarget } from '../lib/target.js';
   import AccountPanel from './AccountPanel.svelte';
   import AdminPanel from './AdminPanel.svelte';
@@ -50,10 +49,18 @@
     return value !== null && TABS.some((item) => item.id === value);
   }
 
-  const initialPolicyPrefill = readPolicyPrefill(window.location.search);
+  // #108：策略编辑有独立页面。旧的 `/dashboard?tab=spaces&cid=..&policy=..`
+  // 预填链接仍可用，但直接转发到 `/policy`，不再落在空间管理选项卡里。
+  const legacyPolicyLink = new URL(window.location.href);
+  if (legacyPolicyLink.searchParams.has('policy')) {
+    const target = new URL('/policy', window.location.origin);
+    const cid = legacyPolicyLink.searchParams.get('cid');
+    if (cid) target.searchParams.set('cid', cid);
+    target.searchParams.set('policy', legacyPolicyLink.searchParams.get('policy') ?? '');
+    window.location.replace(target.toString());
+  }
 
   function initialTab(): Tab {
-    if (initialPolicyPrefill.status !== 'none') return 'spaces';
     const fromUrl = new URLSearchParams(window.location.search).get('tab');
     if (isTab(fromUrl)) return fromUrl;
     const stored = sessionStorage.getItem(TAB_KEY);
@@ -67,7 +74,6 @@
   let sessions = $state<SessionInfo[]>([]);
   let heatmap = $state<HeatmapDay[]>([]);
   let tab = $state<Tab>(initialTab());
-  let policyPrefill = $state<PolicyPrefill>(initialPolicyPrefill);
   let loading = $state(true);
   let refreshing = $state(false);
   let logoutBusy = $state(false);
@@ -175,15 +181,6 @@
     sessionStorage.setItem(TAB_KEY, next);
     const url = new URL(window.location.href);
     url.searchParams.set('tab', next);
-    window.history.replaceState(null, '', url.toString());
-  }
-
-  /// 预填参数只消费一次：应用后从 URL 移除，避免刷新后覆盖用户后续编辑。
-  function consumePolicyPrefill(): void {
-    policyPrefill = { status: 'none' };
-    const url = new URL(window.location.href);
-    url.searchParams.delete('policy');
-    url.searchParams.delete('cid');
     window.history.replaceState(null, '', url.toString());
   }
 
@@ -295,13 +292,7 @@
           {/if}
         {:else if tab === 'spaces'}
           {#if resourcesLoaded}
-            <SpacesPanel
-              {clients}
-              prefill={policyPrefill}
-              onPrefillConsumed={consumePolicyPrefill}
-              onChanged={() => refresh()}
-              onError={reportError}
-            />
+            <SpacesPanel {clients} onChanged={() => refresh()} onError={reportError} />
           {:else}
             <section class="panel-card"><p class="muted">验证邮箱后可管理空间。</p></section>
           {/if}
