@@ -13,7 +13,7 @@
 - **授权确认时同步创建新 cid**：请求的 cid 尚不存在也可授出 scope；用户在确认页勾选同意即同步创建该 cid（注册原子携带完整策略 JSON，服务端不预设初值）。WebUI 此时持会话，创建走控制面会话认证通道；SDK 拿到 token 时 cid 已存在，不持有注册权限。
 - **已登记的 cid 不重复创建**：确认上下文按当前用户自己的 client 登记表标出每个 cid 是"新建"还是"已登记"（`permission.existing`）。已登记的 cid **沿用已保存的策略**（本次授权不改动策略，页面不提供策略编辑入口）；只有未登记的 cid 才用确认后的策略 JSON 原子注册。
 - **策略经 authorize 扩展参数传递**：SDK 将完整策略 JSON 编码为 authorize 的扩展 query 参数 `policy`（base64url(JSON)，RFC 6749 允许扩展参数，框架透传）；WebUI 确认页解析预填，用户可修改后提交，注册时携带的是**用户确认后的策略**。与 #31 的配置预填 URL 使用同一套编码。
-- 授权类型：**授权码 + PKCE**（S256，必须）。无密码模式、无隐式流。
+- 授权类型：**授权码 + PKCE**（S256，必须）与 **RFC 8628 设备授权**。无密码模式、无隐式流；设备流用于电视/CLI 等输入不便或需要手机扫码批准的终端。
 
 ## 2. 端点
 
@@ -22,11 +22,12 @@
 | `GET` | `/oauth2/authorize` | 授权入口（框架端点） | query：`client_id, redirect_uri, response_type=code, code_challenge, code_challenge_method=S256, state, scope`；未登录 → WebUI 登录页；已登录 → 授权确认页（按 cid 勾选）→ 302 回 `redirect_uri?code=...&state=...`；client/redirect_uri 校验失败 → `400`（不回跳）。**授权端点的 POST（确认页自动提交回跳）需要 CSRF 令牌**，GET 授权请求不受影响 |
 | `GET` | `/oauth2/consent` | 授权确认页（gateway 自带，非框架端点） | 框架返回 `302 Location=/oauth2/consent?client_id=...&scope=...&state=...`；**浏览器导航**（Accept 含 `text/html`）→ 下发前端 SPA 外壳（登录/注册页与授权页同一个应用），未登录先 `302 /login?continue=<原地址>`；**XHR**（Accept 为 `application/json`）→ 返回确认上下文 JSON，未登录 `401`；无前端产物时回退服务端直出确认页。页面只渲染**请求的** scope（未请求的权限点不可提交，SAS 会拒绝提交未请求 scope）；已授过的 scope 渲染为 checked+disabled；每个 cid 标出**已登记**（沿用已保存策略）还是**待新建**（按确认后的策略注册）。**页面与确认提交都带 CSRF 令牌**（隐藏字段 `_csrf`），缺令牌 → `403` |
 | `POST` | `/oauth2/consent` | 提交确认决定 | `application/x-www-form-urlencoded`（服务端直出页）：`client_id`、`state`、`scope`（可多个）、`policy`、`cancel`；`application/json`（WebUI）：`{decision, client_id, state, scopes?, policy?}`，`decision=deny` → `{decision, redirect}`（回跳 `redirect_uri?error=access_denied&state=...`），`decision=approve` → `{decision, action, method, fields, created_cids, existing_cids}`（`fields` 含 `_csrf`、`client_id`、`state`、`scope[]`，前端用隐藏表单 POST 回 `action` 即 `/oauth2/authorize`；`created_cids` 是本次新建的 cid，`existing_cids` 是沿用已保存策略的 cid）。未登录 → `401`（JSON）/ `302`（表单）。**提交的 scope 必须是请求过的 cid 权限点**：越权 scope（未请求的 cid 或非 `client:{cid}:*` 形态）→ `400`，不签发授权 |
+| `POST` | `/oauth2/device_authorization` | 设备授权入口（RFC 8628，见 §2.2） | public client，form：`client_id, scope, policy?` → `{device_code, user_code, verification_uri, verification_uri_complete, expires_in=600, interval=5}`；`verification_uri_complete` 可直接生成二维码，手机打开 `/device?code=...` 批准 |
 | `POST` | `/oauth2/token` | 换 token / 刷新（框架端点） | public client，body 带 `client_id`（无 client secret）；`authorization_code`：`code, code_verifier, client_id, redirect_uri` → `{access_token, token_type=Bearer, expires_in, refresh_token, scope}`；`refresh_token`：同形响应；code 一次性，时效默认 5min |
 | `POST` | `/oauth2/register` | 动态注册 client（RFC 7591，见 §2.1） | JSON body → `201` + `{client_id, client_id_issued_at, redirect_uris, grant_types, response_types, token_endpoint_auth_method, client_name, scope}`；public client，不签 secret；`slotsync.oauth.registration.enabled=false` 时端点不存在（`404`）；按来源 IP 限流（默认 60 次/小时），超限 `429` |
 | `POST` | `/oauth2/revoke` | 吊销 token（RFC 7009） | form 参数：`token`（必填）、`token_type_hint`（可选）→ `200`，幂等；**无需 client 认证**（token 本身即凭据），`200` 空 body |
 | `POST` | `/oauth2/introspect` | opaque token 反查（资源服务器内部使用） | `token` → `{active, scope, sub, ...}`；access token 以哈希落库，按哈希反查（哈希列有索引，反查走索引，不扫全表）；无效/已吊销 → `active=false` |
-| `GET` | `/.well-known/openid-configuration` | OIDC Provider 元数据（框架端点） | 无需登录；绝对 URL 由 issuer 推导。只声明实际能力：`grant_types_supported=[authorization_code, refresh_token]`、`token_endpoint_auth_methods_supported=[none]`、`scopes_supported=[openid]`、`code_challenge_methods_supported=[S256]`；动态注册启用时额外带 `registration_endpoint`（绝对 URL） |
+| `GET` | `/.well-known/openid-configuration` | OIDC Provider 元数据（框架端点） | 无需登录；绝对 URL 由 issuer 推导。只声明实际能力：`grant_types_supported=[authorization_code, refresh_token, urn:ietf:params:oauth:grant-type:device_code]`、`device_authorization_endpoint`（绝对 URL）、`token_endpoint_auth_methods_supported=[none]`、`scopes_supported=[openid]`、`code_challenge_methods_supported=[S256]`；动态注册启用时额外带 `registration_endpoint`（绝对 URL） |
 | `GET` | `/oauth2/jwks` | id_token 验签公钥（框架端点） | JWK Set（RS256）。签名密钥进程内生成，**重启后 `kid`/公钥变化**，客户端应按 `kid` 重新拉取 |
 | `GET` | `/userinfo` | OIDC UserInfo（框架端点） | `Authorization: Bearer <access_token>`；要求 token 的 granted scopes 含 `openid` 且授权记录里存在 id_token，否则 `401 invalid_token` |
 | `GET` | `/connect/logout` | OIDC RP-Initiated Logout（框架端点） | 可选 `id_token_hint`、`post_logout_redirect_uri`（需在 client 注册，当前未配置）、`state`；结束会话后 302 |
@@ -48,7 +49,7 @@ OIDC 与现有 OAuth 流的关系：
 |---|---|---|
 | `redirect_uris` | 是 | 1–10 个；绝对 URI、带 host、不含 fragment；必须 `https`（loopback 的 `localhost` / `127.0.0.1` / `[::1]` 允许 `http`），单个 ≤512 字符 |
 | `client_name` | 否 | ≤200 字符；缺省用 `client_id` |
-| `grant_types` | 否 | 只支持 `authorization_code`、`refresh_token`，且必须含 `authorization_code`；缺省两者都给 |
+| `grant_types` | 否 | 支持 `authorization_code`、`refresh_token`、`urn:ietf:params:oauth:grant-type:device_code`，且必须含 `authorization_code`；缺省三者都给 |
 | `response_types` | 否 | 只支持 `["code"]` |
 | `token_endpoint_auth_method` | 否 | 只支持 `none`（public client：本项目的授权一律用户在场确认，client 没有 secret） |
 | `scope` | 否 | scope **模板**（空格分隔），见 §3；不传则登记后申请不到任何 cid 权限点 |
@@ -60,6 +61,14 @@ OIDC 与现有 OAuth 流的关系：
 登记的 client 落控制面库 `oauth_client` 表（V9 迁移），与 yaml 预注册 client 合并进同一个 `RegisteredClientRepository`：确认页的已授权 client、`oauth2_authorization_consent` 与 token 都按同一种 `RegisteredClient` 处理，不区分来源。
 
 `/.well-known/openid-configuration` 与授权服务器元数据里的 `registration_endpoint`（绝对 URL，由 issuer 推导）只在启用时出现。
+
+### 2.2 设备授权（RFC 8628，#81）
+
+1. 设备 `POST /oauth2/device_authorization`（form：`client_id`、`scope`，可选 `policy`）。服务端生成高熵 `device_code`（库里只存 SHA-256 哈希）与 8 位 `user_code`，默认 10 分钟过期、建议轮询间隔 5 秒。
+2. 设备展示 `verification_uri` + `user_code`，或把 `verification_uri_complete` 直接生成二维码。手机打开 `/device?code=ABCD-2345`，登录后看到 client、请求的 cid 权限与策略；允许或拒绝走会话认证的控制面接口。新 cid 与授权码流一样，必须随批准提交完整策略；已登记 cid 沿用原策略。
+3. 设备按 interval 轮询 `POST /oauth2/token`，参数 `grant_type=urn:ietf:params:oauth:grant-type:device_code`、`client_id`、`device_code`。未批准 → `authorization_pending`；过快 → `slow_down`；拒绝 → `access_denied`；过期 → `expired_token`；批准后一次性换成与授权码流相同的 opaque access token + refresh token。重复兑换 → `invalid_grant`。
+
+设备流只接受 cid scope，不签发 OIDC `id_token`；token 的吊销、轮换、设备 label、控制面凭证列表与授权码流共用同一套实现。批准和轮询都有原子状态迁移，手机端重复点击或两个设备同时轮询不会发出两份 token。
 
 ## 3. scope 体系：按 cid 授权
 

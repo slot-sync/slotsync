@@ -2,6 +2,7 @@
   import AuthView from './views/AuthView.svelte';
   import ConsentView from './views/ConsentView.svelte';
   import DashboardView from './views/DashboardView.svelte';
+  import DeviceView from './views/DeviceView.svelte';
   import ForgotPasswordView from './views/ForgotPasswordView.svelte';
   import PolicyView from './views/PolicyView.svelte';
   import ResetPasswordView from './views/ResetPasswordView.svelte';
@@ -26,6 +27,8 @@
   <DashboardView />
 {:else if path === '/policy'}
   <PolicyView />
+{:else if path === '/device'}
+  <DeviceView />
 {:else if path === '/forgot-password'}
   <ForgotPasswordView />
 {:else if path === '/reset-password'}
