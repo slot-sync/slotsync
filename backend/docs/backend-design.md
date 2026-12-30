@@ -44,7 +44,7 @@ Client C ─┘   TLS   (Spring Boot 4) └─ MySQL（数据库 + 控制面库�
 
 - **项目级不变量：存续 slot 的版本元数据不得被 GC 裁剪；删除后读路径立即不可见**。GC 只回收内容字节，不打元数据（版本号/时间戳/大小/checkpoint 标记保留）；**用户 DELETE slot 立即 retire 当前 incarnation**，读路径看不到，数据行由 liveness GC 异步回收；DELETE cid/账号同样由 GC 按身份回收。
 - **判据**：一个版本「活得越久」越可能是对的；很快被改掉的多半有问题，长期留存价值低。
-- **保留规则按策略 spec v1 执行**（字段与执行语义以 `api-reference/policy-spec-v1.md` 为准，本文不复述）：每轮扫描选中即 checkpoint，GC 对 checkpoint 内容的行为按 `expire_checkpoint` 分类。**已知脆弱点**：纯时长规则会把「错但没人改」的值焊死成 checkpoint；多端 ack 确认是后续可讨论的补救路径（当前不做，设计取舍）。
+- **保留规则按策略 spec v1 执行**（字段与执行语义以 `api-reference/policy-spec-v1.md` 为准，本文不复述）：每轮扫描选中即 checkpoint，GC 对 checkpoint 内容的行为按 `expire_checkpoint` 分类。**已知脆弱点**：纯时长规则会把「错但没人改」的值焊死成 checkpoint；补救载体已定：多端 ack 晋升准则见 `api-reference/policy-spec-v2.md`（#34，执行未落地，v1 继续执行）。
 - **GC 保守起步，别太激进**：默认参数取保守值（SDK 侧），稀疏化逐步放开；分级参数化可借鉴 GFS 轮转 / S3 lifecycle。
 - **扫描调度（已实现：cron + 懒扫描）**：周期归服务端 yaml 配置（`slotsync.gc.retention-interval-ms`，默认 1h；不在管理员面板的运行时设置项内）；策略窗口短于 cron 周期时，数据面写入按 window 节流做懒扫描补算，长于时直接用 cron 结果。
 - **结构（已实现，issue #17/#18）**：每个 incarnation 以最新 checkpoint 为参考字典，新版本压成 zstd delta（压不动就存全量），星形深度恒 1；checkpoint 晋升前先物化依赖 delta，保证任何 delta 的参考都是全量；读取返回全量，数据面 `/patch` 可转发存储的 delta 由 SDK 解包，`/checkpoint` 取字典。活链 diff（深度 > 1）不采用（设计取舍：读放大随深度指数增长，见问题 #17/#18 讨论）。
