@@ -26,7 +26,7 @@
 - **不感知历史版本**：历史浏览是控制面/WebUI 的内容，SDK 契约只有当前值+版本号。当前无 ack 信令；多端 ack 晋升准则的载体见 `policy-spec-v2.md`（#34）——ack 由服务端从既有读路径派生，SDK 无需上报。
 - **value 类型 = `string | Uint8Array`**：string 自动 UTF-8 编码；不假设 JSON，序列化留给应用。
 - **策略行为约束**：SDK 经数据面只读端点读 cid 策略（`policy.get`），**无写入权限**——策略修改仅限用户经 WebUI；注册时原子携带的完整策略是客户端提供初始值的唯一窗口。SDK 只返回当前策略值，是否合理/是否建议修改由应用自行判断；`policy.editUrl()` 生成 WebUI 策略编辑页预填 URL（见下），只提供建议、不写入。
-- **策略默认值与配置合并（SDK 侧使能，非协议依赖）**：协议级要求是写入必须传入完整 policy（客户端不一定走 SDK）；SDK 将**应用传入的策略配置与 SDK 内置默认值合并**（参考 mix-space-lts/core configs.service.ts，借语义不借存储形态）：① 生成默认配置；② 用户配置逐 section 浅合并覆盖默认值；③ **数组整体替换，不合并**；④ 读取收口在单一入口，配置变更后缓存失效重载。合并产物经 authorize `policy` 扩展参数发给 WebUI 确认页，用户确认后生效。
+- **策略默认值与配置合并（SDK 侧使能，非协议依赖）**：协议级要求是写入必须传入完整 policy（客户端不一定走 SDK）；SDK 将**应用传入的策略配置与 SDK 内置默认值合并**（参考 mix-space-lts/core configs.service.ts，借语义不借存储形态）：① 生成默认配置；② 用户配置逐 section 浅合并覆盖默认值；③ **数组整体替换，不合并**；④ 读取收口在单一入口，配置变更后缓存失效重载。合并产物经 authorize `policy` 扩展参数发给 WebUI 确认页，用户确认后生效。调用方显式给出的 `v` 原样保留（未给则默认 `1`），使应用可指向比 SDK 更新的策略 spec 版本。合并产物在 `createSlotSync()` 构造时同步校验一次（#22）：已知 `v=1` 逐字段校验，未知正整数 `v` 仅校验外层形态；失败抛原生 `TypeError`（含字段路径），不做规范外的范围检查、不拒绝额外字段；token 注入模式跳过，`policy.get()` 响应不校验。
 - **策略预填 URL（#31，已实现；#105 增加无状态构建器）**：`policy.editUrl()` 委托纯函数 `policyEditUrl({ gatewayUrl, cid, policy })` 生成 `{gatewayUrl}/policy?cid=<cid>&policy=<base64url(JSON)>`（#108 独立策略页），`policy` 为当前实例合并后的完整策略，与 authorize `policy` 扩展参数同一编码；纯函数也支持完整 `Policy` 或 `PolicyConfig` 覆盖（与构造参数同一合并逻辑），供编辑 `policy.get()` 当前值或用户草稿时使用，无需构造实例。WebUI 的独立策略编辑页（`/policy`）解析后为对应 `cid` 预填表单，用户核对/编辑后仍经控制面 `PUT policy` 保存；畸形 payload 忽略并提示。
 
 ## 4. API
